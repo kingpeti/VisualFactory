@@ -810,6 +810,11 @@ describe('leftoversToPrune', () => {
   it("never prunes the patch just saved, and one over the cap alone doesn't push the others out", () => {
     expect(leftoversToPrune([patch('new', 500, 0), patch('b', 60, 1), patch('c', 60, 2)], now, 'new', 30 * day, 100)).toEqual(['c']);
   });
+
+  it('leaves an empty file, a name another save claimed and has yet to fill, to the age limit alone', () => {
+    const patches = [patch('new', 40, 0), patch('b', 60, 0.2), patch('c', 10, 0.5), patch('claim', 0, 1), patch('d', 5, 2), patch('stale', 0, 31)];
+    expect(leftoversToPrune(patches, now, 'new', 30 * day, 100)).toEqual(['c', 'd', 'stale']);
+  });
 });
 
 describe('publishPatch', () => {
@@ -847,6 +852,40 @@ describe('publishPatch', () => {
     vi.spyOn(fs, 'rename').mockRejectedValue(refused('rename'));
     await expect(publishPatch(staged, dir, 'swarm-issue-9-ada-20260615')).rejects.toThrow(/rename/);
     expect(await fs.readdir(dir)).toEqual(['ada.staged']);
+  });
+
+  it('keeps its claim when another office prunes and saves before the patch is renamed onto it', async () => {
+    const dir = await fs.mkdtemp(path.join(ROOT, 'publish-'));
+    const base = 'swarm-issue-9-ada-20260615';
+    const stage = async (name: string, text: string) => {
+      const file = path.join(dir, name);
+      await fs.writeFile(file, text);
+      return file;
+    };
+    const ours = await stage('ada.staged', 'work from ada\n');
+    vi.spyOn(fs, 'link').mockRejectedValue(refused('link'));
+    const realRename = fs.rename.bind(fs);
+    let theirs = '';
+    vi.spyOn(fs, 'rename').mockImplementationOnce(async (from, to) => {
+      // Between the claim and the rename, another office saves patches newer than the claim that fill the cap,
+      // prunes, and saves under the same name again.
+      const later = new Date(Date.now() + 60_000);
+      for (const [name, bytes] of [['bob-20260615.patch', 60], ['cy-20260615.patch', 50]] as const) {
+        await fs.writeFile(path.join(dir, name), 'x'.repeat(bytes));
+        await fs.utimes(path.join(dir, name), later, later);
+      }
+      const patches = await Promise.all((await fs.readdir(dir)).filter((name) => name.endsWith('.patch')).map(async (name) => {
+        const stat = await fs.stat(path.join(dir, name));
+        return { file: path.join(dir, name), bytes: stat.size, mtimeMs: stat.mtimeMs };
+      }));
+      for (const file of leftoversToPrune(patches, Date.now(), path.join(dir, 'bob-20260615.patch'), 30 * 24 * 60 * 60 * 1000, 100)) await fs.rm(file);
+      theirs = await publishPatch(await stage('dan.staged', 'work from dan\n'), dir, base);
+      return realRename(from, to);
+    });
+    const published = await publishPatch(ours, dir, base);
+    expect(published).not.toBe(theirs);
+    expect(await fs.readFile(published, 'utf8')).toBe('work from ada\n');
+    expect(await fs.readFile(theirs, 'utf8')).toBe('work from dan\n');
   });
 
   it("reports the rename's error when the claimed name cannot be freed either", async () => {

@@ -717,7 +717,8 @@ async function saveLeftovers(fullName: string, desk: string, label = path.basena
  * another save published, not even one from another process (a second office on this SWARM_HOME). A hard link never
  * replaces a file, so the name only ever holds the whole patch. Where linking fails otherwise (a file system without
  * hard links: FAT, some network shares), an empty file only this save can create (`wx`) claims the name and the patch
- * is renamed over it: a crash in between leaves that empty file, never part of a patch.
+ * is renamed over it: pruning leaves the empty claim alone (leftoversToPrune), and a crash in between leaves that empty
+ * file, never part of a patch.
  */
 export async function publishPatch(staged: string, dir: string, base: string): Promise<string> {
   let links = true;
@@ -775,7 +776,9 @@ export interface LeftoverPatch {
 /**
  * The saved patches to delete: those older than `maxAgeMs`, and, oldest first, those that would take the rest past
  * `maxBytes` in all. `keep` (the patch just saved) always stays and counts towards `maxBytes`, unless it alone is over
- * it: one huge save must not push out every other desk's work.
+ * it: one huge save must not push out every other desk's work. An empty one is a name a save claimed and has yet to
+ * fill (publishPatch, maybe in another office on this SWARM_HOME): only age takes it, so no other save can take the name
+ * that save will rename its patch onto.
  */
 export function leftoversToPrune(patches: readonly LeftoverPatch[], now: number, keep: string, maxAgeMs = LEFTOVERS_MAX_AGE_MS, maxBytes = LEFTOVERS_MAX_BYTES): string[] {
   const prune: string[] = [];
@@ -786,7 +789,7 @@ export function leftoversToPrune(patches: readonly LeftoverPatch[], now: number,
     if (patch.file === keep) continue;
     // Once one doesn't fit, every older one goes too: the newest work is the one worth keeping.
     full ||= total + patch.bytes > maxBytes;
-    if (full || now - patch.mtimeMs > maxAgeMs) prune.push(patch.file);
+    if ((full && patch.bytes > 0) || now - patch.mtimeMs > maxAgeMs) prune.push(patch.file);
     else total += patch.bytes;
   }
   return prune;
