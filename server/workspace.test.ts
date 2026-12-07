@@ -35,7 +35,7 @@ process.env.GIT_CONFIG_GLOBAL = gitConfig;
 
 const { git } = await import('./exec.ts');
 const { HOME_DIR, WORKSPACE_ROOT } = await import('./config.ts');
-const { branchHolder, byCommandLength, diffPathspecs, deskDir, fileList, leftoversInDesk, leftoversToPrune, listMachines, machineDesk, mainDir, overwrittenPaths, parseWorktrees, planSweep, porcelainPaths, prepareDesk, prepareMachineDesk, removeDesk, removeMachine, setLocalPath, sweepDesks, sweepMachine, syncMain: sync, trimDesk } =
+const { branchHolder, byCommandLength, diffPathspecs, deskDir, fileList, leftoversInDesk, leftoversToPrune, listMachines, machineDesk, mainDir, overwrittenPaths, parseWorktrees, planSweep, porcelainPaths, prepareDesk, prepareMachineDesk, publishPatch, removeDesk, removeMachine, setLocalPath, sweepDesks, sweepMachine, syncMain: sync, trimDesk } =
   await import('./workspace.ts');
 // Most tests only care about the status line.
 const syncMain = async (...args: Parameters<typeof sync>) => (await sync(...args))?.status ?? null;
@@ -809,6 +809,54 @@ describe('leftoversToPrune', () => {
 
   it("never prunes the patch just saved, and one over the cap alone doesn't push the others out", () => {
     expect(leftoversToPrune([patch('new', 500, 0), patch('b', 60, 1), patch('c', 60, 2)], now, 'new', 30 * day, 100)).toEqual(['c']);
+  });
+});
+
+describe('publishPatch', () => {
+  const refused = (call: string) => Object.assign(new Error(`EPERM: operation not permitted, ${call}`), { code: 'EPERM' });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  /** Three saves publishing under one name at once, as two offices on one SWARM_HOME can: no lock between them. */
+  async function racingSaves() {
+    const dir = await fs.mkdtemp(path.join(ROOT, 'publish-'));
+    const staged = await Promise.all(['ada', 'bob', 'cy'].map(async (name) => {
+      const file = path.join(dir, `${name}.staged`);
+      await fs.writeFile(file, `work from ${name}\n`);
+      return file;
+    }));
+    const published = await Promise.all(staged.map((file) => publishPatch(file, dir, 'swarm-issue-9-ada-20260615')));
+    expect(published.map((file) => path.basename(file)).sort()).toEqual(['swarm-issue-9-ada-20260615-2.patch', 'swarm-issue-9-ada-20260615-3.patch', 'swarm-issue-9-ada-20260615.patch']);
+    expect((await Promise.all(published.map((file) => fs.readFile(file, 'utf8')))).sort()).toEqual(['work from ada\n', 'work from bob\n', 'work from cy\n']);
+  }
+
+  it('gives saves racing for one name a name each, none over another', racingSaves);
+
+  it('does so on a file system without hard links too', async () => {
+    vi.spyOn(fs, 'link').mockRejectedValue(refused('link'));
+    await racingSaves();
+  });
+
+  it('frees the name it claimed when the patch cannot be moved onto it', async () => {
+    const dir = await fs.mkdtemp(path.join(ROOT, 'publish-'));
+    const staged = path.join(dir, 'ada.staged');
+    await fs.writeFile(staged, 'work from ada\n');
+    vi.spyOn(fs, 'link').mockRejectedValue(refused('link'));
+    vi.spyOn(fs, 'rename').mockRejectedValue(refused('rename'));
+    await expect(publishPatch(staged, dir, 'swarm-issue-9-ada-20260615')).rejects.toThrow(/rename/);
+    expect(await fs.readdir(dir)).toEqual(['ada.staged']);
+  });
+
+  it("reports the rename's error when the claimed name cannot be freed either", async () => {
+    const dir = await fs.mkdtemp(path.join(ROOT, 'publish-'));
+    const staged = path.join(dir, 'ada.staged');
+    await fs.writeFile(staged, 'work from ada\n');
+    vi.spyOn(fs, 'link').mockRejectedValue(refused('link'));
+    vi.spyOn(fs, 'rename').mockRejectedValue(refused('rename'));
+    vi.spyOn(fs, 'rm').mockRejectedValue(Object.assign(new Error('EBUSY: resource busy or locked, unlink'), { code: 'EBUSY' }));
+    await expect(publishPatch(staged, dir, 'swarm-issue-9-ada-20260615')).rejects.toThrow(/EPERM.*rename/);
   });
 });
 

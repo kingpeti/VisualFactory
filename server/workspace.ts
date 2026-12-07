@@ -713,12 +713,13 @@ async function saveLeftovers(fullName: string, desk: string, label = path.basena
 }
 
 /**
- * Publish `staged`, a whole patch, as the first free one of `<base>.patch`, `<base>-2.patch`, …. A hard link never
- * replaces a file, so not even a save in another process (a second office on this SWARM_HOME) can take a name between
- * the check and the publish, and a name only ever holds a whole patch. Any other link error (a file system without hard
- * links: FAT, some network shares) gets a rename instead, safe within this process only (the leftovers lock).
+ * Publish `staged`, a whole patch, as the first free one of `<base>.patch`, `<base>-2.patch`, …, never over a patch
+ * another save published, not even one from another process (a second office on this SWARM_HOME). A hard link never
+ * replaces a file, so the name only ever holds the whole patch. Where linking fails otherwise (a file system without
+ * hard links: FAT, some network shares), an empty file only this save can create (`wx`) claims the name and the patch
+ * is renamed over it: a crash in between leaves that empty file, never part of a patch.
  */
-async function publishPatch(staged: string, dir: string, base: string): Promise<string> {
+export async function publishPatch(staged: string, dir: string, base: string): Promise<string> {
   let links = true;
   for (let copy = 1; ; copy++) {
     const patch = path.join(dir, copy === 1 ? `${base}.patch` : `${base}-${copy}.patch`);
@@ -728,8 +729,17 @@ async function publishPatch(staged: string, dir: string, base: string): Promise<
       if (error.code === 'EEXIST') continue;
       links = false;
     }
-    if (await exists(patch)) continue;
-    await fs.rename(staged, patch);
+    const claimed = await fs.writeFile(patch, '', { flag: 'wx' }).then(() => true, (err: NodeJS.ErrnoException) => {
+      if (err.code === 'EEXIST') return false;
+      throw err;
+    });
+    if (!claimed) continue;
+    // Whatever made the rename fail (on Windows, a handle on the claim) may hold up removing it too: the rename's error
+    // is the one to report.
+    await fs.rename(staged, patch).catch(async (err: unknown) => {
+      await fs.rm(patch, { force: true, maxRetries: 3 }).catch(() => undefined);
+      throw err;
+    });
     return patch;
   }
 }
