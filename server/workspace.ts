@@ -698,12 +698,10 @@ async function saveLeftovers(fullName: string, desk: string, label = path.basena
     const staged = path.join(tmp, 'patch.staged');
     await fs.writeFile(staged, body);
     const base = `${label}-${stamp(new Date())}`;
-    // One save at a time across floors and machines: two saves of one branch would pick the same name, and a prune
-    // that runs next to another save could delete the patch that save just wrote. The name is free under the lock.
+    // One save at a time across this office's floors and machines: a prune that runs next to another save could
+    // delete the patch that save just wrote.
     const file = await withRepoLock('leftovers', async () => {
-      let patch = path.join(dir, `${base}.patch`);
-      for (let copy = 2; await exists(patch); copy++) patch = path.join(dir, `${base}-${copy}.patch`);
-      await fs.rename(staged, patch);
+      const patch = await publishPatch(staged, dir, base);
       await pruneLeftovers(patch);
       return patch;
     });
@@ -711,6 +709,28 @@ async function saveLeftovers(fullName: string, desk: string, label = path.basena
     return file;
   } finally {
     await removeDir(tmp).catch(() => undefined);
+  }
+}
+
+/**
+ * Publish `staged`, a whole patch, as the first free one of `<base>.patch`, `<base>-2.patch`, …. A hard link never
+ * replaces a file, so not even a save in another process (a second office on this SWARM_HOME) can take a name between
+ * the check and the publish, and a name only ever holds a whole patch. Any other link error (a file system without hard
+ * links: FAT, some network shares) gets a rename instead, safe within this process only (the leftovers lock).
+ */
+async function publishPatch(staged: string, dir: string, base: string): Promise<string> {
+  let links = true;
+  for (let copy = 1; ; copy++) {
+    const patch = path.join(dir, copy === 1 ? `${base}.patch` : `${base}-${copy}.patch`);
+    if (links) {
+      const error = await fs.link(staged, patch).then(() => null, (err: NodeJS.ErrnoException) => err);
+      if (!error) return patch;
+      if (error.code === 'EEXIST') continue;
+      links = false;
+    }
+    if (await exists(patch)) continue;
+    await fs.rename(staged, patch);
+    return patch;
   }
 }
 

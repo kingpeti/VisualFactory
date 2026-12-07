@@ -1165,6 +1165,41 @@ describe("agents' machines", { timeout: 60_000 }, () => {
     for (const machine of machines) expect(texts.filter((text) => text.includes(`unfinished on ${machine}`))).toHaveLength(1);
   });
 
+  it("never overwrites a patch another office saved under the same name, even between the check and the save", async () => {
+    const r = await makeRepos();
+    const desk = await prepareMachineDesk('ada00032', r.fullName, { defaultBranch: 'main' }, 'swarm/issue-32-ada');
+    await fs.writeFile(path.join(desk, 'notes.txt'), 'unfinished here\n');
+    // Another process on this SWARM_HOME saves the same branch the moment before this one publishes.
+    const realLink = fs.link.bind(fs);
+    const theirs = vi.spyOn(fs, 'link').mockImplementationOnce(async (from, to) => {
+      await fs.writeFile(to, 'their patch\n');
+      return realLink(from, to);
+    });
+    const notes: string[] = [];
+    try {
+      await prepareMachineDesk('ada00032', r.fullName, { defaultBranch: 'main' }, 'swarm/issue-33-ada', (text) => notes.push(text));
+    } finally {
+      theirs.mockRestore();
+    }
+    const ours = /^Saved unfinished work from swarm\/issue-32-ada to (.+)\.$/.exec(notes[0] ?? '')?.[1] ?? '';
+    expect(path.basename(ours)).toMatch(/^swarm-issue-32-ada-\d{8}-2\.patch$/);
+    expect(await fs.readFile(ours, 'utf8')).toContain('unfinished here');
+    expect(await fs.readFile(ours.replace(/-2\.patch$/, '.patch'), 'utf8')).toBe('their patch\n');
+  });
+
+  it('saves with a rename where the file system has no hard links', async () => {
+    const r = await makeRepos();
+    const desk = await prepareMachineDesk('ada00034', r.fullName, { defaultBranch: 'main' }, 'swarm/issue-34-ada');
+    await fs.writeFile(path.join(desk, 'notes.txt'), 'unfinished on FAT\n');
+    const noLinks = vi.spyOn(fs, 'link').mockRejectedValue(Object.assign(new Error('EPERM: operation not permitted, link'), { code: 'EPERM' }));
+    try {
+      await prepareMachineDesk('ada00034', r.fullName, { defaultBranch: 'main' }, 'swarm/issue-35-ada');
+    } finally {
+      noLinks.mockRestore();
+    }
+    expect(await fs.readFile(await savedPatch(r.fullName, 'swarm-issue-34-ada'), 'utf8')).toContain('unfinished on FAT');
+  });
+
   it("checks out a branch another agent has out too: each has its own clone", async () => {
     const r = await makeRepos();
     const ada = await prepareMachineDesk('ada00003', r.fullName, { defaultBranch: 'main' }, 'swarm/issue-3-ada');
