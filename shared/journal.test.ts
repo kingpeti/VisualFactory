@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   applyRepoPatch,
   compactAgent,
+  compactQa,
   compress,
   dayKey,
   dayStart,
@@ -222,6 +223,12 @@ describe('journalEvent: what is kept', () => {
     // the floor's look survives
     expect(recorded).toContain('Depends on #1');
     expect(recorded).toContain('my ElevenLabs key is [redacted]');
+  });
+
+  it('keeps a PR card’s hold and manager-requested changes, and leaves them out when unset', () => {
+    expect(compactQa(qa({ status: 'fixing', heldFor: 'migrations/**', managerRequested: true }))).toMatchObject({ heldFor: 'migrations/**', managerRequested: true });
+    expect(Object.keys(compactQa(qa()))).not.toContain('managerRequested');
+    expect(Object.keys(compactQa(qa()))).not.toContain('heldFor');
   });
 
   it('keeps a tool name, never its arguments', () => {

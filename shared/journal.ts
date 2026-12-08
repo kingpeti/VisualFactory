@@ -272,6 +272,7 @@ export function compactQa(q: QaView, secrets: readonly string[] = []): QaView {
     commentUrl: q.commentUrl,
     mergeNote: textOrNull(q.mergeNote, 120, secrets),
     ...(q.heldFor ? { heldFor: textOrNull(q.heldFor, 120, secrets) } : {}),
+    ...(q.managerRequested ? { managerRequested: true } : {}),
     ceoLooking: q.ceoLooking,
     updatedAt: q.updatedAt,
   };

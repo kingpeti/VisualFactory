@@ -4,6 +4,9 @@
 /** The longest message the manager can send. */
 export const MESSAGE_MAX = 60_000;
 
+/** The longest note the manager can give with "request changes" on a PR QA passed. */
+export const REQUEST_CHANGES_NOTE_MAX = 4000;
+
 /** Why a message can't be sent, or null when it's fine. Checked before `.trim()`-ing the text for use. */
 export function messageProblem(text: string): string | null {
   const t = text.trim();

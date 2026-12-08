@@ -18,6 +18,11 @@ An agent has a name and a look, for personality, and three settings: its **provi
 
 Most people have one subscription, so the default is every agent on the same provider. Mixing providers (Codex reviewing what Claude wrote, say) is an option for those who have more than one, never a requirement.
 
+## Manager refinements after QA passed
+A pull request QA passed waits in Ready to merge. To get more out of it first, choose **Request changes** on its card (or in the dashboard's review panel) and describe what you want: the note is required, up to 4,000 characters. Its author, or any free agent, makes the changes on the same branch. That starts agent work even with automatic assignment off.
+
+While it waits and is being fixed, the card says **manager-requested changes**, not a failed QA verdict. QA's earlier report stays, but that pass no longer lets the pull request merge: the developer has to push a new commit, and a fresh QA round tests it before it is ready again. Only the manager can do this; the CEO's triage can't reopen a pull request QA passed. A pull request that hasn't passed QA (queued, being tested or fixed, failed, closed) is refused: send a failed one back for a fix instead. On a floor with auto-merge on, a pull request that is already merging when you ask can still merge.
+
 ## Local models
 
 Codex and OpenCode agents can run on a model server on your computer instead of a subscription. Start the server, load a coding model, and give the agent (or the office default) a model named `<server>/<model>`:

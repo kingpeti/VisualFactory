@@ -199,6 +199,14 @@ function ActionsTab({ item }: TabCtx) {
             <span className="muted small">{a.merge.disabled ?? (a.merge.label === 'Merge' ? `Squash-merges it into ${repo.defaultBranch}.` : `QA hasn't passed it; you decide. Squash-merges it into ${repo.defaultBranch}.`)}</span>
           </li>
         )}
+        {a.requestChanges && (
+          <li>
+            <button className="btn" disabled={busy} onClick={() => void actions.requestChanges(card)}>
+              ✏️ Request changes
+            </button>
+            <span className="muted small">Hands it to its author, or any free agent, with the changes you describe; QA tests it again before it can merge.</span>
+          </li>
+        )}
         {a.close && (
           <li>
             <button className="btn btn-ghost" disabled={busy} onClick={() => void actions.closePr(card)}>

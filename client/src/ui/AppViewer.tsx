@@ -349,7 +349,7 @@ function QaPanel({ repo, pull, qa }: { repo: RepoView; pull: PullInfo; qa?: QaVi
       {qa ? (
         <>
           <div className="qa-side-status">
-            <span className={`qa-badge qa-badge-${qa.status}`}>{QA_BADGE[qa.status]}</span>
+            <span className={`qa-badge qa-badge-${qa.status}`}>{qa.managerRequested && (qa.status === 'failed' || qa.status === 'fixing') ? 'Manager-requested changes' : QA_BADGE[qa.status]}</span>
             <span className="muted small">round {qa.round}</span>
             {qa.commentUrl && (
               <a className="small" href={qa.commentUrl} target="_blank" rel="noreferrer">

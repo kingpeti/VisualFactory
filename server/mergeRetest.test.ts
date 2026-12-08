@@ -7,6 +7,7 @@ import type { PullInfo } from '../shared/types.ts';
 
 // A passed PR whose head moved after QA's sign-off goes back to QA, on a demo floor: the merge commit of a branch the
 // office updated, the manager's Merge on a hand-merge floor, and a sync that sees new commits there.
+// And the manager's request for changes on a passed PR, which goes to a developer before QA tests it again.
 
 interface QaRecordLike {
   repoId: string;
@@ -176,5 +177,24 @@ describe('re-QA when a passed PR moves', () => {
     expect(rec).toMatchObject(requeued);
     await swarm.syncRepo(repoId);
     expect(rec).toMatchObject({ round: 2, retests: 1 });
+  });
+});
+
+describe('request changes after QA passed', () => {
+  it('hand a passed PR to a developer with the note, the old pass kept on record but no longer passed', async () => {
+    const { swarm, rt, rec, repoId } = await floor(false, PASSED);
+    rt.pulls = [pull(7)];
+    await swarm.requestChanges(repoId, 7, 'Use three columns');
+    expect(rec).toMatchObject({ status: 'failed', fixReason: 'manager', requestedSha: PASSED, passedSha: PASSED, fixInstructions: 'From the manager: Use three columns', retests: 1 });
+  });
+
+  it('refuse, with a warning, a PR that has not passed QA', async () => {
+    const { swarm, rt, rec, repoId } = await floor(false, PASSED);
+    rt.pulls = [pull(7)];
+    rec.status = 'failed';
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    await expect(swarm.requestChanges(repoId, 7, 'Use three columns')).rejects.toMatchObject({ status: 409 });
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('[refine]'), expect.objectContaining({ pr: 7, status: 'failed' }));
+    expect(rec).toMatchObject({ status: 'failed', fixReason: null, retests: 0 });
   });
 });

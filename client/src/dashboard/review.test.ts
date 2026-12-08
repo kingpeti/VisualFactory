@@ -178,7 +178,7 @@ describe('reviewActions / autoMergeNote', () => {
   });
 
   it('a failed PR can be retried, sent back or closed, not merged', () => {
-    expect(reviewActions(item('failed'))).toMatchObject({ retryQa: 'Retry QA', sendBack: true, merge: null, close: true });
+    expect(reviewActions(item('failed'))).toMatchObject({ retryQa: 'Retry QA', sendBack: true, requestChanges: false, merge: null, close: true });
   });
 
   it('a PR that needs the manager can also be merged anyway', () => {
@@ -186,7 +186,7 @@ describe('reviewActions / autoMergeNote', () => {
   });
 
   it('a passed PR merges (a draft cannot), and can be retested', () => {
-    expect(reviewActions(item('passed'))).toMatchObject({ retryQa: 'Retry QA', sendBack: false, merge: { label: 'Merge', disabled: null }, close: true });
+    expect(reviewActions(item('passed'))).toMatchObject({ retryQa: 'Retry QA', sendBack: false, requestChanges: true, merge: { label: 'Merge', disabled: null }, close: true });
     expect(reviewActions(item('passed', { isDraft: true })).merge).toMatchObject({ label: 'Merge', disabled: expect.stringContaining('draft') });
   });
 

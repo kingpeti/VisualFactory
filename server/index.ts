@@ -18,7 +18,7 @@ import { parseRange } from './journal.ts';
 import { underLauncher } from './officeUpdate.ts';
 import { serviceWorkerSource, swVersion } from './pwa.ts';
 import { screenStatus } from './screenReply.ts';
-import { parseSendBackNote } from './sendBack.ts';
+import { parseSendBackNote, requestChangesBody } from './sendBack.ts';
 import { handleGateway, upgradeGateway } from './previewGateway.ts';
 import { PresenceHub } from './presence.ts';
 import { HttpError, Swarm } from './swarm.ts';
@@ -166,6 +166,7 @@ app.post('/api/repos/:repo/pulls/:n/merge', route((req) => swarm.mergePull(repoI
 app.post('/api/repos/:repo/pulls/:n/close', route((req) => swarm.closePull(repoId(req), num(req.params.n))));
 app.post('/api/repos/:repo/pulls/:n/qa', route((req) => swarm.sendToQa(repoId(req), num(req.params.n), str(req.body?.agentId) || undefined)));
 app.post('/api/repos/:repo/pulls/:n/fix', route((req) => swarm.sendBackToDev(repoId(req), num(req.params.n), parseSendBackNote(req.body))));
+app.post('/api/repos/:repo/pulls/:n/request-changes', route((req) => swarm.requestChanges(repoId(req), num(req.params.n), parse(requestChangesBody, req.body ?? {}).note)));
 app.post(
   '/api/repos/:repo/agents',
   route((req) =>
