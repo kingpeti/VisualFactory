@@ -73,6 +73,27 @@ export function mergeStep(pr: MergePull, rec: MergeRecord, now: number, opts: { 
   return { do: 'merge', set };
 }
 
+/** The QA record's next state when its PR got commits QA never saw: one more round, counted as a retest, no sign-off. */
+export function retestPatch(rec: { round: number; retests: number }): { status: 'queued'; round: number; retests: number; passedSha: null; mergeNote: null; pendingSince: null } {
+  return { status: 'queued', round: rec.round + 1, retests: rec.retests + 1, passedSha: null, mergeNote: null, pendingSince: null };
+}
+
+/**
+ * The QA-passed records whose open swarm PR got new commits after the sign-off (they go back to QA). Only PR data
+ * fetched after a record last changed counts: an older listing can still show the head before the one QA passed.
+ */
+export function movedSincePass<R extends { prNumber: number; status: string; passedSha: string | null; updatedAt: number }>(
+  recs: readonly R[],
+  pulls: readonly Pick<PullInfo, 'number' | 'state' | 'headRefName' | 'headSha'>[],
+  fetchedAt: number,
+): R[] {
+  return recs.filter((rec) => {
+    if (rec.status !== 'passed' || rec.passedSha == null || fetchedAt < rec.updatedAt) return false;
+    const pull = pulls.find((candidate) => candidate.number === rec.prNumber);
+    return !!pull && pull.state === 'OPEN' && pull.headRefName.startsWith('swarm/') && !!pull.headSha && pull.headSha !== rec.passedSha;
+  });
+}
+
 /** The GitHub Actions runs behind failed checks (from their log URLs), once each. Other checks can't be re-run from here. */
 export function failedRunIds(failed: MergePull['failedChecks']): number[] {
   const ids = failed.map((c) => c.url?.match(/\/actions\/runs\/(\d+)/)?.[1]).filter((id): id is string => !!id);

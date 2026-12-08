@@ -22,7 +22,7 @@ import { HttpError } from './httpError.ts';
 import { IssueAges } from './issueAges.ts';
 import { issuesResolvedBy, issueTaken } from './issueClaims.ts';
 import { debugLog } from './log.ts';
-import { CHECKS_ALERT_MS, failedRunIds, MAX_MERGE_FIXES, MERGE_RETRY_MS, mergeStep } from './mergeGate.ts';
+import { CHECKS_ALERT_MS, failedRunIds, MAX_MERGE_FIXES, MERGE_RETRY_MS, mergeStep, movedSincePass, retestPatch } from './mergeGate.ts';
 import { orphanedQa } from './qaOrphans.ts';
 import { catchUp, failedRunId, logTail, noChangeReason, PR_LIMITS_VERSION, QA_STOPPED, unpushedFix } from './prOwnership.ts';
 import { conflictFixInstructions, MAX_QA_ROUNDS, qaGate, qaOutcome, type PreQa, type QaNext } from './qaOutcome.ts';
@@ -1661,12 +1661,7 @@ export class Swarm {
       step = mergeStep(pr, rec, Date.now(), { base: repo.defaultBranch, detailed: true });
     }
     Object.assign(rec, step.set);
-    if (step.do === 'requeue') {
-      // Commits arrived after QA's sign-off: they get tested too.
-      this.setQa(rec, { status: 'queued', round: rec.round + 1, retests: rec.retests + 1, mergeNote: null, pendingSince: null });
-      setTimeout(() => this.schedule(), 200);
-      return false;
-    }
+    if (step.do === 'requeue') return this.retest(repo, rec, pr.headSha, 'advance');
     if (step.do === 'rerun') {
       // A red check may be a flake or an outage: re-run it once for this commit before a developer is sent to fix it.
       try {
@@ -1686,12 +1681,12 @@ export class Swarm {
       return step.note === undefined ? false : this.mergeNote(rec, step.note);
     }
     if (step.do === 'update-branch') {
-      // The repo only merges up-to-date branches. GitHub merges the base in cleanly (or refuses); CI checks the result.
+      // The repo only merges up-to-date branches. GitHub merges the base in cleanly (or refuses), and QA tests the
+      // result: the merged head is code QA never saw.
       this.mergeNote(rec, `updating the branch with ${repo.defaultBranch}`);
       await this.backend.updateBranch(repo.fullName, pr.number);
       const details = await this.backend.prDetails(repo.fullName, pr.number);
-      this.setQa(rec, { passedSha: details.headSha });
-      return false;
+      return this.retest(repo, rec, details.headSha, 'update-branch');
     }
     if (step.do !== 'merge' || held) return false;
     this.mergeNote(rec, 'merging…');
@@ -1753,6 +1748,18 @@ export class Swarm {
       rec.mergeNote = text;
       this.broadcast({ type: 'qa', qa: this.qaView(rec) });
     }
+    return false;
+  }
+
+  /**
+   * QA passed an older commit than the PR's head: QA tests the new one before anyone merges it. Only a passed record
+   * goes back, so a head is requeued once: a queued or testing record is already on its way.
+   */
+  private retest(repo: PersistedRepo, rec: QaRecord, headSha: string, via: 'advance' | 'update-branch' | 'sync' | 'manual-merge') {
+    if (rec.status !== 'passed') return false;
+    debugLog('merge', 'head moved since QA pass, requeued', { repo: repo.fullName, pr: rec.prNumber, passedSha: rec.passedSha, headSha, path: via });
+    this.setQa(rec, retestPatch(rec));
+    setTimeout(() => this.schedule(), 200);
     return false;
   }
 
@@ -1928,6 +1935,12 @@ export class Swarm {
         rt.lastMergedAt = newest;
         void this.syncFolder(repo);
       }
+      // Hand-merge floors: a passed PR that got new commits goes back to QA (auto-merge's merge gate does this itself).
+      if (!repo.autoMerge) {
+        for (const rec of movedSincePass(this.state.qa.filter((record) => record.repoId === repo.id), rt.pulls, started)) {
+          this.retest(repo, rec, rt.pulls.find((pull) => pull.number === rec.prNumber)?.headSha ?? '', 'sync');
+        }
+      }
       void this.advanceMerges(repo);
     } catch (err) {
       rt.syncError = (err as Error).message;
@@ -1989,7 +2002,17 @@ export class Swarm {
   async mergePull(repoId: string, number: number, method: 'squash' | 'merge' | 'rebase' = 'squash') {
     const repo = this.repo(repoId);
     const pr = this.repoRt.get(repo.id)?.pulls.find((p) => p.number === number) ?? (await this.backend.prDetails(repo.fullName, number));
-    await this.backend.mergePull(repo.fullName, number, method);
+    // QA passed one commit: GitHub merges exactly that, and refuses if anything was pushed after it.
+    const rec = this.state.qa.find((record) => record.repoId === repo.id && record.prNumber === number && record.status === 'passed' && record.passedSha);
+    try {
+      await this.backend.mergePull(repo.fullName, number, method, rec?.passedSha ?? undefined);
+    } catch (error) {
+      // GitHub's wording varies (and "out of date" isn't a new commit): the PR's head says whether it moved.
+      const headSha = rec?.passedSha ? (await this.backend.prDetails(repo.fullName, number).catch(() => null))?.headSha : null;
+      if (!rec || !headSha || headSha === rec.passedSha) throw error;
+      this.retest(repo, rec, headSha, 'manual-merge');
+      throw new HttpError(409, 'New commits arrived after QA passed; QA is testing them again');
+    }
     this.toast('success', `Merged PR #${number} into ${repo.defaultBranch}`);
     this.notifyMerge(repo, number, pr.title);
     await this.closeResolvedIssues(repo, number, pr);

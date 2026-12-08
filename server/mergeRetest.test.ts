@@ -1,0 +1,180 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createDemoBackend } from './demo.ts';
+import type { PrDetails } from './github.ts';
+import { HttpError } from './httpError.ts';
+import { Swarm } from './swarm.ts';
+import type { PullInfo } from '../shared/types.ts';
+
+// A passed PR whose head moved after QA's sign-off goes back to QA, on a demo floor: the merge commit of a branch the
+// office updated, the manager's Merge on a hand-merge floor, and a sync that sees new commits there.
+
+interface QaRecordLike {
+  repoId: string;
+  prNumber: number;
+  status: string;
+  round: number;
+  retests: number;
+  passedSha: string | null;
+  updatedAt: number;
+}
+type Internals = {
+  state: { qa: QaRecordLike[]; repos: { id: string }[] };
+  repoRt: Map<string, { pulls: PullInfo[]; fetchedAt?: number; syncing?: boolean }>;
+  advanceMerges(repo: unknown): Promise<void>;
+};
+
+const PASSED = 'abc1234';
+const MOVED = 'def5678';
+
+const pull = (number: number, overrides: Partial<PullInfo> = {}): PullInfo => ({
+  number,
+  title: `PR ${number}`,
+  url: `https://example.test/pull/${number}`,
+  headRefName: `swarm/issue-${number}-luna`,
+  state: 'OPEN',
+  isDraft: false,
+  mergeable: 'MERGEABLE',
+  reviewDecision: null,
+  closesIssues: [],
+  createdAt: new Date().toISOString(),
+  mergedAt: null,
+  additions: 1,
+  deletions: 1,
+  checks: 'passing',
+  headSha: PASSED,
+  mergeState: 'CLEAN',
+  failedChecks: [],
+  pendingChecks: [],
+  labels: [],
+  ...overrides,
+});
+
+const details = (number: number, headSha: string): PrDetails => ({
+  number,
+  title: `PR ${number}`,
+  body: '',
+  url: `https://example.test/pull/${number}`,
+  headRefName: `swarm/issue-${number}-luna`,
+  headSha,
+  isCrossRepository: false,
+  closesIssues: [],
+  state: 'OPEN',
+  mergeable: 'MERGEABLE',
+  mergeState: 'CLEAN',
+  checks: 'passing',
+  checkNames: [],
+  failedChecks: [],
+  pendingChecks: [],
+});
+
+/** A QA record that passed the PR at PASSED in its first round. */
+const passed = (repoId: string, prNumber: number) => ({
+  repoId,
+  prNumber,
+  status: 'passed',
+  round: 1,
+  devAgentId: null,
+  qaAgentId: null,
+  summary: null,
+  checks: [],
+  commentUrl: null,
+  mergeNote: null,
+  heldFor: null,
+  updatedAt: 1,
+  issueNumber: null,
+  devSessionId: null,
+  fixInstructions: null,
+  sessionFailures: 0,
+  testedSha: PASSED,
+  passedSha: PASSED,
+  fixReason: null,
+  mergeFixes: 0,
+  retests: 0,
+  preQa: null,
+  noChangeSha: null,
+  pendingSince: null,
+  mergeRetryAt: null,
+  alerted: false,
+  rerunSha: null,
+  rerunAt: null,
+  qaChecks: null,
+  stuckWhy: null,
+  triages: 0,
+  escalated: false,
+});
+
+/** A demo floor (auto-merge as given) with PR #7 passed at PASSED; GitHub says its head is now `head`. */
+async function floor(autoMerge: boolean, head: string) {
+  const backend = createDemoBackend();
+  const mergePull = vi.fn(async (_fullName: string, _number: number, _method: string, headSha?: string) => {
+    if (headSha && headSha !== head) throw new Error('gh pr merge failed: GraphQL: Head branch was modified. Review and try the merge again.');
+  });
+  backend.mergePull = mergePull;
+  backend.updateBranch = vi.fn(async () => undefined);
+  backend.prDetails = vi.fn(async (_fullName: string, number: number) => details(number, head));
+  const swarm = new Swarm(backend);
+  const view = await swarm.connectRepo('demo-co/pixel-todo');
+  const internals = swarm as unknown as Internals;
+  const rt = internals.repoRt.get(view.id);
+  if (!rt) throw new Error('the demo floor has no runtime');
+  swarm.updateRepo(view.id, { autoMerge });
+  await vi.waitFor(() => expect(rt.syncing).toBeFalsy()); // the syncs so far, so none replaces the pulls below
+  backend.listPulls = vi.fn(async () => [pull(7, { headSha: head })]);
+  const rec = passed(view.id, 7);
+  internals.state.qa.push(rec);
+  const repo = internals.state.repos.find((candidate) => candidate.id === view.id);
+  return { swarm, internals, rt, repo, rec, mergePull, repoId: view.id };
+}
+
+const requeued = { status: 'queued', round: 2, retests: 1, passedSha: null };
+
+afterEach(() => vi.restoreAllMocks());
+
+describe('re-QA when a passed PR moves', () => {
+  it('send the merge commit of a branch auto-merge updated back to QA instead of merging it untested', async () => {
+    const { internals, rt, repo, rec, mergePull } = await floor(true, MOVED);
+    rt.pulls = [pull(7, { mergeState: 'BEHIND' })];
+    rt.fetchedAt = Date.now();
+    await internals.advanceMerges(repo);
+    expect(rec).toMatchObject(requeued);
+    expect(mergePull).not.toHaveBeenCalled();
+  });
+
+  it("refuse the manager's Merge with a 409 when commits arrived after QA passed, and test them", async () => {
+    const { swarm, rec, mergePull, repoId } = await floor(false, MOVED);
+    const refusal = await swarm.mergePull(repoId, 7).catch((error: unknown) => error);
+    expect(refusal).toBeInstanceOf(HttpError);
+    expect(refusal).toMatchObject({ status: 409, message: 'New commits arrived after QA passed; QA is testing them again' });
+    expect(mergePull).toHaveBeenCalledWith('demo-co/pixel-todo', 7, 'squash', PASSED);
+    expect(rec).toMatchObject(requeued);
+  });
+
+  it("merge exactly the commit QA passed when it is still the PR's head", async () => {
+    const { swarm, rec, mergePull, repoId } = await floor(false, PASSED);
+    await swarm.mergePull(repoId, 7);
+    expect(mergePull).toHaveBeenCalledWith('demo-co/pixel-todo', 7, 'squash', PASSED);
+    expect(rec).toMatchObject({ round: 1, retests: 0 });
+  });
+
+  it("pass GitHub's refusal on, without a QA round, when the head didn't move", async () => {
+    const { swarm, rec, mergePull, repoId } = await floor(false, PASSED);
+    mergePull.mockRejectedValueOnce(new Error('gh pr merge failed: Head branch is out of date'));
+    await expect(swarm.mergePull(repoId, 7)).rejects.toThrow('Head branch is out of date');
+    expect(rec).toMatchObject({ status: 'passed', round: 1, passedSha: PASSED });
+  });
+
+  it('merge a PR without a QA record as before, at whatever its head is', async () => {
+    const { swarm, internals, mergePull, repoId } = await floor(false, MOVED);
+    internals.state.qa = [];
+    await swarm.mergePull(repoId, 7);
+    expect(mergePull).toHaveBeenCalledWith('demo-co/pixel-todo', 7, 'squash', undefined);
+  });
+
+  it('send a passed PR with new commits back to QA on a hand-merge floor once, not on every sync', async () => {
+    const { swarm, rec, repoId } = await floor(false, MOVED);
+    await swarm.syncRepo(repoId);
+    expect(rec).toMatchObject(requeued);
+    await swarm.syncRepo(repoId);
+    expect(rec).toMatchObject({ round: 2, retests: 1 });
+  });
+});
