@@ -8,6 +8,9 @@ import { HOLD_LABEL } from './issues.ts';
 export const MAX_HOLD_PATHS = 50;
 export const MAX_HOLD_PATH_LENGTH = 200;
 
+/** GitHub lists at most this many of a PR's changed files: a list that long may be cut short, so it can't clear a hold. */
+export const PR_FILES_MAX = 3000;
+
 const escape = (s: string) => s.replace(/[.+^${}()|[\]\\]/g, '\\$&');
 
 /**
@@ -42,11 +45,13 @@ export function matchesHold(pattern: string, file: string): boolean {
 
 /**
  * Why a PR waits for the manager, or null when it may merge itself: the label, else the first changed file that
- * matches a pattern. files: null when they aren't known (only asked for when there are patterns).
+ * matches a pattern. files: null when they aren't known (only asked for when there are patterns). A list of
+ * PR_FILES_MAX paths or more (renames count both paths) may be incomplete, so it holds the PR.
  */
 export function holdReason(labels: readonly string[] | undefined, files: readonly string[] | null, patterns: readonly string[]): string | null {
-  if (labels?.some((l) => l.toLowerCase() === HOLD_LABEL)) return `label ${HOLD_LABEL}`;
+  if (labels?.some((label) => label.toLowerCase() === HOLD_LABEL)) return `label ${HOLD_LABEL}`;
   if (!files || !patterns.length) return null;
+  if (files.length >= PR_FILES_MAX) return `${PR_FILES_MAX}+ changed files, too many to check`;
   const res = patterns.map(holdPattern);
   return files.find((f) => res.some((re) => re.test(f.replace(/\\/g, '/').replace(/^\/+/, '')))) ?? null;
 }

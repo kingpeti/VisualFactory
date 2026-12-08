@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { holdReason, matchesHold, MAX_HOLD_PATHS, parseHoldPaths } from './holds.ts';
+import { holdReason, matchesHold, MAX_HOLD_PATHS, parseHoldPaths, PR_FILES_MAX } from './holds.ts';
 
 describe('matchesHold', () => {
   it('matches a name without a slash at any depth', () => {
@@ -44,6 +44,12 @@ describe('holdReason', () => {
 
   it('names the first changed file that matches a pattern', () => {
     expect(holdReason([], files, ['package.json', 'migrations/', '**/migrations/**'])).toBe('db/migrations/0007.sql');
+  });
+
+  it('holds a PR whose file list GitHub may have cut short', () => {
+    const many = [...Array(PR_FILES_MAX).keys()].map((index) => `src/${index}.ts`);
+    expect(holdReason([], many, ['infra/'])).toBe(`${PR_FILES_MAX}+ changed files, too many to check`);
+    expect(holdReason([], many.slice(1), ['infra/'])).toBeNull();
   });
 
   it('lets everything else merge', () => {
