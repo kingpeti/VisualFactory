@@ -295,9 +295,9 @@ export async function prDetails(fullName: string, number: number): Promise<PrDet
   };
 }
 
-/** The paths a PR changes (renames: the new path), for merge holds. */
+/** The paths a PR changes (renames: both the old and the new path), for merge holds. */
 export async function prFiles(fullName: string, number: number): Promise<string[]> {
-  const out = await gh(['api', '--paginate', `repos/${fullName}/pulls/${number}/files?per_page=100`, '--jq', '.[].filename']);
+  const out = await gh(['api', '--paginate', `repos/${fullName}/pulls/${number}/files?per_page=100`, '--jq', '.[] | .filename, (.previous_filename // empty)']);
   return out.split(/\r?\n/).filter(Boolean);
 }
 

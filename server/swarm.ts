@@ -1601,8 +1601,10 @@ export class Swarm {
         // Only act on PR data fetched after the record last changed (a fix may have just pushed).
         if ((rt.fetchedAt ?? 0) < rec.updatedAt) continue;
         try {
-          const held = await this.holdFor(repo, pr);
-          if (held !== (rec.heldFor ?? null)) this.setHeld(repo, rec, pr, held);
+          // A head QA never tested is requeued (mergeStep): weighing its hold now would tell the manager it passed.
+          const moved = rec.passedSha != null && pr.headSha !== rec.passedSha;
+          const held = moved ? null : await this.holdFor(repo, pr);
+          if (!moved && held !== (rec.heldFor ?? null)) this.setHeld(repo, rec, pr, held);
           if (await this.advanceMerge(repo, rec, pr, !!held)) merged = true;
         } catch (err) {
           console.warn(`auto-merge of ${repo.fullName}#${pr.number} failed`, err);

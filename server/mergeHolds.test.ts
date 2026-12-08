@@ -15,7 +15,7 @@ interface QaRecordLike {
   mergeNote: string | null;
 }
 type Internals = {
-  state: { qa: QaRecordLike[]; repos: { id: string; holdPaths: string[] }[] };
+  state: { qa: QaRecordLike[]; repos: { id: string; holdPaths: string[] }[]; messages: { text: string }[] };
   repoRt: Map<string, { pulls: PullInfo[]; fetchedAt?: number; syncing?: boolean }>;
   advanceMerges(repo: unknown): Promise<void>;
 };
@@ -80,13 +80,14 @@ const passed = (repoId: string, prNumber: number) => ({
   escalated: false,
 });
 
-/** A demo floor with auto-merge on, `holdPaths`, and one passed PR (`labels` on it) whose files are `files`. */
-async function floor(holdPaths: string[], files: () => Promise<string[]>, labels: string[] = []) {
+/** A demo floor with auto-merge on, `holdPaths`, and one passed PR (`labels` on it, head `headSha`) whose files are `files`. */
+async function floor(holdPaths: string[], files: () => Promise<string[]>, labels: string[] = [], headSha = SHA) {
   const backend = createDemoBackend();
   const mergePull = vi.fn(async () => undefined);
   backend.mergePull = mergePull;
   backend.prFiles = vi.fn(files);
   const swarm = new Swarm(backend);
+  const notify = vi.spyOn(swarm.notifier, 'notify');
   const view = await swarm.connectRepo('demo-co/pixel-todo');
   const internals = swarm as unknown as Internals;
   const rt = internals.repoRt.get(view.id);
@@ -96,10 +97,10 @@ async function floor(holdPaths: string[], files: () => Promise<string[]>, labels
   const repo = internals.state.repos.find((candidate) => candidate.id === view.id);
   const rec = passed(view.id, 7);
   internals.state.qa.push(rec);
-  rt.pulls = [pull(7, labels)];
+  rt.pulls = [{ ...pull(7, labels), headSha }];
   rt.fetchedAt = Date.now();
   await internals.advanceMerges(repo);
-  return { swarm, rec, mergePull, repoId: view.id };
+  return { swarm, rec, mergePull, notify, messages: internals.state.messages, repoId: view.id };
 }
 
 afterEach(() => vi.restoreAllMocks());
@@ -118,6 +119,14 @@ describe('merge holds', () => {
     const byLabel = await floor([], async () => [], ['swarm:hold']);
     expect(byLabel.mergePull).not.toHaveBeenCalled();
     expect(byLabel.rec.heldFor).toBe('label swarm:hold');
+  });
+
+  it('requeue a head QA never tested without telling the manager it passed and is held', async () => {
+    const { rec, mergePull, notify, messages } = await floor(['migrations/'], async () => ['db/migrations/0008.sql'], [], 'def5678');
+    expect(mergePull).not.toHaveBeenCalled();
+    expect(rec).toMatchObject({ status: 'queued', heldFor: null });
+    expect(messages.some((message) => message.text.includes('held for you'))).toBe(false);
+    expect(notify.mock.calls.some(([event]) => event === 'needsHuman')).toBe(false);
   });
 
   it('fail closed when the changed files cannot be read: no merge, a warning and a note on the card', async () => {
