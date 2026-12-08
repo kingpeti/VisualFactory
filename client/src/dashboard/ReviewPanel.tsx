@@ -8,7 +8,7 @@ import type { PullInfo, QaCheck, QaView } from '../../../shared/types';
 import { qaCardNote } from '../qaCard';
 import { recentQaRecord } from '../qaRecord';
 import { qaKey, useStore, type Agent, type KanbanCard } from '../store';
-import { QA_BADGE, qaShotUrl } from '../ui/channels';
+import { qaBadge, qaShotUrl } from '../ui/channels';
 import { topDialog, useDialogFocus } from '../ui/dialogFocus';
 import { api } from '../api';
 import { AppViewer } from '../ui/AppViewer';
@@ -38,9 +38,9 @@ const withoutShots = (q: QaView | undefined): QaView | undefined => (q ? { ...q,
 const shortName = (fullName: string) => fullName.split('/')[1] ?? fullName;
 
 /** A PR's QA verdict as a pill (the Kanban and the app viewer's wording); a merged PR says so. */
-function QaPill({ qa, merged }: { qa: Pick<QaView, 'status'> | undefined; merged?: boolean }) {
+function QaPill({ qa, merged }: { qa: Pick<QaView, 'status' | 'managerRequested'> | undefined; merged?: boolean }) {
   if (merged) return <span className="qa-badge qa-badge-passed">🎉 merged</span>;
-  return qa ? <span className={`qa-badge qa-badge-${qa.status}`}>{QA_BADGE[qa.status]}</span> : <span className="qa-badge">not tested yet</span>;
+  return qa ? <span className={`qa-badge qa-badge-${qa.status}`}>{qaBadge(qa)}</span> : <span className="qa-badge">not tested yet</span>;
 }
 
 // ---------- the detail's tabs ----------

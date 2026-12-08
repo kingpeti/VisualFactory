@@ -15,8 +15,11 @@ export const QA_BADGE: Record<QaStatus, string> = {
   'needs-human': '🙋 needs you',
 };
 
-/** A PR's QA state in a few words, '' when QA hasn't seen it. */
-export const qaBadge = (qa?: Pick<QaView, 'status'> | null) => (qa ? QA_BADGE[qa.status] : '');
+/** A PR's QA state in a few words, '' when QA hasn't seen it. Changes the manager asked for are no QA failure. */
+export const qaBadge = (qa?: Pick<QaView, 'status' | 'managerRequested'> | null) => {
+  if (!qa) return '';
+  return qa.managerRequested && (qa.status === 'failed' || qa.status === 'fixing') ? 'Manager-requested changes' : QA_BADGE[qa.status];
+};
 
 /** Shorten to max characters with an ellipsis. */
 const clip = (s: string, max: number) => (s.length > max ? `${s.slice(0, max - 1).trimEnd()}…` : s);

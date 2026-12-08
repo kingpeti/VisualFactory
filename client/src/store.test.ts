@@ -84,6 +84,27 @@ describe('the merge gong trigger', () => {
   });
 });
 
+describe('QA cues', () => {
+  const qa = (status: QaStatus, managerRequested?: boolean) =>
+    ({ type: 'qa', qa: { repoId: 'acme/floor1', prNumber: 7, status, round: 1, managerRequested } as QaView }) as const;
+
+  beforeEach(() => {
+    useStore.setState({ loaded: false, repos: [], qa: {} });
+    vi.mocked(cue).mockClear();
+  });
+
+  it('plays the QA-failed cue when QA fails a PR, never when the manager requests changes on a passed one', () => {
+    const { apply } = useStore.getState();
+    apply(snapshot([]));
+    apply(qa('passed'));
+    apply(qa('failed', true));
+    expect(cue).not.toHaveBeenCalledWith('qaFailed');
+    apply(qa('passed'));
+    apply(qa('failed'));
+    expect(cue).toHaveBeenCalledWith('qaFailed');
+  });
+});
+
 describe('floorPrCounts', () => {
   const floor = (...pulls: PullInfo[]) => ({ ...repo(1, ...pulls), issues: [], autoMerge: false }) as RepoView;
   const draft = (number: number) => ({ ...pr(number, 'OPEN'), isDraft: true }) as PullInfo;

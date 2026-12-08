@@ -428,7 +428,7 @@ export const useStore = create<State>((set, get) => ({
         const prev = get().qa[qaKey(ev.qa.repoId, ev.qa.prNumber)]?.status;
         const failed = (st?: QaView['status']) => st === 'failed' || st === 'needs-human';
         if (cues && ev.qa.status === 'passed' && prev !== 'passed') cue('ready');
-        if (cues && failed(ev.qa.status) && !failed(prev)) cue('qaFailed');
+        if (cues && failed(ev.qa.status) && !failed(prev) && !ev.qa.managerRequested) cue('qaFailed');
         set({ qa: { ...get().qa, [qaKey(ev.qa.repoId, ev.qa.prNumber)]: ev.qa } });
         break;
       }
