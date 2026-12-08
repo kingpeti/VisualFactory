@@ -760,9 +760,12 @@ async function alreadyMerged(g: (args: string[]) => Promise<string>, baseRef: st
   return changed.length > 0 && !changed.some((file) => differ.has(file));
 }
 
-/** The files among `files` (relative to `dir`) over LEFTOVER_FILE_MAX_BYTES; a deleted file is none of them. */
+/**
+ * The files among `files` (relative to `dir`) over LEFTOVER_FILE_MAX_BYTES; a deleted file is none of them. A symlink
+ * counts as its own size, not its target's: git saves only the link's text.
+ */
 async function oversized(dir: string, files: readonly string[]): Promise<string[]> {
-  const sizes = await Promise.all(files.map(async (file) => (await fs.stat(path.join(dir, file)).catch(() => null))?.size ?? 0));
+  const sizes = await Promise.all(files.map(async (file) => (await fs.lstat(path.join(dir, file)).catch(() => null))?.size ?? 0));
   return files.filter((_file, index) => (sizes[index] ?? 0) > LEFTOVER_FILE_MAX_BYTES);
 }
 

@@ -660,6 +660,20 @@ describe('prepareDesk', { timeout: 60_000 }, () => {
     expect(text).not.toContain('dump.bin');
   });
 
+  // Windows: making a symlink needs Developer Mode or admin rights.
+  it.skipIf(process.platform === 'win32')('saves a symlink to a file over 25 MB, since git saves only the link', async () => {
+    const repos = await makeRepos();
+    const desk = await prepareDesk(repos.fullName, { defaultBranch: 'main' }, 'lena-4c9d', 'swarm/issue-60-lena');
+    const target = path.join(ROOT, 'lena-big-target.bin');
+    await fs.writeFile(target, Buffer.alloc(26 * 1024 * 1024, 1));
+    await fs.symlink(target, path.join(desk, 'big-link'));
+    const notes: string[] = [];
+    expect(await prepareDesk(repos.fullName, { defaultBranch: 'main' }, 'lena-4c9d', 'swarm/issue-61-lena', (text) => notes.push(text))).toBe(desk);
+    const patch = await savedPatch(repos.fullName, 'swarm-issue-60-lena');
+    expect(notes).toEqual([`Saved unfinished work from swarm/issue-60-lena to ${patch}.`]);
+    expect(await fs.readFile(patch, 'utf8')).toMatch(/diff --git a\/big-link b\/big-link\nnew file mode 120000/);
+  });
+
   it('prunes saved patches older than 30 days when it saves a new one', async () => {
     const r = await makeRepos();
     const other = path.join(HOME_DIR, 'leftovers', 'someone__else');
