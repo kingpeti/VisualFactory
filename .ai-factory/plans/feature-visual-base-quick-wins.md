@@ -175,7 +175,7 @@ generous caps in zod; user-facing limits stay in Swarm. Moving the helper to `se
 
 ### Phase 4: Merge governance quick wins (M1c, PR 4)
 
-- [ ] Task 13: Merge holds. (depends on 5) (#11)
+- [x] Task 13: Merge holds. (depends on 5) (#11)
   `git cherry-pick -x 32b3ed8 2698c4c` from TubadoG/cubefarm (floor hold paths with gitignore-style globs, the
   `swarm:hold` label, `Backend.prFiles` with its demo fake, `shared/holds.ts` + tests; verified clean on 157efde).
   Resolve against the dashboard's Kanban refactor (`useCardActions` in `client/src/ui/KanbanView.tsx`) so the held
@@ -185,7 +185,7 @@ generous caps in zod; user-facing limits stay in Swarm. Moving the helper to `se
   Logging: `debugLog('holds', 'held', { repo, pr, reason })`, `debugLog('holds', 'released', { repo, pr })`,
   `console.warn` when the PR file list cannot be read (auto-merge stays fail-closed).
 
-- [ ] Task 14: Re-run QA whenever a passed PR's head moves. (depends on 13) (#12)
+- [x] Task 14: Re-run QA whenever a passed PR's head moves. (depends on 13) (#12)
   In `server/mergeGate.ts`: add pure `retestPatch(rec)` (`status: 'queued'`, `round + 1`, `retests + 1`,
   `passedSha: null`, `mergeNote: null`, `pendingSince: null`) and port `movedSincePass()` from mysteryreloaded
   d67a009 (selects passed records whose PR head differs from `passedSha`).
@@ -199,7 +199,7 @@ generous caps in zod; user-facing limits stay in Swarm. Moving the helper to `se
   Logging: `debugLog('merge', 'head moved since QA pass, requeued', { repo, pr, passedSha, headSha, path })` for each of
   the three paths.
 
-- [ ] Task 15: The manager can request changes on a QA-passed PR. (depends on 13, 14) (#13)
+- [x] Task 15: The manager can request changes on a QA-passed PR. (depends on 13, 14) (#13)
   Apply the portable part of droidsembly 4ac28f4:
   `git show 4ac28f4 -- server shared/types.ts client/src/qaCard.ts client/src/qaCard.test.ts | git apply --3way`
   (server/fixOutcome, prOwnership, qaOutcome, qaPrompt, restartRecovery, sendBack with tests, swarm.ts). Resolve
