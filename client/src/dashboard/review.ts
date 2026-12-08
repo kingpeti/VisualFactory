@@ -136,6 +136,7 @@ export function autoMergeNote(autoMerge: boolean, item: Pick<ReviewItem, 'pr' | 
   if (pr.state !== 'OPEN') return null;
   if (!autoMerge) return 'Auto-merge is off on this floor: a PR that passes QA waits for you to merge it.';
   if (qa?.status !== 'passed') return "Auto-merge is on: this PR merges by itself once QA passes its latest commit and GitHub's checks are green.";
+  if (qa.heldFor) return `Auto-merge is on, but this PR is held for you (${qa.heldFor}): it waits for you to merge it.`;
   if (pr.mergeable === 'CONFLICTING') return 'Auto-merge is on, but this PR has conflicts with the base branch, so it is held.';
   if (pr.checks === 'failing') return 'Auto-merge is on, but CI is failing, so it is held.';
   if (pr.checks === 'pending') return 'Auto-merge is on: QA passed, waiting for the checks to finish.';

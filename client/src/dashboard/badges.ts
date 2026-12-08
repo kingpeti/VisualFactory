@@ -23,7 +23,7 @@ export type RoleBadges = Record<Role, number>;
 /**
  * CEO: decisions waiting on you (hire requests, PRs stuck on you: pocket's Approvals badge) plus unread CEO messages.
  * Developer: agents in error. Reviewer: open PRs that need you plus passed ones on floors that don't merge on their
- * own. Metrics: Mission control's alarms plus the office doctor's findings (the console tab's count).
+ * own or held for you. Metrics: Mission control's alarms plus the office doctor's findings (the console tab's count).
  */
 export function roleBadges(x: BadgeInput): RoleBadges {
   const waiting = waitingOnYou(x.repos, x.qa, x.requests);

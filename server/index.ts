@@ -6,6 +6,7 @@ import type { AddressInfo, Socket } from 'node:net';
 import { WebSocketServer } from 'ws';
 import { z } from 'zod';
 import { CLIP_MAX_BYTES, CLIP_TOO_BIG } from '../shared/clipLimits.ts';
+import { MAX_HOLD_PATH_LENGTH, MAX_HOLD_PATHS } from '../shared/holds.ts';
 import { MESSAGE_MAX } from '../shared/message.ts';
 import { DAY_PARTS } from '../shared/speech.ts';
 import { DEMO, DEMO_SCALE, HOST, PORT, STATE_FILE, VERSION, WORKSPACE_ROOT, isLoopback, localAddress, networkUrls } from './config.ts';
@@ -106,7 +107,9 @@ app.post(
     }),
   ),
 );
-app.patch('/api/repos/:repo', route((req) => swarm.updateRepo(repoId(req), req.body ?? {})));
+// A floor's settings. Only holdPaths is checked here (shape and a generous cap); Swarm keeps the per-floor limits.
+const repoPatchBody = z.looseObject({ holdPaths: z.array(z.string().max(MAX_HOLD_PATH_LENGTH * 2)).max(MAX_HOLD_PATHS * 2).optional() });
+app.patch('/api/repos/:repo', route((req) => swarm.updateRepo(repoId(req), parse(repoPatchBody, req.body ?? {}))));
 app.delete('/api/repos/:repo', route((req) => swarm.disconnectRepo(repoId(req))));
 app.post('/api/repos/:repo/sync', route((req) => swarm.syncRepo(repoId(req))));
 app.post('/api/repos/:repo/sync-folder', route((req) => swarm.syncFolderNow(repoId(req))));

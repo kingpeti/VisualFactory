@@ -205,4 +205,10 @@ describe('reviewActions / autoMergeNote', () => {
     expect(autoMergeNote(true, item('passed', { mergeable: 'CONFLICTING' }))).toMatch(/conflict/i);
     expect(autoMergeNote(true, item('passed', { state: 'MERGED', mergedAt: TODAY }))).toBeNull();
   });
+
+  it('a passed PR held for the manager says so, over a merge on its own', () => {
+    const [, held] = rec(repo(1, []), 1, 'passed', { heldFor: 'label swarm:hold' });
+    expect(autoMergeNote(true, { pr: pull(1), qa: held })).toMatch(/held for you \(label swarm:hold\)/);
+    expect(autoMergeNote(false, { pr: pull(1), qa: held })).toMatch(/off/i);
+  });
 });

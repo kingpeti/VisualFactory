@@ -1622,7 +1622,15 @@ export class Swarm {
     const key = `${repo.id}#${pr.number}`;
     let seen = this.prFilesSeen.get(key);
     if (seen?.sha !== pr.headSha) {
-      seen = { sha: pr.headSha, files: await this.backend.prFiles(repo.fullName, pr.number) };
+      let files: string[];
+      try {
+        files = await this.backend.prFiles(repo.fullName, pr.number);
+      } catch (error) {
+        // Fail closed: the caller skips the merge and notes why on the card; the next sync tries again.
+        console.warn(`could not read the files ${repo.fullName}#${pr.number} changes, so it can't merge itself yet`, error);
+        throw new Error(`could not read its changed files: ${oneLine(error)}`);
+      }
+      seen = { sha: pr.headSha, files };
       this.prFilesSeen.set(key, seen);
     }
     return holdReason(pr.labels, seen.files, repo.holdPaths);
@@ -1631,6 +1639,8 @@ export class Swarm {
   /** Mark a passed PR held (or no longer held); the manager hears once when it first waits for them. */
   private setHeld(repo: PersistedRepo, rec: QaRecord, pr: PullInfo, held: string | null) {
     const first = !!held && !rec.heldFor;
+    if (held) debugLog('holds', 'held', { repo: repo.fullName, pr: pr.number, reason: held });
+    else debugLog('holds', 'released', { repo: repo.fullName, pr: pr.number });
     this.setQa(rec, { heldFor: held, mergeNote: null });
     if (!first) return;
     const name = repo.fullName.split('/')[1] ?? repo.fullName;
@@ -1638,7 +1648,6 @@ export class Swarm {
     this.notifier.notify('needsHuman', `PR #${pr.number} is held for you`, `${name}: ${pr.title} (${held})`, `${name} #${pr.number} ${pr.title}`);
   }
 
-  /** One step toward merging a QA-passed PR. Returns true when it merged. */
   /**
    * One step towards merging a passed PR. A held one takes every step but the merge itself: its conflicts go back to a
    * developer and its branch is kept up to date, so it can be merged the moment the manager approves it.

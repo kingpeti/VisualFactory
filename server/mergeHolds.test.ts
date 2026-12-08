@@ -1,0 +1,146 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createDemoBackend } from './demo.ts';
+import { HttpError } from './httpError.ts';
+import { Swarm } from './swarm.ts';
+import type { PullInfo } from '../shared/types.ts';
+
+// Merge holds (shared/holds.ts) on a demo floor with auto-merge on: a held PR passes QA but never merges itself, and
+// neither does one whose changed files can't be read (fail closed). The floor's hold paths are checked by Swarm.
+
+interface QaRecordLike {
+  repoId: string;
+  prNumber: number;
+  status: string;
+  heldFor?: string | null;
+  mergeNote: string | null;
+}
+type Internals = {
+  state: { qa: QaRecordLike[]; repos: { id: string; holdPaths: string[] }[] };
+  repoRt: Map<string, { pulls: PullInfo[]; fetchedAt?: number; syncing?: boolean }>;
+  advanceMerges(repo: unknown): Promise<void>;
+};
+
+const SHA = 'abc1234';
+
+const pull = (number: number, labels: string[] = []): PullInfo => ({
+  number,
+  title: `PR ${number}`,
+  url: `https://example.test/pull/${number}`,
+  headRefName: `swarm/issue-${number}-luna`,
+  state: 'OPEN',
+  isDraft: false,
+  mergeable: 'MERGEABLE',
+  reviewDecision: null,
+  closesIssues: [],
+  createdAt: new Date().toISOString(),
+  mergedAt: null,
+  additions: 1,
+  deletions: 1,
+  checks: 'passing',
+  headSha: SHA,
+  mergeState: 'CLEAN',
+  failedChecks: [],
+  pendingChecks: [],
+  labels,
+});
+
+/** A QA record that passed the PR's head, with everything auto-merge needs to merge it. */
+const passed = (repoId: string, prNumber: number) => ({
+  repoId,
+  prNumber,
+  status: 'passed',
+  round: 1,
+  devAgentId: null,
+  qaAgentId: null,
+  summary: null,
+  checks: [],
+  commentUrl: null,
+  mergeNote: null,
+  heldFor: null,
+  updatedAt: 1,
+  issueNumber: null,
+  devSessionId: null,
+  fixInstructions: null,
+  sessionFailures: 0,
+  testedSha: SHA,
+  passedSha: SHA,
+  fixReason: null,
+  mergeFixes: 0,
+  retests: 0,
+  preQa: null,
+  noChangeSha: null,
+  pendingSince: null,
+  mergeRetryAt: null,
+  alerted: false,
+  rerunSha: null,
+  rerunAt: null,
+  qaChecks: null,
+  stuckWhy: null,
+  triages: 0,
+  escalated: false,
+});
+
+/** A demo floor with auto-merge on, `holdPaths`, and one passed PR (`labels` on it) whose files are `files`. */
+async function floor(holdPaths: string[], files: () => Promise<string[]>, labels: string[] = []) {
+  const backend = createDemoBackend();
+  const mergePull = vi.fn(async () => undefined);
+  backend.mergePull = mergePull;
+  backend.prFiles = vi.fn(files);
+  const swarm = new Swarm(backend);
+  const view = await swarm.connectRepo('demo-co/pixel-todo');
+  const internals = swarm as unknown as Internals;
+  const rt = internals.repoRt.get(view.id);
+  if (!rt) throw new Error('the demo floor has no runtime');
+  swarm.updateRepo(view.id, { holdPaths });
+  await vi.waitFor(() => expect(rt.syncing).toBeFalsy()); // the syncs so far, so none replaces the pulls below
+  const repo = internals.state.repos.find((candidate) => candidate.id === view.id);
+  const rec = passed(view.id, 7);
+  internals.state.qa.push(rec);
+  rt.pulls = [pull(7, labels)];
+  rt.fetchedAt = Date.now();
+  await internals.advanceMerges(repo);
+  return { swarm, rec, mergePull, repoId: view.id };
+}
+
+afterEach(() => vi.restoreAllMocks());
+
+describe('merge holds', () => {
+  it('merge a passed PR whose files match no hold path', async () => {
+    const { rec, mergePull } = await floor(['migrations/'], async () => ['src/App.tsx']);
+    expect(mergePull).toHaveBeenCalledOnce();
+    expect(rec.heldFor).toBeNull();
+  });
+
+  it('keep a passed PR that changes a held path, or carries swarm:hold, from merging itself', async () => {
+    const byPath = await floor(['migrations/'], async () => ['src/App.tsx', 'db/migrations/0007.sql']);
+    expect(byPath.mergePull).not.toHaveBeenCalled();
+    expect(byPath.rec.heldFor).toBe('db/migrations/0007.sql');
+    const byLabel = await floor([], async () => [], ['swarm:hold']);
+    expect(byLabel.mergePull).not.toHaveBeenCalled();
+    expect(byLabel.rec.heldFor).toBe('label swarm:hold');
+  });
+
+  it('fail closed when the changed files cannot be read: no merge, a warning and a note on the card', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const { rec, mergePull } = await floor(['migrations/'], async () => {
+      throw new Error('gh api failed: HTTP 502');
+    });
+    expect(mergePull).not.toHaveBeenCalled();
+    expect(warn.mock.calls.some(([message]) => /could not read the files .*#7 changes/.test(String(message)))).toBe(true);
+    expect(rec.mergeNote).toMatch(/could not read its changed files: .*HTTP 502/);
+  });
+
+  it("refuse hold paths over the floor's limits with a 400, and keep them trimmed", async () => {
+    const { swarm, repoId } = await floor([], async () => []);
+    let refusal: unknown = null;
+    try {
+      swarm.updateRepo(repoId, { holdPaths: ['x'.repeat(201)] });
+    } catch (error) {
+      refusal = error;
+    }
+    expect(refusal).toBeInstanceOf(HttpError);
+    expect(refusal).toMatchObject({ status: 400 });
+    swarm.updateRepo(repoId, { holdPaths: [' migrations/ ', 'migrations/', '*.sql'] });
+    expect(swarm.snapshot().repos.find((repo) => repo.id === repoId)?.holdPaths).toEqual(['migrations/', '*.sql']);
+  });
+});
