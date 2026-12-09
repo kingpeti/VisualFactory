@@ -3473,7 +3473,9 @@ export class Swarm {
       ...pr,
       round: rec.round,
       fixReason: failedConflict ? 'qa' : rec.fixReason,
-      lastTestedSha: failedConflict ? null : lastTestedSha,
+      // QA vouched for passedSha only: a later head it was given but never passed (it gave up, or a conflict came
+      // first) is unreviewed, so the review starts from the pass.
+      lastTestedSha: failedConflict ? null : (rec.passedSha ?? lastTestedSha),
       summary: rec.summary,
       fixInstructions: rec.fixInstructions,
       defaultBranch: repo.defaultBranch,

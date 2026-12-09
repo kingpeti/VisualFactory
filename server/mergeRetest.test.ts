@@ -146,6 +146,16 @@ async function floor(autoMerge: boolean, head: string) {
 
 const requeued = { status: 'queued', round: 2, retests: 1, passedSha: PASSED };
 
+/** The prompt QA's next session on the record would get: a hired tester, with the desk and the session stubbed. */
+async function qaPromptFor(swarm: Swarm, office: QaInternals, repoId: string, repo: unknown, rec: unknown): Promise<string> {
+  swarm.hireAgent(repoId, { name: 'Quinn', host: 'local' });
+  const tester = office.state.agents.find((agent) => agent.name === 'Quinn');
+  vi.spyOn(office, 'prepare').mockResolvedValue({ cwd: process.cwd(), deps: null });
+  const startSession = vi.spyOn(office, 'startAgentSession').mockImplementation(() => undefined);
+  await office.runQa(tester, repo, rec);
+  return String(startSession.mock.calls[0]?.[3]);
+}
+
 afterEach(() => vi.restoreAllMocks());
 
 describe('re-QA when a passed PR moves', () => {
@@ -210,15 +220,22 @@ describe('re-QA when a passed PR moves', () => {
     await internals.advanceMerges(repo);
     expect(rec).toMatchObject(requeued);
 
-    swarm.hireAgent(repoId, { name: 'Quinn', host: 'local' });
-    const tester = office.state.agents.find((agent) => agent.name === 'Quinn');
-    vi.spyOn(office, 'prepare').mockResolvedValue({ cwd: process.cwd(), deps: null });
-    const startSession = vi.spyOn(office, 'startAgentSession').mockImplementation(() => undefined);
-    await office.runQa(tester, repo, rec);
-    const prompt = String(startSession.mock.calls[0]?.[3]);
+    const prompt = await qaPromptFor(swarm, office, repoId, repo, rec);
     expect(prompt).toContain('QA passed it before, but since then the branch was updated with main to resolve merge conflicts');
     expect(prompt).toContain(`git log --merges ${PASSED}..HEAD`);
     expect(prompt).not.toContain('This is a re-test after fixes');
+  });
+
+  it('review everything since the last pass when QA was given a later head but never passed it', async () => {
+    const { swarm, internals, repo, rec, repoId } = await floor(true, MOVED);
+    const office = internals as unknown as QaInternals;
+    vi.spyOn(office, 'schedule').mockImplementation(() => undefined);
+    // Re-tested at UNREVIEWED, QA gave up on it, then a conflict fix pushed MOVED and came back to QA.
+    const UNREVIEWED = '0a1b2c3';
+    Object.assign(rec, { status: 'queued', round: 3, retests: 2, testedSha: UNREVIEWED, fixReason: 'conflict' });
+    const prompt = await qaPromptFor(swarm, office, repoId, repo, rec);
+    expect(prompt).toContain(`git log --no-merges -p ${PASSED}..HEAD`);
+    expect(prompt).not.toContain(UNREVIEWED);
   });
 });
 
