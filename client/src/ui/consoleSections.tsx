@@ -12,7 +12,7 @@ import { CLAUDE_MODELS, modelSuggestions } from '../../../shared/models';
 import { CliOptions, CliSelect, cliName, EFFORTS, EffortSelect, LookSelect, ModelInput, NameInput, PromptPreview } from './AgentSettings';
 import { canPostpone, canUpdateNow, drainDeadline, officeUpdateText } from '../officeUpdate';
 import { confirmDialog } from './Confirm';
-import { holdPathsSynced } from './holdPathsDraft';
+import { holdPathsAnswered, holdPathsBlurred, holdPathsDraft, holdPathsSynced, type HoldPathsDraft } from './holdPathsDraft';
 import { IssueForm } from './KanbanView';
 import { LiveTerminal } from './LiveTerminal';
 import { MicButton } from './MicButton';
@@ -283,8 +283,13 @@ function FloorRow({ repo, all, onVisit }: { repo: RepoView; all: RepoView[]; onV
   const others = all.filter((r) => r.id !== repo.id);
   const patch = (p: Parameters<typeof api.updateRepo>[1]) => void attempt(() => api.updateRepo(repo.id, p));
   const savedHoldPaths = (repo.holdPaths ?? []).join('\n');
-  const [holdDraft, setHoldDraft] = useState({ text: savedHoldPaths, base: savedHoldPaths });
-  useEffect(() => setHoldDraft((draft) => holdPathsSynced(draft, savedHoldPaths)), [savedHoldPaths]);
+  const [holdDraft, setHoldDraft] = useState(() => holdPathsDraft(savedHoldPaths));
+  const holdLatest = useRef(holdDraft); // every change lands here at once, so a blur never works from a stale render
+  const updateHold = (change: (draft: HoldPathsDraft) => HoldPathsDraft) => {
+    holdLatest.current = change(holdLatest.current);
+    setHoldDraft(holdLatest.current);
+  };
+  useEffect(() => updateHold((draft) => holdPathsSynced(draft, savedHoldPaths)), [savedHoldPaths]);
   return (
     <div className="card floor-card" style={{ ['--accent' as string]: repo.color }}>
       <div className="row">
@@ -346,13 +351,22 @@ function FloorRow({ repo, all, onVisit }: { repo: RepoView; all: RepoView[]; onV
           placeholder={'migrations/\n.github/**\npackage.json'}
           onChange={(event) => {
             const text = event.target.value;
-            setHoldDraft((draft) => ({ ...draft, text }));
+            updateHold((draft) => ({ ...draft, text }));
           }}
           onBlur={(event) => {
-            const text = event.target.value;
-            setHoldDraft({ text, base: text });
-            const holdPaths = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-            if (holdPaths.join('\n') !== savedHoldPaths) patch({ holdPaths });
+            // Compared with what was last sent, not the saved list: an earlier save may not be confirmed yet.
+            const { draft, save } = holdPathsBlurred(holdLatest.current, event.target.value);
+            updateHold(() => draft);
+            if (!save) return;
+            const list = save.join('\n');
+            api.updateRepo(repo.id, { holdPaths: save }).then(
+              () => updateHold((current) => holdPathsAnswered(current, list, true)),
+              (error: unknown) => {
+                // api() toasts the office's refusals; a request that never reached it would go unnoticed.
+                if (error instanceof TypeError) useStore.getState().pushToast('error', `The hold paths weren't saved: the office can't be reached (${error.message})`);
+                updateHold((current) => holdPathsAnswered(current, list, false));
+              },
+            );
           }}
         />
       </label>
