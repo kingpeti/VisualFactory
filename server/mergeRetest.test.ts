@@ -298,9 +298,9 @@ describe('request changes after QA passed', () => {
 
 describe('auto-merge while the manager requests changes', () => {
   /** A promise the test settles: GitHub still being asked. */
-  function pending<T>() {
-    let settle: (value: T) => void = () => undefined;
-    const promise = new Promise<T>((resolve) => {
+  function pending<Value>() {
+    let settle: (value: Value) => void = () => undefined;
+    const promise = new Promise<Value>((resolve) => {
       settle = resolve;
     });
     return { promise, settle };
