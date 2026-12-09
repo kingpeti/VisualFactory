@@ -47,7 +47,7 @@ function notTestable(card: KanbanCard): string {
   const status = card.qa?.status;
   if (status === 'testing') return 'being tested';
   if (status === 'fixing') return 'being fixed';
-  if (status === 'failed') return 'failed QA';
+  if (status === 'failed') return card.qa?.managerRequested ? 'you requested changes' : 'failed QA';
   return 'not testable';
 }
 

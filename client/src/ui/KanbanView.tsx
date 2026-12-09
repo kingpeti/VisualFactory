@@ -109,6 +109,28 @@ function ChangesNote({ draftKey }: { draftKey: string }) {
   );
 }
 
+/**
+ * "Request changes" on a PR QA passed, for every board and pocket's Approvals: asks for the note (the PR's draft
+ * survives a refusal or a cancel), then hands its send to `run`, which keeps the caller's busy state.
+ */
+export async function requestChangesOn(repoId: string, prNumber: number, run: (send: () => Promise<void>) => unknown): Promise<void> {
+  const draftKey = `${repoId}#${prNumber}`;
+  const ok = await confirmDialog({
+    icon: '✏️',
+    title: `Request changes on PR #${prNumber}?`,
+    body: (
+      <>
+        <p>QA passed it. Its author, or any free agent, makes the changes you describe, then a fresh QA round tests them before it can merge. This starts agent work.</p>
+        <ChangesNote key={draftKey} draftKey={draftKey} />
+      </>
+    ),
+    check: () => requestChangesNoteProblem(changeDrafts.get(draftKey) ?? ''),
+    multiline: true,
+    confirm: 'Request changes',
+  });
+  if (ok) void run(() => sendChangeDraft(draftKey, (note) => api.requestChanges(repoId, prNumber, note)));
+}
+
 /** What a card can do, shared by the 3D console's board and the dashboard's: REST calls with their questions, one at a time per card. */
 export function useCardActions(repoId: string, defaultBranch: string) {
   const [pending, setPending] = useState<string | null>(null);
@@ -157,23 +179,7 @@ export function useCardActions(repoId: string, defaultBranch: string) {
     });
     if (ok) void act(c.key, () => api.sendBack(repoId, c.number, note.trim() || undefined));
   };
-  const requestChanges = async (card: KanbanCard) => {
-    const draftKey = `${repoId}#${card.number}`;
-    const ok = await confirmDialog({
-      icon: '✏️',
-      title: `Request changes on PR #${card.number}?`,
-      body: (
-        <>
-          <p>QA passed it. Its author, or any free agent, makes the changes you describe, then a fresh QA round tests them before it can merge. This starts agent work.</p>
-          <ChangesNote key={draftKey} draftKey={draftKey} />
-        </>
-      ),
-      check: () => requestChangesNoteProblem(changeDrafts.get(draftKey) ?? ''),
-      multiline: true,
-      confirm: 'Request changes',
-    });
-    if (ok) void act(card.key, () => sendChangeDraft(draftKey, (note) => api.requestChanges(repoId, card.number, note)));
-  };
+  const requestChanges = (card: KanbanCard) => requestChangesOn(repoId, card.number, (send) => act(card.key, send));
   const closePr = async (c: KanbanCard) => {
     const ok = await confirmDialog({
       tone: 'danger',

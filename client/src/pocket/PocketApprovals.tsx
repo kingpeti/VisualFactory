@@ -1,12 +1,13 @@
 // Pocket mode's Approvals tab: everything waiting on the manager's decision. Team changes (new agents and let-gos, the
 // phone's cards), stuck PRs with the Kanban's Retry QA / Send back / Merge / Close, and passed PRs on floors that don't
-// merge on their own.
+// merge on their own (or held), with Merge / Request changes / Close.
 import { useState } from 'react';
 import { api } from '../api';
 import { useStore } from '../store';
 import type { QaView, RepoView } from '../../../shared/types';
 import { qaCardNote } from '../qaCard';
 import { confirmDialog } from '../ui/Confirm';
+import { requestChangesOn } from '../ui/KanbanView';
 import { Resume } from '../ui/Phone';
 import { waitingOnYou } from './pocketData';
 
@@ -53,6 +54,7 @@ function PrCard({ repo, qa, ready }: { repo: RepoView; qa: QaView; ready?: boole
     const ok = await confirmDialog({ tone: 'danger', title: `Close PR #${pr.number}?`, body: `“${pr.title}” will be closed without merging. The branch stays on GitHub.`, confirm: 'Close PR' });
     if (ok) await act(() => api.closePull(repo.id, pr.number));
   };
+  const requestChanges = () => requestChangesOn(repo.id, pr.number, act);
   return (
     <div className={`pk-card pk-pr kcard-${tone ?? 'plain'}`} style={{ ['--accent' as string]: repo.color }}>
       <div className="pk-pr-head">
@@ -88,6 +90,11 @@ function PrCard({ repo, qa, ready }: { repo: RepoView; qa: QaView; ready?: boole
         <button className={`btn btn-small ${ready ? 'btn-good' : ''}`} disabled={busy || pr.isDraft} onClick={() => void merge()}>
           {ready ? 'Merge' : 'Merge anyway'}
         </button>
+        {ready && (
+          <button className="btn btn-small" disabled={busy} title="Hand it to its author, or any free agent, with the changes you describe; QA tests it again before it can merge" onClick={() => void requestChanges()}>
+            Request changes
+          </button>
+        )}
         <button className="btn btn-small btn-ghost" disabled={busy} onClick={() => void close()}>
           Close
         </button>
