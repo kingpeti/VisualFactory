@@ -1,8 +1,9 @@
 import { useMemo, useState } from 'react';
 import { api } from '../api';
 import { agentsOnRepo, kanbanFor, useStore, type Agent, type KanbanCard, type KanbanColumns } from '../store';
-import { REQUEST_CHANGES_NOTE_MAX } from '../../../shared/message';
+import { REQUEST_CHANGES_NOTE_MAX, requestChangesNoteProblem } from '../../../shared/message';
 import type { RepoView } from '../../../shared/types';
+import { changeDrafts, sendChangeDraft } from './changeDrafts';
 import { confirmDialog } from './Confirm';
 import { Panel } from './Panel';
 
@@ -83,6 +84,29 @@ function QaLink({ card }: { card: KanbanCard }) {
   );
 }
 
+const tooLong = (note: string) => note.trim().length > REQUEST_CHANGES_NOTE_MAX;
+
+/** The note box: several lines, no maxLength to clip a paste; over the limit it is marked, and confirming refuses it. */
+function ChangesNote({ draftKey }: { draftKey: string }) {
+  const [over, setOver] = useState(() => tooLong(changeDrafts.get(draftKey) ?? ''));
+  return (
+    <label className="field">
+      <span>Changes you want (required)</span>
+      <textarea
+        rows={6}
+        defaultValue={changeDrafts.get(draftKey)}
+        aria-invalid={over}
+        placeholder="e.g. use three columns on wide screens"
+        ref={(el) => void (el && setTimeout(() => el.focus(), 0))}
+        onChange={(event) => {
+          changeDrafts.set(draftKey, event.target.value);
+          setOver(tooLong(event.target.value));
+        }}
+      />
+    </label>
+  );
+}
+
 /** What a card can do, shared by the 3D console's board and the dashboard's: REST calls with their questions, one at a time per card. */
 export function useCardActions(repoId: string, defaultBranch: string) {
   const [pending, setPending] = useState<string | null>(null);
@@ -132,29 +156,20 @@ export function useCardActions(repoId: string, defaultBranch: string) {
     if (ok) void act(c.key, () => api.sendBack(repoId, c.number, note.trim() || undefined));
   };
   const requestChanges = async (card: KanbanCard) => {
-    let note = '';
+    const draftKey = `${repoId}#${card.number}`;
     const ok = await confirmDialog({
       icon: '✏️',
       title: `Request changes on PR #${card.number}?`,
       body: (
         <>
           <p>QA passed it. Its author, or any free agent, makes the changes you describe, then a fresh QA round tests them before it can merge. This starts agent work.</p>
-          <label className="field">
-            <span>Changes you want (required)</span>
-            <input
-              required
-              maxLength={REQUEST_CHANGES_NOTE_MAX}
-              placeholder="e.g. use three columns on wide screens"
-              ref={(el) => void (el && setTimeout(() => el.focus(), 0))}
-              onChange={(event) => (note = event.target.value)}
-            />
-          </label>
+          <ChangesNote key={draftKey} draftKey={draftKey} />
         </>
       ),
+      check: () => requestChangesNoteProblem(changeDrafts.get(draftKey) ?? ''),
       confirm: 'Request changes',
     });
-    // A blank note goes too: the office refuses it, and the toast says why.
-    if (ok) void act(card.key, () => api.requestChanges(repoId, card.number, note.trim()));
+    if (ok) void act(card.key, () => sendChangeDraft(draftKey, (note) => api.requestChanges(repoId, card.number, note)));
   };
   const closePr = async (c: KanbanCard) => {
     const ok = await confirmDialog({
