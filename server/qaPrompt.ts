@@ -58,7 +58,9 @@ function retest(i: QaPromptInput): string {
   }
   if (i.fixReason === 'conflict') {
     const merges = since ? ` (git log --merges ${since}..HEAD)` : '';
-    return `\nQA passed it before, but since then the branch was updated with ${i.defaultBranch} to resolve merge conflicts. Review the resolution with git show --remerge-diff on the merge commit(s)${merges}, confirm GitHub's checks are green on the new head, and smoke-test this PR's feature plus whatever the conflicting files touch. Don't repeat the full test plan.`;
+    // The same fix may push its own commits too (e.g. adapting to the base's new API): those are code QA never saw.
+    const others = since ? ` Also review any other commits since then (git log --no-merges -p ${since}..HEAD): they are code changes and get a full review.` : '';
+    return `\nQA passed it before, but since then the branch was updated with ${i.defaultBranch} to resolve merge conflicts. Review the resolution with git show --remerge-diff on the merge commit(s)${merges}, confirm GitHub's checks are green on the new head, and smoke-test this PR's feature plus whatever the conflicting files touch.${others} Don't repeat the full test plan.`;
   }
   if (i.fixReason === 'checks') {
     return `\nQA passed it before, but since then the developer changed the code to fix failing GitHub checks. ${diff ? `Test what changed since QA passed it ${diff}` : 'Re-check everything.'}`;

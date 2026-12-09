@@ -115,4 +115,10 @@ describe('qaInstructions: re-tests', () => {
     expect(retest).not.toContain('Re-check everything');
     expect(qaInstructions(input({ round: 3, fixReason: 'conflict' })).retest).toContain('on the merge commit(s), confirm');
   });
+
+  it("a conflict fix: the fix's own non-merge commits get a full review", () => {
+    const retest = qaInstructions(input({ round: 3, fixReason: 'conflict', lastTestedSha: OLD })).retest;
+    expect(retest).toContain(`Also review any other commits since then (git log --no-merges -p ${OLD}..HEAD): they are code changes and get a full review.`);
+    expect(qaInstructions(input({ round: 3, fixReason: 'conflict' })).retest).not.toContain('--no-merges'); // no last pass to go from
+  });
 });
