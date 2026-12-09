@@ -2837,6 +2837,9 @@ input.inline:focus {
 .confirm-body textarea {
   text-align: left;
 }
+.confirm-body textarea[aria-invalid='true'] {
+  border-color: var(--bad);
+}
 .confirm-problem {
   margin: 8px 0 0;
   color: var(--bad);

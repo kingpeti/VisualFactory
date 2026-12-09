@@ -16,6 +16,11 @@ describe('keyAnswer', () => {
     expect(keyAnswer('Enter', { tagName: 'TEXTAREA', dataset: {} })).toBeNull();
   });
 
+  it('confirms from a text box on Ctrl or Cmd+Enter, but not on the Cancel button', () => {
+    expect(keyAnswer('Enter', { tagName: 'TEXTAREA', dataset: {} }, true)).toBe(true);
+    expect(keyAnswer('Enter', { tagName: 'BUTTON', dataset: { answer: 'cancel' } }, true)).toBeNull();
+  });
+
   it('ignores other keys', () => {
     expect(keyAnswer('a', { tagName: 'TEXTAREA', dataset: {} })).toBeNull();
   });

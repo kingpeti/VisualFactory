@@ -4,7 +4,7 @@ import { agentsOnRepo, kanbanFor, useStore, type Agent, type KanbanCard, type Ka
 import { REQUEST_CHANGES_NOTE_MAX, requestChangesNoteProblem } from '../../../shared/message';
 import type { RepoView } from '../../../shared/types';
 import { changeDrafts, sendChangeDraft } from './changeDrafts';
-import { confirmDialog } from './Confirm';
+import { CONFIRM_PROBLEM_ID, confirmDialog, useConfirmProblem } from './Confirm';
 import { Panel } from './Panel';
 
 /** Who has the card; "QA" while they're testing it. */
@@ -89,13 +89,15 @@ const tooLong = (note: string) => note.trim().length > REQUEST_CHANGES_NOTE_MAX;
 /** The note box: several lines, no maxLength to clip a paste; over the limit it is marked, and confirming refuses it. */
 function ChangesNote({ draftKey }: { draftKey: string }) {
   const [over, setOver] = useState(() => tooLong(changeDrafts.get(draftKey) ?? ''));
+  const problem = useConfirmProblem();
   return (
     <label className="field">
       <span>Changes you want (required)</span>
       <textarea
         rows={6}
         defaultValue={changeDrafts.get(draftKey)}
-        aria-invalid={over}
+        aria-invalid={over || problem != null}
+        aria-describedby={problem ? CONFIRM_PROBLEM_ID : undefined}
         placeholder="e.g. use three columns on wide screens"
         ref={(el) => void (el && setTimeout(() => el.focus(), 0))}
         onChange={(event) => {
@@ -167,6 +169,7 @@ export function useCardActions(repoId: string, defaultBranch: string) {
         </>
       ),
       check: () => requestChangesNoteProblem(changeDrafts.get(draftKey) ?? ''),
+      multiline: true,
       confirm: 'Request changes',
     });
     if (ok) void act(card.key, () => sendChangeDraft(draftKey, (note) => api.requestChanges(repoId, card.number, note)));

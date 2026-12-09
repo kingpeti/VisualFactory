@@ -14,14 +14,21 @@ interface Ask {
   tone?: 'good' | 'danger' | 'warn';
   /** Why it can't be confirmed yet, or null: while it says why, the question stays open and shows the reason. */
   check?: () => string | null;
+  /** The body has a text box where Enter starts a new line: the key hint offers Ctrl+Enter. */
+  multiline?: boolean;
 }
 
-const useConfirm = create<{ ask: (Ask & { resolve: (ok: boolean) => void }) | null; problem: string | null }>(() => ({ ask: null, problem: null }));
+/** refusals: counts them, so a repeated reason is shown (and announced) afresh. */
+const useConfirm = create<{ ask: (Ask & { resolve: (ok: boolean) => void }) | null; problem: string | null; refusals: number }>(() => ({ ask: null, problem: null, refusals: 0 }));
+
+/** Why the open question was refused, for its fields' aria-invalid and aria-describedby (the reason's id is CONFIRM_PROBLEM_ID). */
+export const useConfirmProblem = () => useConfirm((state) => state.problem);
+export const CONFIRM_PROBLEM_ID = 'confirm-problem';
 
 export function confirmDialog(ask: Ask): Promise<boolean> {
   return new Promise((resolve) => {
     useConfirm.getState().ask?.resolve(false); // a newer question replaces an unanswered one
-    useConfirm.setState({ ask: { ...ask, resolve }, problem: null });
+    useConfirm.setState({ ask: { ...ask, resolve }, problem: null, refusals: 0 });
   });
 }
 
@@ -37,7 +44,7 @@ export function answer(ok: boolean) {
   if (!ask) return;
   const problem = ok ? (ask.check?.() ?? null) : null;
   if (problem) {
-    useConfirm.setState({ problem });
+    useConfirm.setState((state) => ({ problem, refusals: state.refusals + 1 }));
     return;
   }
   useConfirm.setState({ ask: null, problem: null });
@@ -45,11 +52,11 @@ export function answer(ok: boolean) {
 }
 
 /** The answer a key gives, or null when it's the focused control's own: Enter on the Cancel button cancels, as a click
- * would, and Enter in a text box starts a new line. */
-export function keyAnswer(key: string, target: { tagName?: string; dataset?: { answer?: string } } | null): boolean | null {
+ * would, and Enter in a text box starts a new line (Ctrl or Cmd+Enter confirms there). */
+export function keyAnswer(key: string, target: { tagName?: string; dataset?: { answer?: string } } | null, modified = false): boolean | null {
   if (key === 'Escape') return false;
-  if (key !== 'Enter' || target?.dataset?.answer === 'cancel' || target?.tagName === 'TEXTAREA') return null;
-  return true;
+  if (key !== 'Enter' || target?.dataset?.answer === 'cancel') return null;
+  return modified || target?.tagName !== 'TEXTAREA' ? true : null;
 }
 
 export function ConfirmDialog() {
@@ -61,11 +68,14 @@ export function ConfirmDialog() {
 function Question({ ask }: { ask: Ask }) {
   const box = useRef<HTMLDivElement>(null);
   const problem = useConfirm((state) => state.problem);
+  const refusals = useConfirm((state) => state.refusals);
   useDialogFocus(box);
+  // A refusal takes the focus to the field it's about, where the reason is read out with it.
+  useEffect(() => void (refusals && box.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus()), [refusals]);
   useEffect(() => {
     // Capture phase, so Esc answers the question instead of also closing the panel underneath.
     const onKey = (event: KeyboardEvent) => {
-      const ok = keyAnswer(event.key, event.target as HTMLElement | null);
+      const ok = keyAnswer(event.key, event.target as HTMLElement | null, event.ctrlKey || event.metaKey);
       if (ok === null) return;
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -77,12 +87,13 @@ function Question({ ask }: { ask: Ask }) {
   const tone = ask.tone ?? 'good';
   return (
     <div className="confirm-overlay" onMouseDown={(e) => e.target === e.currentTarget && answer(false)}>
-      <div ref={box} className={`confirm confirm-${tone}`} role="alertdialog" aria-modal="true" aria-label={ask.title} tabIndex={-1}>
+      {/* An edit makes the last reason stale, so it goes until the next confirm. */}
+      <div ref={box} className={`confirm confirm-${tone}`} role="alertdialog" aria-modal="true" aria-label={ask.title} tabIndex={-1} onInput={() => problem && useConfirm.setState({ problem: null })}>
         <div className="confirm-icon">{ask.icon ?? (tone === 'danger' ? '⚠️' : tone === 'warn' ? '🤔' : '✨')}</div>
         <h3>{ask.title}</h3>
         {ask.body && <div className="confirm-body">{ask.body}</div>}
         {problem && (
-          <p className="confirm-problem" role="alert">
+          <p key={refusals} id={CONFIRM_PROBLEM_ID} className="confirm-problem" role="alert">
             {problem}
           </p>
         )}
@@ -95,7 +106,14 @@ function Question({ ask }: { ask: Ask }) {
           </button>
         </div>
         <div className="confirm-keys muted small">
-          <kbd>Enter</kbd> {ask.confirm ?? 'OK'} · <kbd>Esc</kbd> {ask.cancel ?? 'Cancel'}
+          {ask.multiline ? (
+            <>
+              <kbd>Ctrl</kbd>+<kbd>Enter</kbd>
+            </>
+          ) : (
+            <kbd>Enter</kbd>
+          )}{' '}
+          {ask.confirm ?? 'OK'} · <kbd>Esc</kbd> {ask.cancel ?? 'Cancel'}
         </div>
       </div>
     </div>
