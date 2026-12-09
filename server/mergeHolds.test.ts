@@ -202,4 +202,23 @@ describe('merge holds', () => {
     swarm.updateRepo(repoId, { holdPaths: [' migrations/ ', 'migrations/', '*.sql'] });
     expect(swarm.snapshot().repos.find((repo) => repo.id === repoId)?.holdPaths).toEqual(['migrations/', '*.sql']);
   });
+
+  it('stamp every hold-paths save later than the one before, even within one millisecond', async () => {
+    const { swarm, repoId } = await floor([], async () => []);
+    const stamps = [['a/'], ['b/'], ['c/']].map((holdPaths) => swarm.updateRepo(repoId, { holdPaths }).holdPathsAt ?? 0);
+    expect(stamps[0]).toBeGreaterThan(0);
+    expect(stamps[1]).toBeGreaterThan(stamps[0]);
+    expect(stamps[2]).toBeGreaterThan(stamps[1]);
+    expect(swarm.updateRepo(repoId, { autoAssign: true }).holdPathsAt).toBe(stamps[2]);
+  });
+
+  it('stamp a floor connected again under the same name later than the hold paths it had before', async () => {
+    const { swarm, repoId } = await floor([], async () => []);
+    const before = swarm.updateRepo(repoId, { holdPaths: ['a/**'] }).holdPathsAt ?? 0;
+    swarm.disconnectRepo(repoId);
+    await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(before));
+    const again = await swarm.connectRepo(repoId);
+    expect(again.holdPaths).toEqual([]);
+    expect(again.holdPathsAt).toBeGreaterThan(before);
+  });
 });

@@ -121,3 +121,10 @@ export function parseHoldPaths(value: unknown): string[] {
   if (long) throw new Error(`Hold path too long (max ${MAX_HOLD_PATH_LENGTH} characters): ${long.slice(0, 40)}…`);
   return paths;
 }
+
+/** A floor's hold-paths stamp (`holdPathsAt`) when its list is saved, the floor is connected or the office starts:
+ * after `previous` and no earlier than now, so it's newer than any list a tab saw before (a save lost in a crash, a
+ * floor disconnected under the same name), and the tab's hold-paths box takes it. */
+export function nextHoldPathsAt(previous = 0, now = Date.now()): number {
+  return Math.max(now, previous + 1);
+}

@@ -102,6 +102,7 @@ export interface Toast {
 
 interface State {
   connected: boolean;
+  synced: boolean; // the office's own snapshot arrived since the connection opened and since any replay: the store shows the live office
   loaded: boolean;
   user: string | null;
   ghReady: boolean;
@@ -209,6 +210,7 @@ const TICKER_KEEP = 120; // ticker lines kept across every floor
 
 export const useStore = create<State>((set, get) => ({
   connected: false,
+  synced: false,
   loaded: false,
   user: null,
   ghReady: true,
@@ -304,6 +306,7 @@ export const useStore = create<State>((set, get) => ({
         const floorExists = get().floor === ROOF || d.repos.some((r) => r.floor === get().floor);
         set({
           loaded: true,
+          synced: !replay,
           user: d.user,
           ghReady: d.ghReady,
           ghError: d.ghError,
@@ -550,8 +553,8 @@ export const useStore = create<State>((set, get) => ({
     }
   },
 
-  setConnected: (connected) => set({ connected }),
-  setReplaying: (replaying) => set({ replaying }),
+  setConnected: (connected) => set(connected ? { connected } : { connected, synced: false }),
+  setReplaying: (replaying) => set(replaying ? { replaying, synced: false } : { replaying }),
   setRestarting: (restarting) => set({ restarting }),
   setOfficeUpdate: (officeUpdate) => set({ officeUpdate }),
   openOverlay(overlay) {

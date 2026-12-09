@@ -80,7 +80,7 @@ export const api = {
       previewCommand?: string | null;
       previewEnv?: Record<string, string>;
     },
-  ) => call('PATCH', r(repoId), patch),
+  ) => call<RepoView>('PATCH', r(repoId), patch),
   startPreview: (repoId: string, pr?: number) => call<PreviewView>('POST', `${r(repoId)}/preview`, pr ? { pr } : {}),
   stopPreview: (repoId: string) => call<PreviewView>('DELETE', `${r(repoId)}/preview`),
   startPrPreview: (repoId: string, pr: number, restart = false) => call<PrPreviewView>('POST', `${r(repoId)}/pr-previews/${pr}`, { restart }),

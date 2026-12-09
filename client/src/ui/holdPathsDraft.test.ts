@@ -1,30 +1,39 @@
 import { describe, expect, it } from 'vitest';
-import { holdPathsAnswered, holdPathsBlurred, holdPathsDraft, holdPathsOf, holdPathsSynced, type HoldPathsDraft } from './holdPathsDraft';
+import { holdDraftKey, holdDraftsSynced, holdPathsAnswered, holdPathsBlurred, holdPathsDraft, holdPathsOf, holdPathsSynced, savedHoldPathsOf, type HoldPathsDraft } from './holdPathsDraft';
 
 /** The manager types `text` into the box and leaves it. */
 const blur = (draft: HoldPathsDraft, text: string) => holdPathsBlurred({ ...draft, text });
+/** The office's hold paths, saved at `at`. */
+const saved = (list: string, at: number) => ({ list, at });
 
 describe('the hold-paths box', () => {
+  it("reads a floor's view, old journals' included", () => {
+    expect(savedHoldPathsOf({ holdPaths: ['migrations/', '*.sql'], holdPathsAt: 7 })).toEqual(saved('migrations/\n*.sql', 7));
+    expect(savedHoldPathsOf({})).toEqual(saved('', 0));
+  });
+
   it('keeps a line typed after a save when that save is confirmed', () => {
     const { draft } = blur(holdPathsDraft(''), 'migrations/\n package.json');
     const typedMore = { ...draft, text: `${draft.text}\n.github/**` };
-    const answered = holdPathsAnswered(typedMore, 'migrations/\npackage.json', true).draft;
-    expect(answered).toEqual({ ...typedMore, office: 'migrations/\npackage.json', saving: null });
-    expect(holdPathsSynced(answered, 'migrations/\npackage.json')).toEqual(answered);
+    const answered = holdPathsAnswered(typedMore, 'migrations/\npackage.json', saved('migrations/\npackage.json', 1)).draft;
+    expect(answered).toEqual({ ...typedMore, office: 'migrations/\npackage.json', at: 1, saving: null });
+    expect(holdPathsSynced(answered, saved('migrations/\npackage.json', 1))).toEqual(answered);
   });
 
   it('shows the list as the office saved it when nothing was typed since the save', () => {
     const { draft } = blur(holdPathsDraft(''), 'migrations/\n package.json\n\nmigrations/');
-    expect(holdPathsAnswered(draft, 'migrations/\npackage.json', true)).toEqual({ draft: holdPathsDraft('migrations/\npackage.json'), save: null });
+    expect(holdPathsAnswered(draft, 'migrations/\npackage.json', saved('migrations/\npackage.json', 1))).toEqual({ draft: holdPathsDraft('migrations/\npackage.json', 1), save: null });
   });
 
-  it("follows another tab's change while untouched", () => {
-    expect(holdPathsSynced(holdPathsDraft('migrations/'), '.github/**')).toEqual(holdPathsDraft('.github/**'));
+  it("follows another tab's change while untouched, and ignores a list older than one it has", () => {
+    const followed = holdPathsSynced(holdPathsDraft('migrations/', 1), saved('.github/**', 2));
+    expect(followed).toEqual(holdPathsDraft('.github/**', 2));
+    expect(holdPathsSynced(followed, saved('migrations/', 1))).toBe(followed);
   });
 
   it('learns the saved list even while the manager types', () => {
-    const typing = { ...holdPathsDraft('migrations/'), text: 'migrations/\n*.sq' };
-    expect(holdPathsSynced(typing, '.github/**')).toEqual({ ...typing, office: '.github/**' });
+    const typing = { ...holdPathsDraft('migrations/', 1), text: 'migrations/\n*.sq' };
+    expect(holdPathsSynced(typing, saved('.github/**', 2))).toEqual({ ...typing, office: '.github/**', at: 2 });
   });
 
   it('reads patterns as the office saves them', () => {
@@ -32,10 +41,10 @@ describe('the hold-paths box', () => {
   });
 
   it('saves a change only when it differs from what the office has, and follows the office again after one that does not', () => {
-    const unchanged = blur(holdPathsDraft('migrations/'), ' migrations/\n\n');
+    const unchanged = blur(holdPathsDraft('migrations/', 1), ' migrations/\n\n');
     expect(unchanged.save).toBeNull();
-    expect(holdPathsSynced(unchanged.draft, '.github/**')).toEqual(holdPathsDraft('.github/**'));
-    expect(blur(holdPathsDraft('migrations/'), 'migrations/\n*.sql').save).toEqual(['migrations/', '*.sql']);
+    expect(holdPathsSynced(unchanged.draft, saved('.github/**', 2))).toEqual(holdPathsDraft('.github/**', 2));
+    expect(blur(holdPathsDraft('migrations/', 1), 'migrations/\n*.sql').save).toEqual(['migrations/', '*.sql']);
   });
 
   it('saves one list at a time, sending the clear once the earlier save is answered', () => {
@@ -43,75 +52,100 @@ describe('the hold-paths box', () => {
     expect(first.save).toEqual(['migrations/']);
     const cleared = blur(first.draft, '');
     expect(cleared.save).toBeNull(); // not while the first save is on its way: the office could take them out of order
-    expect(holdPathsSynced(cleared.draft, 'migrations/').text).toBe(''); // the first save's list doesn't come back
-    const next = holdPathsAnswered(cleared.draft, 'migrations/', true);
+    expect(holdPathsSynced(cleared.draft, saved('migrations/', 1)).text).toBe(''); // the first save's list doesn't come back
+    const next = holdPathsAnswered(cleared.draft, 'migrations/', saved('migrations/', 1));
     expect(next.save).toEqual([]);
-    expect(holdPathsAnswered(next.draft, '', true).draft).toEqual(holdPathsDraft(''));
+    expect(holdPathsAnswered(next.draft, '', saved('', 2)).draft).toEqual(holdPathsDraft('', 2));
   });
 
   it('queues only the newest list, and none when the box goes back to the list on its way', () => {
     const first = blur(holdPathsDraft(''), 'migrations/');
     const third = blur(blur(first.draft, '*.sql').draft, '.github/**');
-    expect(holdPathsAnswered(third.draft, 'migrations/', true).save).toEqual(['.github/**']);
+    expect(holdPathsAnswered(third.draft, 'migrations/', saved('migrations/', 1)).save).toEqual(['.github/**']);
     expect(blur(third.draft, 'migrations/').draft.queued).toBeNull();
   });
 
-  it("ends on the newer list when the older save's update arrives after the newer save's answer", () => {
+  it("keeps the newer list when the older save's update arrives after the newer save's answer, typing between the two", () => {
     const first = blur(holdPathsDraft(''), 'migrations/');
-    const second = holdPathsAnswered(blur(first.draft, '*.sql').draft, 'migrations/', true);
-    expect(second.save).toEqual(['*.sql']); // sent only now, so the office takes it after the first
-    const untouched = holdPathsAnswered(second.draft, '*.sql', true).draft;
-    const typing = { ...untouched, text: '*.sql\n.github/**' };
-    const late = holdPathsSynced(typing, 'migrations/'); // the first save's update, after the second's answer
-    expect(late.text).toBe('*.sql\n.github/**');
-    expect(holdPathsSynced(late, '*.sql')).toEqual({ ...typing, office: '*.sql' }); // the office's update for the second follows it
-    expect(holdPathsSynced(holdPathsSynced(untouched, 'migrations/'), '*.sql')).toEqual(holdPathsDraft('*.sql'));
+    const second = holdPathsAnswered(blur(first.draft, 'migrations/\n*.sql').draft, 'migrations/', saved('migrations/', 1));
+    expect(second.save).toEqual(['migrations/', '*.sql']); // sent only now, so the office takes it after the first
+    const answered = holdPathsAnswered(second.draft, 'migrations/\n*.sql', saved('migrations/\n*.sql', 2)).draft;
+    const late = holdPathsSynced(answered, saved('migrations/', 1)); // the first save's update, after the second's answer
+    expect(late).toBe(answered);
+    const typing = { ...late, text: `${late.text}\n*.js` };
+    expect(holdPathsSynced(typing, saved('migrations/\n*.sql', 2)).text).toBe('migrations/\n*.sql\n*.js');
   });
 
-  it("shows another tab's list that the office reported while a save was on its way", () => {
+  it("takes the older save's update while the newer one is on its way, without touching the box", () => {
+    const first = blur(holdPathsDraft(''), 'migrations/');
+    const second = holdPathsAnswered(blur(first.draft, '*.sql').draft, 'migrations/', saved('migrations/', 1)).draft;
+    const late = holdPathsSynced(second, saved('migrations/', 1));
+    expect(late.text).toBe('*.sql');
+    expect(holdPathsAnswered(late, '*.sql', saved('*.sql', 2)).draft).toEqual(holdPathsDraft('*.sql', 2));
+  });
+
+  it("shows another tab's newer list that the office reported while a save was on its way", () => {
     const { draft } = blur(holdPathsDraft(''), 'migrations/');
-    const otherTab = holdPathsSynced(draft, '.github/**');
+    const otherTab = holdPathsSynced(draft, saved('.github/**', 2));
     expect(otherTab.text).toBe('migrations/');
-    expect(holdPathsAnswered(otherTab, 'migrations/', true).draft).toEqual(holdPathsDraft('.github/**'));
+    expect(holdPathsAnswered(otherTab, 'migrations/', saved('migrations/', 1)).draft).toEqual(holdPathsDraft('.github/**', 2));
   });
 
   it("keeps a refused list in the box over another tab's change, saves it again on the next blur, and follows the office once that goes through", () => {
     const { draft } = blur(holdPathsDraft(''), 'migrations/');
-    const failed = holdPathsAnswered(draft, 'migrations/', false).draft;
-    const otherTab = holdPathsSynced(failed, '.github/**');
+    const failed = holdPathsAnswered(draft, 'migrations/', null).draft;
+    const otherTab = holdPathsSynced(failed, saved('.github/**', 1));
     expect(otherTab.text).toBe('migrations/');
     const retry = blur(otherTab, 'migrations/');
     expect(retry.save).toEqual(['migrations/']);
-    const saved = holdPathsAnswered(retry.draft, 'migrations/', true).draft;
-    expect(saved.failed).toBe(false);
-    expect(holdPathsSynced(saved, '*.sql').text).toBe('*.sql');
+    const ok = holdPathsAnswered(retry.draft, 'migrations/', saved('migrations/', 2)).draft;
+    expect(ok.failed).toBe(false);
+    expect(holdPathsSynced(ok, saved('*.sql', 3)).text).toBe('*.sql');
   });
 
   it("drops a refused list once the box goes back to the office's", () => {
-    const failed = holdPathsAnswered(blur(holdPathsDraft('x/'), 'b/').draft, 'b/', false).draft;
-    const back = blur(holdPathsSynced(failed, 'a/'), 'a/'); // another tab saved a/, and the manager typed it too
+    const failed = holdPathsAnswered(blur(holdPathsDraft('x/'), 'b/').draft, 'b/', null).draft;
+    const back = blur(holdPathsSynced(failed, saved('a/', 1)), 'a/'); // another tab saved a/, and the manager typed it too
     expect(back.save).toBeNull();
-    expect(holdPathsSynced(back.draft, '*.sql').text).toBe('*.sql');
+    expect(holdPathsSynced(back.draft, saved('*.sql', 2)).text).toBe('*.sql');
     expect(blur(failed, 'x/').draft.failed).toBe(false);
   });
 
   it('treats a refused list the office reports anyway as saved (its answer was lost, not the save)', () => {
     const { draft } = blur(holdPathsDraft(''), 'migrations/');
-    const failed = holdPathsAnswered(draft, 'migrations/', false).draft;
-    expect(holdPathsSynced(holdPathsSynced(failed, 'migrations/'), '.github/**')).toEqual(holdPathsDraft('.github/**'));
-    const reportedFirst = holdPathsSynced(draft, 'migrations/');
-    expect(holdPathsAnswered(reportedFirst, 'migrations/', false).draft).toEqual(holdPathsDraft('migrations/'));
+    const failed = holdPathsAnswered(draft, 'migrations/', null).draft;
+    expect(holdPathsSynced(holdPathsSynced(failed, saved('migrations/', 1)), saved('.github/**', 2))).toEqual(holdPathsDraft('.github/**', 2));
+    const reportedFirst = holdPathsSynced(draft, saved('migrations/', 1));
+    expect(holdPathsAnswered(reportedFirst, 'migrations/', null).draft).toEqual(holdPathsDraft('migrations/', 1));
   });
 
   it('sends the queued list when the save before it fails', () => {
     const first = blur(holdPathsDraft(''), 'migrations/');
-    const next = holdPathsAnswered(blur(first.draft, '*.sql').draft, 'migrations/', false);
+    const next = holdPathsAnswered(blur(first.draft, '*.sql').draft, 'migrations/', null);
     expect(next.save).toEqual(['*.sql']);
-    expect(holdPathsAnswered(next.draft, '*.sql', true).draft).toEqual(holdPathsDraft('*.sql'));
+    expect(holdPathsAnswered(next.draft, '*.sql', saved('*.sql', 1)).draft).toEqual(holdPathsDraft('*.sql', 1));
+  });
+
+  it("follows the live floors: a disconnected floor's box goes, the others take their floor's list, and nothing changes when it didn't", () => {
+    const kept = holdPathsDraft('a/', 1);
+    const typing = { ...holdPathsDraft('b/', 2), text: 'b/\nc/' };
+    const one = { id: 'one', addedAt: 1, holdPaths: ['a/'], holdPathsAt: 1 };
+    const two = { id: 'two', addedAt: 1, holdPaths: ['b/'], holdPathsAt: 2 };
+    const synced = holdDraftsSynced({ [holdDraftKey(one)]: kept, [holdDraftKey(two)]: typing, [holdDraftKey({ id: 'gone' })]: holdPathsDraft('x/', 3) }, [one, two]);
+    expect(synced).toEqual({ [holdDraftKey(one)]: kept, [holdDraftKey(two)]: typing });
+    expect(holdDraftsSynced(synced, [one, two])).toBe(synced);
+    const moved = holdDraftsSynced(synced, [{ ...one, holdPaths: [], holdPathsAt: 4 }, { ...two, holdPaths: ['a/'], holdPathsAt: 1 }]);
+    expect(moved).toEqual({ [holdDraftKey(one)]: holdPathsDraft('', 4), [holdDraftKey(two)]: typing });
+  });
+
+  it('drops a refused list when its floor was connected again under the same name, even unseen', () => {
+    const refused = holdPathsAnswered(blur(holdPathsDraft(''), 'migrations/').draft, 'migrations/', null).draft;
+    const floor = { id: 'x', addedAt: 1, holdPaths: [], holdPathsAt: 1 };
+    expect(holdDraftsSynced({ [holdDraftKey(floor)]: refused }, [{ ...floor, addedAt: 2, holdPathsAt: 2 }])).toEqual({});
   });
 
   it("ignores an answer for a list that isn't on its way", () => {
     const { draft } = blur(holdPathsDraft(''), 'migrations/');
-    expect(holdPathsAnswered(draft, '*.sql', true)).toEqual({ draft, save: null });
+    expect(holdPathsAnswered(draft, '*.sql', saved('*.sql', 1))).toEqual({ draft, save: null });
   });
 });

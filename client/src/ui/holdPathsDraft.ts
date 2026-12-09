@@ -1,22 +1,36 @@
 // The floor card's hold-paths box: what the manager is typing (`text`), what it last matched (`base`: the saved list
-// it showed, or the text it last saved), the office's newest list (`office`), the list on its way (`saving`), the
-// newest one waiting for it (`queued`) and the newest list the office reported meanwhile (`heard`). One save at a time,
-// so the office takes them in order and an older list can't land after a newer one. A list the office hasn't taken (on
-// its way, queued or refused: `failed`) stays in the box; otherwise a saved list replaces the text if nobody typed since.
+// it showed, or the text it last saved), the office's newest list and when the office saved it (`office`, `at`: the
+// floor's holdPathsAt, so a list older than one the box has seen is ignored, whichever way it arrives), the list on
+// its way (`saving`) and the newest one waiting for it (`queued`). One save at a time, so the office takes them in
+// order. A list the office hasn't taken (on its way, queued or refused: `failed`) stays in the box; otherwise a newer
+// saved list replaces the text if nobody typed since.
+
+import type { RepoView } from '../../../shared/types';
 
 export interface HoldPathsDraft {
   text: string;
   base: string;
   office: string;
+  at: number;
   saving: string | null;
   queued: string | null;
   failed: boolean;
-  heard: string | null;
 }
 
-/** The box for the floor's saved hold paths (one per line). */
-export function holdPathsDraft(saved: string): HoldPathsDraft {
-  return { text: saved, base: saved, office: saved, saving: null, queued: null, failed: false, heard: null };
+/** The floor's hold paths as the office reports them: one per line, and when they were saved. */
+export interface SavedHoldPaths {
+  list: string;
+  at: number;
+}
+
+/** A floor's hold paths as its view (an update or a save's answer) reports them. */
+export function savedHoldPathsOf(repo: Pick<RepoView, 'holdPaths' | 'holdPathsAt'>): SavedHoldPaths {
+  return { list: (repo.holdPaths ?? []).join('\n'), at: repo.holdPathsAt ?? 0 };
+}
+
+/** The box for the floor's saved hold paths. */
+export function holdPathsDraft(saved: string, at = 0): HoldPathsDraft {
+  return { text: saved, base: saved, office: saved, at, saving: null, queued: null, failed: false };
 }
 
 /** The box's text as the office saves it (parseHoldPaths): one trimmed pattern per line, no blanks or repeats. */
@@ -25,11 +39,36 @@ export function holdPathsOf(text: string): string[] {
 }
 
 /** The box after the floor's saved hold paths change or arrive. */
-export function holdPathsSynced(draft: HoldPathsDraft, saved: string): HoldPathsDraft {
+export function holdPathsSynced(draft: HoldPathsDraft, { list, at }: SavedHoldPaths): HoldPathsDraft {
+  if (at < draft.at) return draft; // sent before a list the box already has: a newer one is in its place
   // A refused list the office has after all (the save got there, its answer didn't) is no longer unsaved.
-  const failed = draft.failed && holdPathsOf(draft.base).join('\n') !== saved;
-  if (draft.saving === null && !failed && draft.text === draft.base) return holdPathsDraft(saved);
-  return { ...draft, office: saved, failed, heard: draft.saving === null ? null : saved };
+  const failed = draft.failed && holdPathsOf(draft.base).join('\n') !== list;
+  if (draft.saving === null && !failed && draft.text === draft.base) return holdPathsDraft(list, at);
+  return { ...draft, office: list, at, failed };
+}
+
+/** Which box is a floor's: one per connection of the floor, so a floor connected again under the same name (even unseen,
+ * during a time-lapse or a dropped connection) doesn't inherit the old floor's unsaved list. */
+export function holdDraftKey(repo: Pick<RepoView, 'id' | 'addedAt'>): string {
+  return `${repo.id} ${repo.addedAt ?? 0}`;
+}
+
+/** The boxes after the live office's floors change: a disconnected floor's box goes, the others take their floor's
+ * list. The same object when nothing changed. */
+export function holdDraftsSynced(drafts: Record<string, HoldPathsDraft>, repos: Pick<RepoView, 'id' | 'addedAt' | 'holdPaths' | 'holdPathsAt'>[]): Record<string, HoldPathsDraft> {
+  const next: Record<string, HoldPathsDraft> = {};
+  let changed = false;
+  for (const [key, draft] of Object.entries(drafts)) {
+    const repo = repos.find((candidate) => holdDraftKey(candidate) === key);
+    if (!repo) {
+      changed = true;
+      continue;
+    }
+    const saved = savedHoldPathsOf(repo);
+    next[key] = saved.list === draft.office && saved.at === draft.at ? draft : holdPathsSynced(draft, saved);
+    if (next[key] !== draft) changed = true;
+  }
+  return changed ? next : drafts;
 }
 
 /** The box when it loses focus, and the hold paths to save now: null when the office has them, or when a save is on
@@ -39,17 +78,17 @@ export function holdPathsBlurred(draft: HoldPathsDraft): { draft: HoldPathsDraft
   const blurred = { ...draft, base: draft.text };
   if (draft.saving !== null) return { draft: { ...blurred, queued: list === draft.saving ? null : list }, save: null };
   if (list === draft.office) return { draft: { ...blurred, failed: false }, save: null };
-  return { draft: { ...blurred, saving: list, heard: null }, save: holdPathsOf(list) };
+  return { draft: { ...blurred, saving: list }, save: holdPathsOf(list) };
 }
 
-/** The box once the office answered saving `list`, and the queued hold paths to save next. Refused or unreachable, the
- * list stays unsaved (`failed`) until a later save goes through or the office reports it. */
-export function holdPathsAnswered(draft: HoldPathsDraft, list: string, saved: boolean): { draft: HoldPathsDraft; save: string[] | null } {
+/** The box once the office answered saving `list` (`saved`: its hold paths in the answer; null when it refused or
+ * couldn't be reached), and the queued hold paths to save next. A refused list stays unsaved (`failed`) until a later
+ * save goes through or the office reports it. */
+export function holdPathsAnswered(draft: HoldPathsDraft, list: string, saved: SavedHoldPaths | null): { draft: HoldPathsDraft; save: string[] | null } {
   if (draft.saving !== list) return { draft, save: null };
-  if (draft.queued !== null) return { draft: { ...draft, saving: draft.queued, queued: null, heard: null }, save: holdPathsOf(draft.queued) };
-  if (!saved && draft.heard !== list) return { draft: { ...draft, saving: null, failed: true, heard: null }, save: null };
-  // The office has ours, unless it reported another list meanwhile; if ours landed after that one, ours is reported next.
-  const office = draft.heard ?? list;
-  const done = { ...draft, office, saving: null, failed: false, heard: null };
-  return { draft: draft.text === draft.base ? { ...done, text: office, base: office } : done, save: null };
+  const known = saved && saved.at >= draft.at ? { ...draft, office: saved.list, at: saved.at } : draft;
+  if (draft.queued !== null) return { draft: { ...known, saving: draft.queued, queued: null }, save: holdPathsOf(draft.queued) };
+  if (!saved && draft.office !== list) return { draft: { ...draft, saving: null, failed: true }, save: null };
+  const done = { ...known, saving: null, failed: false };
+  return { draft: draft.text === draft.base ? { ...done, text: done.office, base: done.office } : done, save: null };
 }

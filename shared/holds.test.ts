@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { holdPattern, holdReason, matchesHold, MAX_HOLD_PATHS, parseHoldPaths, PR_FILES_MAX } from './holds.ts';
+import { holdPattern, holdReason, matchesHold, MAX_HOLD_PATHS, nextHoldPathsAt, parseHoldPaths, PR_FILES_MAX } from './holds.ts';
 
 /** The regular expression holdPattern used to build, kept here to check the matcher that replaced it. */
 function regexHoldPattern(pattern: string): RegExp {
@@ -135,5 +135,13 @@ describe('parseHoldPaths', () => {
     expect(() => parseHoldPaths(Array.from({ length: MAX_HOLD_PATHS + 1 }, (_, i) => `p${i}`))).toThrow(/At most/);
     expect(() => parseHoldPaths(['x'.repeat(201)])).toThrow(/too long/);
     expect(parseHoldPaths([])).toEqual([]);
+  });
+});
+
+describe('nextHoldPathsAt', () => {
+  it('stamps after the previous stamp and no earlier than now, even when the clock is behind it', () => {
+    expect(nextHoldPathsAt(undefined, 1000)).toBe(1000);
+    expect(nextHoldPathsAt(1000, 1000)).toBe(1001);
+    expect(nextHoldPathsAt(5000, 1000)).toBe(5001);
   });
 });

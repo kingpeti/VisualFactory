@@ -1,7 +1,7 @@
 // The manager's console sections the 2D dashboard keeps (floors, team, issues, settings), with no 3D imports: the
 // console (3D office) and the dashboard's settings screen both mount them. The 3D-only bits (the look editor, the
 // replay-the-tour button) come in as optional props, like TerminalView's lookEditor.
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { create } from 'zustand';
 import { TeamStats } from './TeamStats';
 import { api } from '../api';
@@ -13,7 +13,7 @@ import { CLAUDE_MODELS, modelSuggestions } from '../../../shared/models';
 import { CliOptions, CliSelect, cliName, EFFORTS, EffortSelect, LookSelect, ModelInput, NameInput, PromptPreview } from './AgentSettings';
 import { canPostpone, canUpdateNow, drainDeadline, officeUpdateText } from '../officeUpdate';
 import { confirmDialog } from './Confirm';
-import { holdPathsAnswered, holdPathsBlurred, holdPathsDraft, holdPathsSynced, type HoldPathsDraft } from './holdPathsDraft';
+import { holdDraftKey, holdDraftsSynced, holdPathsAnswered, holdPathsBlurred, holdPathsDraft, savedHoldPathsOf, type HoldPathsDraft, type SavedHoldPaths } from './holdPathsDraft';
 import { IssueForm } from './KanbanView';
 import { LiveTerminal } from './LiveTerminal';
 import { MicButton } from './MicButton';
@@ -277,23 +277,31 @@ function OfficeRow({ update }: { update: OfficeUpdateView }) {
 // The hold-paths boxes by floor, outside the cards: a tab switch remounts a card, and its saves (one at a time, the
 // next list queued behind the one on its way) carry on in the box the manager sees then.
 const useHoldDrafts = create<Record<string, HoldPathsDraft>>(() => ({}));
+// The boxes follow the live office only, never a replayed day's floors. A disconnected floor's box goes with it, so a
+// save answered afterwards finds no draft and can't send its queued list to the floor if it's connected again.
+useStore.subscribe((state, previous) => {
+  if (state.replaying || state.repos === previous.repos) return;
+  const drafts = useHoldDrafts.getState();
+  const synced = holdDraftsSynced(drafts, state.repos);
+  if (synced !== drafts) useHoldDrafts.setState(synced, true);
+});
 
 /** Saves a floor's hold paths, then the list queued meanwhile, so an older list can't land after a newer one. */
-function saveHoldPaths(repoId: string, holdPaths: string[]) {
+function saveHoldPaths(key: string, repoId: string, holdPaths: string[]) {
   const list = holdPaths.join('\n');
-  const answered = (saved: boolean) => {
-    const current = useHoldDrafts.getState()[repoId];
+  const answered = (saved: SavedHoldPaths | null) => {
+    const current = useHoldDrafts.getState()[key];
     if (!current) return;
     const { draft, save } = holdPathsAnswered(current, list, saved);
-    useHoldDrafts.setState({ [repoId]: draft });
-    if (save) saveHoldPaths(repoId, save);
+    useHoldDrafts.setState({ [key]: draft });
+    if (save) saveHoldPaths(key, repoId, save);
   };
   api.updateRepo(repoId, { holdPaths }).then(
-    () => answered(true),
+    (view) => answered(savedHoldPathsOf(view)),
     (error: unknown) => {
       // api() toasts the office's refusals; a request that never reached it would go unnoticed.
       if (error instanceof TypeError) useStore.getState().pushToast('error', `The hold paths weren't saved: the office can't be reached (${error.message})`);
-      answered(false);
+      answered(null);
     },
   );
 }
@@ -307,11 +315,18 @@ function FloorRow({ repo, all, onVisit }: { repo: RepoView; all: RepoView[]; onV
   const team = agentsOnRepo(agents, repo.id);
   const others = all.filter((r) => r.id !== repo.id);
   const patch = (p: Parameters<typeof api.updateRepo>[1]) => void attempt(() => api.updateRepo(repo.id, p));
-  const savedHoldPaths = (repo.holdPaths ?? []).join('\n');
-  const holdDraft = useHoldDrafts((drafts) => drafts[repo.id]) ?? holdPathsDraft(savedHoldPaths);
+  const savedHold = savedHoldPathsOf(repo);
+  const freshHold = () => holdPathsDraft(savedHold.list, savedHold.at);
+  // A replayed day shows its own list, read-only; the live box waits for the live office. It's read-only too until the
+  // tab sees the live office again (a list typed then would build on one that may have changed).
+  const replaying = useStore((s) => s.replaying);
+  const synced = useStore((s) => s.synced);
+  const holdKey = holdDraftKey(repo);
+  const holdErrorId = useId();
+  const liveHold = useHoldDrafts((drafts) => drafts[holdKey]);
+  const holdDraft = (!replaying && liveHold) || freshHold();
   const updateHold = (change: (draft: HoldPathsDraft) => HoldPathsDraft) =>
-    useHoldDrafts.setState((drafts) => ({ [repo.id]: change(drafts[repo.id] ?? holdPathsDraft(savedHoldPaths)) }));
-  useEffect(() => updateHold((draft) => holdPathsSynced(draft, savedHoldPaths)), [savedHoldPaths]);
+    useHoldDrafts.setState((drafts) => ({ [holdKey]: change(drafts[holdKey] ?? freshHold()) }));
   return (
     <div className="card floor-card" style={{ ['--accent' as string]: repo.color }}>
       <div className="row">
@@ -370,19 +385,28 @@ function FloorRow({ repo, all, onVisit }: { repo: RepoView; all: RepoView[]; onV
         <textarea
           rows={3}
           value={holdDraft.text}
+          readOnly={!synced}
+          aria-invalid={holdDraft.failed || undefined}
+          aria-describedby={holdDraft.failed ? holdErrorId : undefined}
           placeholder={'migrations/\n.github/**\npackage.json'}
           onChange={(event) => {
             const text = event.target.value;
             updateHold((draft) => ({ ...draft, text }));
           }}
           onBlur={() => {
+            if (useStore.getState().replaying) return;
             // The draft's text, not the element's: a saved list may have replaced it before this render reached the page.
-            const { draft, save } = holdPathsBlurred(useHoldDrafts.getState()[repo.id] ?? holdPathsDraft(savedHoldPaths));
+            const { draft, save } = holdPathsBlurred(useHoldDrafts.getState()[holdKey] ?? freshHold());
             updateHold(() => draft);
-            if (save) saveHoldPaths(repo.id, save);
+            if (save) saveHoldPaths(holdKey, repo.id, save);
           }}
         />
       </label>
+      {holdDraft.failed && (
+        <div id={holdErrorId} className="term-error small">
+          Not saved: the office hasn't taken this list. Leave the box to save it again.
+        </div>
+      )}
       {others.length > 0 && (
         <div className="row wrap links">
           <span className="muted small">🔗 Agents here may read:</span>

@@ -58,7 +58,7 @@ import { cloudSettings, DEFAULT_CLOUD } from '../shared/cloud.ts';
 import { agentActivity, lineActivity, sameActivity, type SeenActivity } from '../shared/activity.ts';
 import { WeatherService } from './weather.ts';
 import { blockers, holdUps, waitsMessage } from '../shared/issues.ts';
-import { holdReason, parseHoldPaths } from '../shared/holds.ts';
+import { holdReason, nextHoldPathsAt, parseHoldPaths } from '../shared/holds.ts';
 import { dayKey, journalFrame, legacyAgent, legacyRequest } from '../shared/journal.ts';
 import { cleanStyle, HAIR_COLORS, SKIN_TONES, type AgentStyle } from '../shared/looks.ts';
 import { MESSAGE_MAX, messageProblem } from '../shared/message.ts';
@@ -120,6 +120,7 @@ interface PersistedRepo {
   autoAssign: boolean;
   autoMerge: boolean; // PRs merge themselves once QA passes and GitHub's checks are green
   holdPaths: string[]; // PRs changing these (shared/holds.ts), or labelled swarm:hold, wait for the manager anyway
+  holdPathsAt?: number; // nextHoldPathsAt when holdPaths were last saved, the floor connected or the office started
   browserTesting: boolean;
   links: string[]; // other connected repos this floor's agents may read
   localPath: string | null; // the manager's own project folder (null: a clone under WORKSPACE_ROOT)
@@ -705,6 +706,7 @@ export class Swarm {
           ...r,
           autoMerge: r.autoMerge ?? true,
           holdPaths: r.holdPaths ?? [],
+          holdPathsAt: nextHoldPathsAt(r.holdPathsAt),
           links: r.links ?? [],
           mission: r.mission ?? '',
           summary: r.summary ?? '',
@@ -1051,6 +1053,8 @@ export class Swarm {
       autoAssign: r.autoAssign,
       autoMerge: r.autoMerge,
       holdPaths: r.holdPaths,
+      holdPathsAt: r.holdPathsAt ?? 0,
+      addedAt: r.addedAt,
       folderSync: rt.folderSync,
       browserTesting: r.browserTesting,
       links: r.links,
@@ -1442,6 +1446,7 @@ export class Swarm {
       autoAssign: !!opts.autoAssign,
       autoMerge: true,
       holdPaths: [],
+      holdPathsAt: nextHoldPathsAt(),
       browserTesting: true,
       links: [],
       localPath: folder,
@@ -1568,6 +1573,7 @@ export class Swarm {
     }
     if (holdPaths) {
       repo.holdPaths = holdPaths;
+      repo.holdPathsAt = nextHoldPathsAt(repo.holdPathsAt);
       if (repo.autoMerge) void this.syncRepo(repo.id); // passed PRs are weighed against the new list
     }
     if (patch.browserTesting !== undefined) repo.browserTesting = !!patch.browserTesting;

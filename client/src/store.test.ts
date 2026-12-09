@@ -243,3 +243,22 @@ describe('batched agents and watched terminal lines (#228)', () => {
     expect(useStore.getState().logs.ken.map((l) => l.id)).toEqual([7]);
   });
 });
+
+describe('synced: the store shows the live office', () => {
+  it("is set by the office's own snapshot, and cleared by a drop or a replay until the next one", () => {
+    const { apply, setConnected, setReplaying } = useStore.getState();
+    useStore.setState({ synced: false });
+    setConnected(true);
+    expect(useStore.getState().synced).toBe(false); // open, but the snapshot hasn't come yet
+    apply(snapshot([repo(1)]));
+    expect(useStore.getState().synced).toBe(true);
+    setReplaying(true);
+    expect(useStore.getState().synced).toBe(false);
+    apply(snapshot([repo(1)]), 'seek'); // a replayed day
+    setReplaying(false);
+    expect(useStore.getState().synced).toBe(false);
+    apply(snapshot([repo(1)]));
+    setConnected(false);
+    expect(useStore.getState().synced).toBe(false);
+  });
+});
