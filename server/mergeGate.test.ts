@@ -229,8 +229,8 @@ describe('mergeStep', () => {
 });
 
 describe('retestPatch', () => {
-  it('queues one more round, counted as a retest, with the old sign-off and merge state cleared', () => {
-    expect(retestPatch({ round: 2, retests: 1 })).toEqual({ status: 'queued', round: 3, retests: 2, passedSha: null, mergeNote: null, pendingSince: null });
+  it('queues one more round, counted as a retest, with the merge state cleared and the passed commit kept', () => {
+    expect(retestPatch({ round: 2, retests: 1 })).toEqual({ status: 'queued', round: 3, retests: 2, mergeNote: null, pendingSince: null });
   });
 
   it("doesn't spend one of QA's own rounds (round - retests stays the same)", () => {

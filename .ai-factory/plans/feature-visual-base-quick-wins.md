@@ -187,8 +187,9 @@ generous caps in zod; user-facing limits stay in Swarm. Moving the helper to `se
 
 - [x] Task 14: Re-run QA whenever a passed PR's head moves. (depends on 13) (#12)
   In `server/mergeGate.ts`: add pure `retestPatch(rec)` (`status: 'queued'`, `round + 1`, `retests + 1`,
-  `passedSha: null`, `mergeNote: null`, `pendingSince: null`) and port `movedSincePass()` from mysteryreloaded
-  d67a009 (selects passed records whose PR head differs from `passedSha`).
+  `mergeNote: null`, `pendingSince: null`; it keeps `passedSha`, the last commit QA passed) and port
+  `movedSincePass()` from mysteryreloaded d67a009 (selects passed records whose PR head differs from `passedSha`).
+  Note: the manager chose to keep `passedSha` on a re-test, so a passed PR's conflict fix gets the conflict review.
   In `server/swarm.ts`: `advanceMerge` uses `retestPatch` for `requeue`, and the `update-branch` step requeues QA
   instead of setting `passedSha` to the untested merged head (upstream lines ~1620-1626); `syncRepo` requeues
   `movedSincePass` records on floors with auto-merge off too; the manager's `mergePull` passes `rec.passedSha` as the

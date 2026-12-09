@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDemoBackend } from './demo.ts';
+import { fixOutcome } from './fixOutcome.ts';
 import type { PrDetails } from './github.ts';
 import { HttpError } from './httpError.ts';
 import { Swarm } from './swarm.ts';
@@ -22,6 +23,15 @@ type Internals = {
   state: { qa: QaRecordLike[]; repos: { id: string }[] };
   repoRt: Map<string, { pulls: PullInfo[]; fetchedAt?: number; syncing?: boolean }>;
   advanceMerges(repo: unknown): Promise<void>;
+};
+/** What a QA start needs: the session itself and the desk are stubbed, so only the prompt is built. */
+type QaInternals = {
+  state: { agents: { name: string }[] };
+  schedule(): void;
+  setQa(rec: unknown, patch: object): void;
+  prepare(...args: unknown[]): Promise<{ cwd: string; deps: null } | null>;
+  startAgentSession(...args: unknown[]): void;
+  runQa(agent: unknown, repo: unknown, rec: unknown): Promise<void>;
 };
 
 const PASSED = 'abc1234';
@@ -127,7 +137,7 @@ async function floor(autoMerge: boolean, head: string) {
   return { swarm, internals, rt, repo, rec, mergePull, repoId: view.id };
 }
 
-const requeued = { status: 'queued', round: 2, retests: 1, passedSha: null };
+const requeued = { status: 'queued', round: 2, retests: 1, passedSha: PASSED };
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -177,6 +187,31 @@ describe('re-QA when a passed PR moves', () => {
     expect(rec).toMatchObject(requeued);
     await swarm.syncRepo(repoId);
     expect(rec).toMatchObject({ round: 2, retests: 1 });
+  });
+
+  it("give a passed PR's conflict fix the focused conflict review at its next QA start, not a failed round's re-check", async () => {
+    const { swarm, internals, rt, repo, rec, repoId } = await floor(true, MOVED);
+    const office = internals as unknown as QaInternals;
+    vi.spyOn(office, 'schedule').mockImplementation(() => undefined); // the test hands out the work
+    rt.pulls = [pull(7, { mergeable: 'CONFLICTING', mergeState: 'DIRTY' })];
+    rt.fetchedAt = Date.now();
+    await internals.advanceMerges(repo);
+    expect(rec).toMatchObject({ status: 'failed', fixReason: 'conflict', passedSha: PASSED });
+    office.setQa(rec, fixOutcome(rec, MOVED, 1).set); // the developer pushed MOVED
+    rt.pulls = [pull(7, { headSha: MOVED })];
+    rt.fetchedAt = Date.now();
+    await internals.advanceMerges(repo);
+    expect(rec).toMatchObject(requeued);
+
+    swarm.hireAgent(repoId, { name: 'Quinn', host: 'local' });
+    const tester = office.state.agents.find((agent) => agent.name === 'Quinn');
+    vi.spyOn(office, 'prepare').mockResolvedValue({ cwd: process.cwd(), deps: null });
+    const startSession = vi.spyOn(office, 'startAgentSession').mockImplementation(() => undefined);
+    await office.runQa(tester, repo, rec);
+    const prompt = String(startSession.mock.calls[0]?.[3]);
+    expect(prompt).toContain('QA passed it before, but since then the branch was updated with main to resolve merge conflicts');
+    expect(prompt).toContain(`git log --merges ${PASSED}..HEAD`);
+    expect(prompt).not.toContain('This is a re-test after fixes');
   });
 });
 

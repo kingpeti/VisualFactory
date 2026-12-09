@@ -73,9 +73,13 @@ export function mergeStep(pr: MergePull, rec: MergeRecord, now: number, opts: { 
   return { do: 'merge', set };
 }
 
-/** The QA record's next state when its PR got commits QA never saw: one more round, counted as a retest, no sign-off. */
-export function retestPatch(rec: { round: number; retests: number }): { status: 'queued'; round: number; retests: number; passedSha: null; mergeNote: null; pendingSince: null } {
-  return { status: 'queued', round: rec.round + 1, retests: rec.retests + 1, passedSha: null, mergeNote: null, pendingSince: null };
+/**
+ * The QA record's next state when its PR got commits QA never saw: one more round, counted as a retest. It keeps
+ * passedSha, the last commit QA passed (a conflict fix's re-test is then a focused review): status 'queued' already
+ * keeps every merge path off the record.
+ */
+export function retestPatch(rec: { round: number; retests: number }): { status: 'queued'; round: number; retests: number; mergeNote: null; pendingSince: null } {
+  return { status: 'queued', round: rec.round + 1, retests: rec.retests + 1, mergeNote: null, pendingSince: null };
 }
 
 /**
