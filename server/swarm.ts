@@ -3794,15 +3794,15 @@ export class Swarm {
   }
 
   /** A developer's NO CHANGE NEEDED on changes the manager asked for goes straight to the manager: no CEO triage. */
-  private noChangeToManager(a: PersistedAgent, repo: PersistedRepo, rec: QaRecord, noChange: string) {
+  private noChangeToManager(agent: PersistedAgent, repo: PersistedRepo, rec: QaRecord, noChange: string) {
     const reason = noChange.replace(/[.!\s]+$/, '');
     this.fixNudged.delete(`${repo.id}#${rec.prNumber}`);
-    a.status = 'done';
-    this.appendLog(a, [{ kind: 'done', text: `✔ No change needed for PR #${rec.prNumber}: ${reason}. The manager decides.` }]);
+    agent.status = 'done';
+    this.appendLog(agent, [{ kind: 'done', text: `✔ No change needed for PR #${rec.prNumber}: ${reason}. The manager decides.` }]);
     debugLog('refine', 'developer says no change needed', { repo: repo.fullName, pr: rec.prNumber });
-    this.setQa(rec, { status: 'needs-human', sessionFailures: 0, mergeNote: 'the developer says no change is needed', stuckWhy: `the developer says no change is needed: ${reason}`, devSessionId: a.sessionId ?? rec.devSessionId });
+    this.setQa(rec, { status: 'needs-human', sessionFailures: 0, mergeNote: 'the developer says no change is needed', stuckWhy: `the developer says no change is needed: ${reason}`, devSessionId: agent.sessionId ?? rec.devSessionId });
     this.escalate(rec, null);
-    this.toast('info', `${a.name} says PR #${rec.prNumber} needs no change; it needs you`);
+    this.toast('info', `${agent.name} says PR #${rec.prNumber} needs no change; it needs you`);
   }
 
   /** A fix that pushed nothing counts as a failed session (fixOutcome's step). */
