@@ -1654,8 +1654,8 @@ export class Swarm {
   }
 
   /**
-   * One step towards merging a passed PR. A held one takes every step but the merge itself: its conflicts go back to a
-   * developer and its branch is kept up to date, so it can be merged the moment the manager approves it.
+   * One step towards merging a passed PR. A held one takes every step but the merge itself and updating its branch: its
+   * conflicts go back to a developer, and a branch behind the base waits as it is until the manager's Merge updates it.
    */
   private async advanceMerge(repo: PersistedRepo, rec: QaRecord, pr: PullInfo, held = false): Promise<boolean> {
     let step = mergeStep(pr, rec, Date.now(), { base: repo.defaultBranch });
@@ -1686,6 +1686,8 @@ export class Swarm {
       return step.note === undefined ? false : this.mergeNote(rec, step.note);
     }
     if (step.do === 'update-branch') {
+      // Updating a held PR would cost a QA round, and a new "held for you", every time the base branch moves.
+      if (held) return this.mergeNote(rec, `behind ${repo.defaultBranch}: updated when you merge`);
       // The repo only merges up-to-date branches. GitHub merges the base in cleanly (or refuses), and QA tests the
       // result: the merged head is code QA never saw.
       this.mergeNote(rec, `updating the branch with ${repo.defaultBranch}`);
@@ -2013,10 +2015,23 @@ export class Swarm {
       await this.backend.mergePull(repo.fullName, number, method, rec?.passedSha ?? undefined);
     } catch (error) {
       // GitHub's wording varies (and "out of date" isn't a new commit): the PR's head says whether it moved.
-      const headSha = rec?.passedSha ? (await this.backend.prDetails(repo.fullName, number).catch(() => null))?.headSha : null;
-      if (!rec || !headSha || headSha === rec.passedSha) throw error;
-      this.retest(repo, rec, headSha, 'manual-merge');
-      throw new HttpError(409, 'New commits arrived after QA passed; QA is testing them again');
+      const details = rec?.passedSha ? await this.backend.prDetails(repo.fullName, number).catch(() => null) : null;
+      if (!rec || !details?.headSha) throw error;
+      if (details.headSha !== rec.passedSha) {
+        this.retest(repo, rec, details.headSha, 'manual-merge');
+        throw new HttpError(409, 'New commits arrived after QA passed; QA is testing them again');
+      }
+      if (details.mergeState !== 'BEHIND') throw error;
+      // The repo only merges up-to-date branches (a held PR waits as it is): update it, and QA tests the merged head.
+      try {
+        await this.backend.updateBranch(repo.fullName, number);
+      } catch (updateError) {
+        console.warn(`could not update the branch of ${repo.fullName}#${number} for the manager's merge`, updateError);
+        throw new Error(`The branch is behind ${repo.defaultBranch} and the office could not update it: ${oneLine(updateError)}`);
+      }
+      const updated = await this.backend.prDetails(repo.fullName, number);
+      this.retest(repo, rec, updated.headSha, 'manual-merge');
+      throw new HttpError(409, `The branch was behind ${repo.defaultBranch}: the office updated it and QA is testing it again; merge it once it passes`);
     }
     this.toast('success', `Merged PR #${number} into ${repo.defaultBranch}`);
     this.notifyMerge(repo, number, pr.title);
