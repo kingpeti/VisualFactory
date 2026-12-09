@@ -13,6 +13,8 @@ export default defineConfig({
     // Anything a test imports must never see the live office's state (~/.cubefarm) or its ports.
     // Previews tests probe ports: keep them clear of the live office's preview ranges (6300-6499).
     // SWARM_DEBUG stays off so verbose logs never flood test output.
+    // SWARM_HOME is the run's folder: vitest.setup.ts gives each test file a folder of its own in it.
     env: { SWARM_HOME: path.join(os.tmpdir(), `cubefarm-vitest-${process.pid}`), SWARM_PORT: '0', SWARM_PREVIEW_PORT: '9300', SWARM_DEBUG: '' },
+    setupFiles: ['vitest.setup.ts'],
   },
 });
