@@ -12,6 +12,7 @@ import { CLAUDE_MODELS, modelSuggestions } from '../../../shared/models';
 import { CliOptions, CliSelect, cliName, EFFORTS, EffortSelect, LookSelect, ModelInput, NameInput, PromptPreview } from './AgentSettings';
 import { canPostpone, canUpdateNow, drainDeadline, officeUpdateText } from '../officeUpdate';
 import { confirmDialog } from './Confirm';
+import { holdPathsSynced } from './holdPathsDraft';
 import { IssueForm } from './KanbanView';
 import { LiveTerminal } from './LiveTerminal';
 import { MicButton } from './MicButton';
@@ -281,6 +282,9 @@ function FloorRow({ repo, all, onVisit }: { repo: RepoView; all: RepoView[]; onV
   const team = agentsOnRepo(agents, repo.id);
   const others = all.filter((r) => r.id !== repo.id);
   const patch = (p: Parameters<typeof api.updateRepo>[1]) => void attempt(() => api.updateRepo(repo.id, p));
+  const savedHoldPaths = (repo.holdPaths ?? []).join('\n');
+  const [holdDraft, setHoldDraft] = useState({ text: savedHoldPaths, base: savedHoldPaths });
+  useEffect(() => setHoldDraft((draft) => holdPathsSynced(draft, savedHoldPaths)), [savedHoldPaths]);
   return (
     <div className="card floor-card" style={{ ['--accent' as string]: repo.color }}>
       <div className="row">
@@ -337,13 +341,18 @@ function FloorRow({ repo, all, onVisit }: { repo: RepoView; all: RepoView[]; onV
       <label className="small hold-paths" title="PRs that change a matching file, or carry the swarm:hold label, wait for you even with auto-merge on. ** any folders, * any name.">
         ✋ Hold for my review (one path pattern per line)
         <textarea
-          key={(repo.holdPaths ?? []).join('\n')}
           rows={3}
-          defaultValue={(repo.holdPaths ?? []).join('\n')}
+          value={holdDraft.text}
           placeholder={'migrations/\n.github/**\npackage.json'}
+          onChange={(event) => {
+            const text = event.target.value;
+            setHoldDraft((draft) => ({ ...draft, text }));
+          }}
           onBlur={(event) => {
-            const holdPaths = event.target.value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-            if (holdPaths.join('\n') !== (repo.holdPaths ?? []).join('\n')) patch({ holdPaths });
+            const text = event.target.value;
+            setHoldDraft({ text, base: text });
+            const holdPaths = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+            if (holdPaths.join('\n') !== savedHoldPaths) patch({ holdPaths });
           }}
         />
       </label>

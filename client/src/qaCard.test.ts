@@ -39,8 +39,12 @@ describe('qaCardNote', () => {
     expect(statuses.filter((s) => qaCardNote(rec(s, 'x'), pr, true).tone === 'bad')).toEqual(['needs-human']);
   });
 
-  it('a passed PR held for the manager says so, over any merge note', () => {
-    expect(qaCardNote({ ...rec('passed', 'waiting for checks'), heldFor: 'db/migrations/1.sql' }, pr, true)).toEqual({ note: 'QA ✓ · ✋ held for you · db/migrations/1.sql', tone: 'warn' });
+  it('a passed PR held for the manager says so, with the merge note it has while held', () => {
+    expect(qaCardNote({ ...rec('passed'), heldFor: 'db/migrations/1.sql' }, pr, true)).toEqual({ note: 'QA ✓ · ✋ held for you · db/migrations/1.sql', tone: 'warn' });
+    expect(qaCardNote({ ...rec('passed', 'behind main: updated when you merge'), heldFor: 'db/migrations/1.sql' }, pr, true)).toEqual({
+      note: 'QA ✓ · ✋ held for you · db/migrations/1.sql · behind main: updated when you merge',
+      tone: 'warn',
+    });
   });
 
   it('a needs-human PR the CEO is triaging is amber and says so, until it is escalated', () => {

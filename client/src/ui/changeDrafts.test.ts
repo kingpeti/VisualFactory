@@ -20,4 +20,14 @@ describe('a "request changes" draft', () => {
     await sendChangeDraft('floor#8', async () => undefined);
     expect(changeDrafts.has('floor#8')).toBe(false);
   });
+
+  it('edited on another board while the first send is out survives that send', async () => {
+    changeDrafts.set('floor#9', 'Use three columns');
+    let accept = () => {};
+    const sending = sendChangeDraft('floor#9', () => new Promise<void>((resolve) => (accept = () => resolve())));
+    changeDrafts.set('floor#9', 'Also keep the footer');
+    accept();
+    await sending;
+    expect(changeDrafts.get('floor#9')).toBe('Also keep the footer');
+  });
 });

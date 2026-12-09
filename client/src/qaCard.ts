@@ -23,7 +23,7 @@ export function qaCardNote(
   }
   switch (rec?.status) {
     case 'passed':
-      if (rec.heldFor) return { note: `QA ✓ · ✋ held for you · ${rec.heldFor}`, tone: 'warn' };
+      if (rec.heldFor) return { note: `QA ✓ · ✋ held for you · ${rec.heldFor}${rec.mergeNote ? ` · ${rec.mergeNote}` : ''}`, tone: 'warn' };
       return {
         note: rec.mergeNote
           ? `QA ✓ · ${rec.mergeNote}`
