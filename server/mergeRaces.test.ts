@@ -197,18 +197,71 @@ describe("auto-merge while the manager's request lands", () => {
     expect(rec).toMatchObject({ status: 'failed', fixReason: 'manager', fixInstructions: `From the manager: ${NOTE}`, mergeFixes: 0, mergeNote: null, rerunSha: null });
   });
 
-  it('try no other merge method, and raise no alert, once the manager requested changes during a merge', async () => {
+  it('refuse a change request, a QA retry and a second merge while auto-merge waits on GitHub, and take them once it failed', async () => {
+    const { swarm, rec, mergePull, tick, repoId } = await floor();
+    const squash = pending<void>();
+    mergePull.mockImplementationOnce(() => squash.promise);
+    const merging = tick();
+    await vi.waitFor(() => expect(mergePull).toHaveBeenCalledOnce());
+    const busy = { status: 409, message: expect.stringContaining('being merged') };
+    await expect(swarm.requestChanges(repoId, 7, NOTE)).rejects.toMatchObject(busy);
+    await expect(swarm.sendToQa(repoId, 7)).rejects.toMatchObject(busy);
+    await expect(swarm.mergePull(repoId, 7)).rejects.toMatchObject(busy); // the second merge leaves the first one's claim alone
+    await expect(swarm.requestChanges(repoId, 7, NOTE)).rejects.toMatchObject(busy);
+    expect(mergePull).toHaveBeenCalledOnce();
+    expect(rec).toMatchObject({ status: 'passed', fixReason: null, round: 1 });
+    squash.fail(new Error('gh pr merge failed: Base branch was modified. Review and try the merge again.'));
+    await merging;
+    await swarm.requestChanges(repoId, 7, NOTE);
+    expect(rec).toMatchObject({ status: 'failed', fixReason: 'manager' });
+  });
+
+  it('refuse a change request whose read of GitHub ends after auto-merge started merging', async () => {
+    const { swarm, rec, mergePull, prDetails, tick, repoId } = await floor();
+    const read = pending<PrDetails>();
+    prDetails.mockImplementationOnce(() => read.promise);
+    const requesting = swarm.requestChanges(repoId, 7, NOTE);
+    await vi.waitFor(() => expect(prDetails).toHaveBeenCalledOnce());
+    const squash = pending<void>();
+    mergePull.mockImplementationOnce(() => squash.promise);
+    const merging = tick();
+    await vi.waitFor(() => expect(mergePull).toHaveBeenCalledOnce());
+    read.settle(details(7, PASSED));
+    await expect(requesting).rejects.toMatchObject({ status: 409, message: expect.stringContaining('being merged right now') });
+    expect(rec).toMatchObject({ status: 'passed', fixReason: null });
+    squash.settle();
+    await merging;
+  });
+
+  it("refuse a change request while the manager's Merge waits on GitHub, and take one once GitHub refused it", async () => {
+    const { swarm, rec, mergePull, repoId } = await floor();
+    const merge = pending<void>();
+    mergePull.mockImplementationOnce(() => merge.promise);
+    const merging = swarm.mergePull(repoId, 7);
+    await vi.waitFor(() => expect(mergePull).toHaveBeenCalledOnce());
+    await expect(swarm.requestChanges(repoId, 7, NOTE)).rejects.toMatchObject({ status: 409, message: expect.stringContaining('being merged right now') });
+    expect(rec).toMatchObject({ status: 'passed', fixReason: null });
+    merge.fail(new Error('gh pr merge failed: Base branch was modified. Review and try the merge again.'));
+    await expect(merging).rejects.toThrow('Base branch was modified');
+    await swarm.requestChanges(repoId, 7, NOTE);
+    expect(rec).toMatchObject({ status: 'failed', fixReason: 'manager' });
+  });
+
+  it('try no other merge method, and raise no alert, once the PR left passed during a merge', async () => {
     const { swarm, internals, rec, mergePull, tick, repoId } = await floor();
     const squash = pending<void>();
     mergePull.mockImplementationOnce(() => squash.promise);
     const merging = tick();
     await vi.waitFor(() => expect(mergePull).toHaveBeenCalledOnce());
-    await swarm.requestChanges(repoId, 7, NOTE);
+    Object.assign(rec, { status: 'queued' }); // e.g. a sync saw a new head and re-queued it
     squash.fail(new Error('gh pr merge failed: Squash merges are not allowed on this repository.'));
     await merging;
     expect(mergePull).toHaveBeenCalledOnce();
-    expect(rec).toMatchObject({ status: 'failed', fixReason: 'manager', mergeRetryAt: null, alerted: false });
+    expect(rec).toMatchObject({ status: 'queued', mergeRetryAt: null, alerted: false });
     expect(internals.state.messages).not.toContainEqual(expect.objectContaining({ text: expect.stringContaining("GitHub won't merge it") }));
+    Object.assign(rec, { status: 'passed' }); // the merge's claim went with it
+    await swarm.requestChanges(repoId, 7, NOTE);
+    expect(rec).toMatchObject({ status: 'failed', fixReason: 'manager' });
   });
 });
 

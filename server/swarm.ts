@@ -1704,18 +1704,25 @@ export class Swarm {
       return this.retest(repo, rec, details.headSha, 'update-branch');
     }
     if (step.do !== 'merge' || held) return false;
+    const merging = `${repo.id}#${pr.number}`;
+    if (this.mergingPrs.has(merging)) return false; // the manager's Merge is on it
     this.mergeNote(rec, 'merging…');
     let error = '';
-    for (const method of ['squash', 'merge', 'rebase'] as const) {
-      try {
-        await this.backend.mergePull(repo.fullName, pr.number, method, rec.passedSha ?? pr.headSha);
-        error = '';
-        break;
-      } catch (err) {
-        error = oneLine(err).replace(/^gh .*? failed: /, '');
-        if (rec.status !== 'passed') return false; // the manager requested changes meanwhile: no more attempts, no alert
-        if (!/not allowed/i.test(error)) break; // only a merge method the repo turned off is worth another try
+    this.mergingPrs.add(merging);
+    try {
+      for (const method of ['squash', 'merge', 'rebase'] as const) {
+        try {
+          await this.backend.mergePull(repo.fullName, pr.number, method, rec.passedSha ?? pr.headSha);
+          error = '';
+          break;
+        } catch (err) {
+          error = oneLine(err).replace(/^gh .*? failed: /, '');
+          if (rec.status !== 'passed') return false; // it left passed meanwhile (e.g. a sync re-queued a new head): no more attempts, no alert
+          if (!/not allowed/i.test(error)) break; // only a merge method the repo turned off is worth another try
+        }
       }
+    } finally {
+      this.mergingPrs.delete(merging);
     }
     if (error && /head (branch|commit)/i.test(error)) return this.mergeNote(rec, 'new commits arrived; QA checks them first'); // the next sync re-queues it
     if (error) {
@@ -2022,9 +2029,13 @@ export class Swarm {
     // QA or with a developer keeps that pass, and only that commit may merge. A stuck one (needs-human) is the manager's
     // own "Merge anyway": no QA round is coming, so it merges the head they see.
     const rec = this.state.qa.find((record) => record.repoId === repo.id && record.prNumber === number && record.passedSha && record.status !== 'needs-human');
+    const merging = `${repo.id}#${number}`;
+    if (this.mergingPrs.has(merging)) throw new HttpError(409, `PR #${number} is already being merged`);
+    this.mergingPrs.add(merging);
     try {
       await this.backend.mergePull(repo.fullName, number, method, rec?.passedSha ?? undefined);
     } catch (error) {
+      this.mergingPrs.delete(merging);
       // GitHub's wording varies (and "out of date" isn't a new commit): the PR's head says whether it moved.
       const details = rec?.passedSha ? await this.backend.prDetails(repo.fullName, number).catch(() => null) : null;
       if (!rec || !details?.headSha) throw error;
@@ -2045,6 +2056,7 @@ export class Swarm {
       this.retest(repo, rec, updated.headSha, 'manual-merge');
       throw new HttpError(409, `The branch was behind ${repo.defaultBranch}: the office updated it and QA is testing it again; merge it once it passes`);
     }
+    this.mergingPrs.delete(merging);
     this.toast('success', `Merged PR #${number} into ${repo.defaultBranch}`);
     this.notifyMerge(repo, number, pr.title);
     await this.closeResolvedIssues(repo, number, pr);
@@ -3343,6 +3355,7 @@ export class Swarm {
     if (!pr) throw new HttpError(404, `PR #${prNumber} is not open on ${repo.fullName}`);
     const rec = this.state.qa.find((q) => q.repoId === repo.id && q.prNumber === prNumber);
     if (rec?.status === 'testing' || rec?.status === 'fixing') throw new HttpError(409, `PR #${prNumber} is already ${rec.status}`);
+    if (rec?.status === 'passed') this.refuseWhileMerging(repo.id, prNumber);
     if (rec && (rec.status === 'needs-human' || rec.status === 'passed' || rec.status === 'failed')) {
       // a fresh start: the manager decided it deserves another round
       rec.round += 1;
@@ -3377,6 +3390,11 @@ export class Swarm {
     debugLog('refine', 'manager requested changes', { repo: repo.fullName, pr: prNumber, requestedSha: find()?.requestedSha ?? null, chars: note.length });
   }
 
+  /** Reopening a passed PR while GitHub merges it can't be honoured: the PR may merge without that round. */
+  private refuseWhileMerging(repoId: string, prNumber: number) {
+    if (this.mergingPrs.has(`${repoId}#${prNumber}`)) throw new HttpError(409, `PR #${prNumber} is being merged right now; if it doesn't merge, try again`);
+  }
+
   /**
    * Manager's "send back to dev" for a PR that needs a human or failed QA: a developer fixes it, with the note.
    * allowPassed: also reopen a PR QA passed (requestChanges only; CEO triage never may).
@@ -3393,6 +3411,7 @@ export class Swarm {
       if (allowPassed) throw new HttpError(502, `Couldn't read PR #${prNumber}'s latest commit from GitHub (${oneLine(error)}); try again`);
       return null;
     });
+    if (allowPassed) this.refuseWhileMerging(repo.id, prNumber); // after the await: a merge may have started meanwhile
     const pr = details && listed ? { ...listed, headSha: details.headSha, state: details.state, mergeable: details.mergeable, mergeState: details.mergeState } : listed;
     const rec = find();
     const patch = sendBackPatch(prNumber, pr, rec, repo.defaultBranch, note, from, allowPassed);
@@ -3963,6 +3982,7 @@ export class Swarm {
   private scheduleOffset = 0;
   private issueFailures = new Map<string, number>(); // `${repoId}#${issue}` → failed sessions on it
   private nudged = new Set<string>(); // `${repoId}#${issue}`: its agent was asked once to finish the missing PR
+  private mergingPrs = new Set<string>(); // `${repoId}#${pr}`: GitHub is merging it now (auto-merge or the manager's Merge)
   private prFilesSeen = new Map<string, { sha: string; files: string[]; verdict?: { inputs: string; reason: string | null } }>(); // `${repoId}#${pr}`: its changed files at that head, for merge holds
   private fixNudged = new Set<string>(); // `${repoId}#${pr}`: its fix session was asked once to push or say why not
   private pausedUntil = 0; // Claude's usage limit was hit: nothing new starts before this
