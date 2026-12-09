@@ -51,7 +51,9 @@ export function checkTriageTarget(r: {
  * head (null: unknown) is still the commit they were requested on. The manager's own "send to QA" never asks.
  */
 export function checkQaRetry(rec: { prNumber: number; fixReason: string | null; requestedSha?: string | null }, head: string | null) {
-  if (rec.fixReason === 'manager' && (!head || !rec.requestedSha || head === rec.requestedSha)) {
+  if (rec.fixReason !== 'manager') return;
+  if (!head) throw new HttpError(502, `Couldn't read PR #${rec.prNumber}'s latest commit from GitHub, so it isn't known whether the manager's requested changes arrived; try again.`);
+  if (!rec.requestedSha || head === rec.requestedSha) {
     throw new HttpError(409, `PR #${rec.prNumber} waits for changes the manager requested; only the manager can send it to QA unchanged.`);
   }
 }

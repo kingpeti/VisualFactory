@@ -52,8 +52,11 @@ describe('checkQaRetry', () => {
   it("refuses to send the commit the manager asked to change back to QA, or one it can't tell apart", () => {
     const message = 'PR #12 waits for changes the manager requested; only the manager can send it to QA unchanged.';
     expect(() => checkQaRetry(requested, 'abc1234')).toThrow(expect.objectContaining({ status: 409, message }));
-    expect(() => checkQaRetry(requested, null)).toThrow(expect.objectContaining({ status: 409 }));
     expect(() => checkQaRetry({ ...requested, requestedSha: null }, 'def5678')).toThrow(expect.objectContaining({ status: 409 }));
+  });
+
+  it("asks to try again when GitHub couldn't say which commit the PR is on", () => {
+    expect(() => checkQaRetry(requested, null)).toThrow(expect.objectContaining({ status: 502, message: expect.stringContaining('try again') }));
   });
 
   it('lets QA test new commits, and PRs without a manager request', () => {
