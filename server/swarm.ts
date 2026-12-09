@@ -1596,6 +1596,7 @@ export class Swarm {
     let merged = false;
     try {
       for (const rec of this.state.qa.filter((q) => q.repoId === repo.id && q.status === 'passed')) {
+        if (rec.status !== 'passed') continue; // changed while an earlier PR was merging (e.g. the manager requested changes)
         const pr = rt.pulls.find((p) => p.number === rec.prNumber && p.state === 'OPEN');
         if (!pr || !pr.headRefName.startsWith('swarm/')) continue; // people's own PRs are theirs to merge
         // Only act on PR data fetched after the record last changed (a fix may have just pushed).
@@ -1665,6 +1666,7 @@ export class Swarm {
       pr = { ...pr, headSha: d.headSha, mergeable: d.mergeable, mergeState: d.mergeState };
       step = mergeStep(pr, rec, Date.now(), { base: repo.defaultBranch, detailed: true });
     }
+    if (rec.status !== 'passed') return false; // changed while GitHub was asked
     Object.assign(rec, step.set);
     if (step.do === 'requeue') return this.retest(repo, rec, pr.headSha, 'advance');
     if (step.do === 'rerun') {
@@ -3745,10 +3747,12 @@ export class Swarm {
     }
     const head = current?.headSha ?? null;
     const step = fixOutcome(rec, head, this.minutes(a), !this.limited(), current?.checks ?? null);
+    const noChange = noChangeReason(result.text);
+    // GitHub couldn't say whether it pushed, but the answer still drops the manager's request: theirs to decide.
+    if (head == null && rec.fixReason === 'manager' && noChange != null) return this.noChangeToManager(a, repo, rec, noChange);
     if (!step.pushed && head) {
       // Asked once to push or say why nothing needs to change, before it counts as a strike.
       const key = `${repo.id}#${rec.prNumber}`;
-      const noChange = noChangeReason(result.text);
       const next = unpushedFix(rec, head, { nudged: this.fixNudged.has(key), noChange, counts: !this.limited() });
       if (next.do === 'retest') {
         this.fixNudged.delete(key);
@@ -3758,17 +3762,7 @@ export class Swarm {
         this.toast('info', `${a.name} says PR #${rec.prNumber} needs no change; QA re-tests it`);
         return;
       }
-      if (next.do === 'needs-human') {
-        // The manager asked for the change, so the answer goes straight to them: no CEO triage.
-        this.fixNudged.delete(key);
-        a.status = 'done';
-        this.appendLog(a, [{ kind: 'done', text: `✔ No change needed for PR #${rec.prNumber}: ${noChange?.replace(/[.!\s]+$/, '')}. The manager decides.` }]);
-        debugLog('refine', 'developer says no change needed', { repo: repo.fullName, pr: rec.prNumber });
-        this.setQa(rec, { status: 'needs-human', sessionFailures: 0, mergeNote: 'the developer says no change is needed', stuckWhy: next.note, devSessionId: a.sessionId ?? rec.devSessionId });
-        this.escalate(rec, null);
-        this.toast('info', `${a.name} says PR #${rec.prNumber} needs no change; it needs you`);
-        return;
-      }
+      if (next.do === 'needs-human' && noChange != null) return this.noChangeToManager(a, repo, rec, noChange);
       if (next.do === 'nudge') {
         this.fixNudged.add(key);
         a.status = 'done';
@@ -3797,6 +3791,18 @@ export class Swarm {
             ? `${a.name} re-ran the failed checks on PR #${rec.prNumber}; QA re-tests it`
             : `${a.name} pushed fixes for PR #${rec.prNumber}; QA round ${rec.round} is queued`,
     );
+  }
+
+  /** A developer's NO CHANGE NEEDED on changes the manager asked for goes straight to the manager: no CEO triage. */
+  private noChangeToManager(a: PersistedAgent, repo: PersistedRepo, rec: QaRecord, noChange: string) {
+    const reason = noChange.replace(/[.!\s]+$/, '');
+    this.fixNudged.delete(`${repo.id}#${rec.prNumber}`);
+    a.status = 'done';
+    this.appendLog(a, [{ kind: 'done', text: `✔ No change needed for PR #${rec.prNumber}: ${reason}. The manager decides.` }]);
+    debugLog('refine', 'developer says no change needed', { repo: repo.fullName, pr: rec.prNumber });
+    this.setQa(rec, { status: 'needs-human', sessionFailures: 0, mergeNote: 'the developer says no change is needed', stuckWhy: `the developer says no change is needed: ${reason}`, devSessionId: a.sessionId ?? rec.devSessionId });
+    this.escalate(rec, null);
+    this.toast('info', `${a.name} says PR #${rec.prNumber} needs no change; it needs you`);
   }
 
   /** A fix that pushed nothing counts as a failed session (fixOutcome's step). */

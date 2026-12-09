@@ -258,6 +258,25 @@ describe('request changes after QA passed', () => {
     expect(office.state.ceo.queue).not.toContainEqual(expect.objectContaining({ kind: 'triage' })); // the manager decides
   });
 
+  it("send a NO CHANGE NEEDED answer to the manager when GitHub can't say whether the fix pushed, not to QA", async () => {
+    const { swarm, internals, rt, repo, rec, repoId } = await floor(false, PASSED);
+    const office = internals as unknown as FixInternals;
+    vi.spyOn(office, 'schedule').mockImplementation(() => undefined); // the test hands out the work
+    rt.pulls = [pull(7)];
+    await swarm.requestChanges(repoId, 7, 'Use three columns');
+    const backend = (swarm as unknown as { backend: { prDetails: (fullName: string, number: number) => Promise<PrDetails> } }).backend;
+    vi.spyOn(backend, 'prDetails').mockRejectedValue(new Error('gh: API rate limit exceeded'));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    swarm.hireAgent(repoId, { name: 'Luna', host: 'local' });
+    const dev = office.state.agents.find((agent) => agent.name === 'Luna');
+    if (!dev) throw new Error('Luna was not hired');
+    Object.assign(dev, { status: 'working', task: 'fix', prNumber: 7 });
+    office.setQa(rec, { status: 'fixing' });
+    await office.onFixFinished(dev, repo, { ok: true, text: 'NO CHANGE NEEDED: already done.', costUsd: 0, turns: 1, errors: [] });
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('could not read the head of'), expect.any(Error));
+    expect(rec).toMatchObject({ status: 'needs-human', escalated: true, stuckWhy: 'the developer says no change is needed: already done', fixReason: 'manager', requestedSha: PASSED });
+  });
+
   it("refuse the CEO's triage tools that send the commit the manager asked to change back to QA", async () => {
     const { swarm, internals, rt, rec, repoId } = await floor(false, PASSED);
     const office = internals as unknown as FixInternals;
@@ -274,5 +293,61 @@ describe('request changes after QA passed', () => {
     await expect(office.triageRerunChecks(target)).rejects.toMatchObject(refusal);
     expect(rerun).not.toHaveBeenCalled();
     expect(rec).toMatchObject({ status: 'needs-human', fixReason: 'manager' });
+  });
+});
+
+describe('auto-merge while the manager requests changes', () => {
+  /** A promise the test settles: GitHub still being asked. */
+  function pending<T>() {
+    let settle: (value: T) => void = () => undefined;
+    const promise = new Promise<T>((resolve) => {
+      settle = resolve;
+    });
+    return { promise, settle };
+  }
+
+  it("don't merge a PR sent back for changes while GitHub was asked about it", async () => {
+    const { swarm, internals, rt, repo, rec, mergePull, repoId } = await floor(true, PASSED);
+    const office = internals as unknown as FixInternals;
+    vi.spyOn(office, 'schedule').mockImplementation(() => undefined);
+    const backend = (swarm as unknown as { backend: { prDetails: (fullName: string, number: number) => Promise<PrDetails> } }).backend;
+    const answer = pending<PrDetails>();
+    const asked = vi.fn(() => answer.promise);
+    vi.spyOn(backend, 'prDetails').mockImplementationOnce(asked);
+    rt.pulls = [pull(7, { mergeable: 'UNKNOWN' })]; // mergeability is asked about the PR itself
+    rt.fetchedAt = Date.now();
+    const merging = internals.advanceMerges(repo);
+    await vi.waitFor(() => expect(asked).toHaveBeenCalledOnce());
+    await swarm.requestChanges(repoId, 7, 'Use three columns');
+    office.setQa(rec, { status: 'fixing' });
+    answer.settle(details(7, PASSED));
+    await merging;
+    expect(mergePull).not.toHaveBeenCalled();
+    expect(rec).toMatchObject({ status: 'fixing', passedSha: PASSED });
+  });
+
+  it("don't weigh a PR sent back for changes while an earlier PR merged as held for the manager", async () => {
+    const { swarm, internals, rt, repo, rec, mergePull, repoId } = await floor(true, PASSED);
+    const office = internals as unknown as FixInternals;
+    vi.spyOn(office, 'schedule').mockImplementation(() => undefined);
+    if (!repo) throw new Error('the demo floor is missing');
+    Object.assign(repo, { holdPaths: ['migrations/'] });
+    const backend = (swarm as unknown as { backend: { prFiles: (fullName: string, number: number) => Promise<string[]> } }).backend;
+    backend.prFiles = vi.fn(async (_fullName: string, number: number) => (number === 7 ? ['db/migrations/0007.sql'] : ['src/App.tsx']));
+    const merged = pending<void>();
+    mergePull.mockImplementationOnce(() => merged.promise);
+    internals.state.qa.unshift(passed(repoId, 6));
+    rt.pulls = [pull(6), pull(7)];
+    rt.fetchedAt = Date.now();
+    const merging = internals.advanceMerges(repo);
+    await vi.waitFor(() => expect(mergePull).toHaveBeenCalledOnce()); // #6 is merging
+    await swarm.requestChanges(repoId, 7, 'Use three columns');
+    office.setQa(rec, { status: 'fixing' });
+    rt.fetchedAt = Date.now() + 1; // a sync meanwhile listed #7 after the request
+    merged.settle();
+    await merging;
+    expect(rec).toMatchObject({ status: 'fixing', heldFor: null });
+    expect(office.state.messages).not.toContainEqual(expect.objectContaining({ text: expect.stringContaining('PR #7 on demo-co/pixel-todo passed QA and is held for you') }));
+    expect(mergePull).toHaveBeenCalledOnce();
   });
 });
