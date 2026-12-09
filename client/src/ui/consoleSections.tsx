@@ -2,6 +2,7 @@
 // console (3D office) and the dashboard's settings screen both mount them. The 3D-only bits (the look editor, the
 // replay-the-tour button) come in as optional props, like TerminalView's lookEditor.
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { create } from 'zustand';
 import { TeamStats } from './TeamStats';
 import { api } from '../api';
 import { PreviewPill, PreviewSettings } from './AppViewer';
@@ -273,6 +274,30 @@ function OfficeRow({ update }: { update: OfficeUpdateView }) {
   );
 }
 
+// The hold-paths boxes by floor, outside the cards: a tab switch remounts a card, and its saves (one at a time, the
+// next list queued behind the one on its way) carry on in the box the manager sees then.
+const useHoldDrafts = create<Record<string, HoldPathsDraft>>(() => ({}));
+
+/** Saves a floor's hold paths, then the list queued meanwhile, so an older list can't land after a newer one. */
+function saveHoldPaths(repoId: string, holdPaths: string[]) {
+  const list = holdPaths.join('\n');
+  const answered = (saved: boolean) => {
+    const current = useHoldDrafts.getState()[repoId];
+    if (!current) return;
+    const { draft, save } = holdPathsAnswered(current, list, saved);
+    useHoldDrafts.setState({ [repoId]: draft });
+    if (save) saveHoldPaths(repoId, save);
+  };
+  api.updateRepo(repoId, { holdPaths }).then(
+    () => answered(true),
+    (error: unknown) => {
+      // api() toasts the office's refusals; a request that never reached it would go unnoticed.
+      if (error instanceof TypeError) useStore.getState().pushToast('error', `The hold paths weren't saved: the office can't be reached (${error.message})`);
+      answered(false);
+    },
+  );
+}
+
 function FloorRow({ repo, all, onVisit }: { repo: RepoView; all: RepoView[]; onVisit?: (floor: number) => void }) {
   const agents = useStore((s) => s.agents);
   const goToFloor = useStore((s) => s.goToFloor);
@@ -283,12 +308,9 @@ function FloorRow({ repo, all, onVisit }: { repo: RepoView; all: RepoView[]; onV
   const others = all.filter((r) => r.id !== repo.id);
   const patch = (p: Parameters<typeof api.updateRepo>[1]) => void attempt(() => api.updateRepo(repo.id, p));
   const savedHoldPaths = (repo.holdPaths ?? []).join('\n');
-  const [holdDraft, setHoldDraft] = useState(() => holdPathsDraft(savedHoldPaths));
-  const holdLatest = useRef(holdDraft); // every change lands here at once, so a blur never works from a stale render
-  const updateHold = (change: (draft: HoldPathsDraft) => HoldPathsDraft) => {
-    holdLatest.current = change(holdLatest.current);
-    setHoldDraft(holdLatest.current);
-  };
+  const holdDraft = useHoldDrafts((drafts) => drafts[repo.id]) ?? holdPathsDraft(savedHoldPaths);
+  const updateHold = (change: (draft: HoldPathsDraft) => HoldPathsDraft) =>
+    useHoldDrafts.setState((drafts) => ({ [repo.id]: change(drafts[repo.id] ?? holdPathsDraft(savedHoldPaths)) }));
   useEffect(() => updateHold((draft) => holdPathsSynced(draft, savedHoldPaths)), [savedHoldPaths]);
   return (
     <div className="card floor-card" style={{ ['--accent' as string]: repo.color }}>
@@ -353,20 +375,11 @@ function FloorRow({ repo, all, onVisit }: { repo: RepoView; all: RepoView[]; onV
             const text = event.target.value;
             updateHold((draft) => ({ ...draft, text }));
           }}
-          onBlur={(event) => {
-            // Compared with what was last sent, not the saved list: an earlier save may not be confirmed yet.
-            const { draft, save } = holdPathsBlurred(holdLatest.current, event.target.value);
+          onBlur={() => {
+            // The draft's text, not the element's: a saved list may have replaced it before this render reached the page.
+            const { draft, save } = holdPathsBlurred(useHoldDrafts.getState()[repo.id] ?? holdPathsDraft(savedHoldPaths));
             updateHold(() => draft);
-            if (!save) return;
-            const list = save.join('\n');
-            api.updateRepo(repo.id, { holdPaths: save }).then(
-              () => updateHold((current) => holdPathsAnswered(current, list, true)),
-              (error: unknown) => {
-                // api() toasts the office's refusals; a request that never reached it would go unnoticed.
-                if (error instanceof TypeError) useStore.getState().pushToast('error', `The hold paths weren't saved: the office can't be reached (${error.message})`);
-                updateHold((current) => holdPathsAnswered(current, list, false));
-              },
-            );
+            if (save) saveHoldPaths(repo.id, save);
           }}
         />
       </label>
