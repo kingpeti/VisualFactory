@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { checkTriageTarget, MAX_TRIAGES, triageStep } from './triage.ts';
+import { checkQaRetry, checkTriageTarget, MAX_TRIAGES, triageStep } from './triage.ts';
 
 describe('triageStep', () => {
   it('sends the first and second needs-human to the CEO, the third to the manager', () => {
@@ -43,5 +43,21 @@ describe('checkTriageTarget', () => {
   it('refuses a PR that is not waiting on a decision', () => {
     expect(() => checkTriageTarget({ ...ok, status: 'testing' })).toThrow(expect.objectContaining({ status: 409, message: "PR #12 isn't stuck: it is testing." }));
     expect(() => checkTriageTarget({ ...ok, status: undefined })).toThrow(expect.objectContaining({ status: 409 }));
+  });
+});
+
+describe('checkQaRetry', () => {
+  const requested = { prNumber: 12, fixReason: 'manager', requestedSha: 'abc1234' };
+
+  it("refuses to send the commit the manager asked to change back to QA, or one it can't tell apart", () => {
+    const message = 'PR #12 waits for changes the manager requested; only the manager can send it to QA unchanged.';
+    expect(() => checkQaRetry(requested, 'abc1234')).toThrow(expect.objectContaining({ status: 409, message }));
+    expect(() => checkQaRetry(requested, null)).toThrow(expect.objectContaining({ status: 409 }));
+    expect(() => checkQaRetry({ ...requested, requestedSha: null }, 'def5678')).toThrow(expect.objectContaining({ status: 409 }));
+  });
+
+  it('lets QA test new commits, and PRs without a manager request', () => {
+    expect(() => checkQaRetry(requested, 'def5678')).not.toThrow();
+    expect(() => checkQaRetry({ ...requested, fixReason: 'qa' }, 'abc1234')).not.toThrow();
   });
 });

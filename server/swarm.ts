@@ -31,7 +31,7 @@ import { followKeptCli, resumeNote, resumesAfterRestart } from './restartRecover
 import { reconcileStep, restartMessage, sessionStart, workState, type ReconcileStep, type RestartCounts, type WorkState } from './reconcile.ts';
 import { diagnose, finding, forget, NUDGE_WAIT_MS, nudgeText, QUIET_MS, triage, unclosedIssues, type Problem, type Remedy, type WatchAgent, type WatchMemory } from './watchdog.ts';
 import { sendBackPatch } from './sendBack.ts';
-import { checkTriageTarget, triageStep, type TriagePr } from './triage.ts';
+import { checkQaRetry, checkTriageTarget, triageStep, type TriagePr } from './triage.ts';
 import { DEFAULT_PREVIEW, Previews, parsePreviewPatch } from './previews.ts';
 import { PREVIEW_SLUG } from './previewRunner.ts';
 import { pruneQaShots, qaShotsDir, readQaShot, removeQaShots, saveQaShots } from './qaShots.ts';
@@ -3758,12 +3758,23 @@ export class Swarm {
         this.toast('info', `${a.name} says PR #${rec.prNumber} needs no change; QA re-tests it`);
         return;
       }
+      if (next.do === 'needs-human') {
+        // The manager asked for the change, so the answer goes straight to them: no CEO triage.
+        this.fixNudged.delete(key);
+        a.status = 'done';
+        this.appendLog(a, [{ kind: 'done', text: `✔ No change needed for PR #${rec.prNumber}: ${noChange?.replace(/[.!\s]+$/, '')}. The manager decides.` }]);
+        debugLog('refine', 'developer says no change needed', { repo: repo.fullName, pr: rec.prNumber });
+        this.setQa(rec, { status: 'needs-human', sessionFailures: 0, mergeNote: 'the developer says no change is needed', stuckWhy: next.note, devSessionId: a.sessionId ?? rec.devSessionId });
+        this.escalate(rec, null);
+        this.toast('info', `${a.name} says PR #${rec.prNumber} needs no change; it needs you`);
+        return;
+      }
       if (next.do === 'nudge') {
         this.fixNudged.add(key);
         a.status = 'done';
         this.appendLog(a, [{ kind: 'system', text: `No new commits were pushed for PR #${rec.prNumber}; asking ${a.name} once more.` }]);
         // message() starts the session before its first await, so the scheduler can't hand this developer other work first.
-        void this.message(a.id, noPushNudge(rec.prNumber, repo.defaultBranch)).catch(() => {
+        void this.message(a.id, noPushNudge(rec.prNumber, repo.defaultBranch, rec.fixReason === 'manager')).catch(() => {
           if (rec.status !== 'fixing') return;
           this.unpushed(a, repo, rec, step);
           this.emitAgent(a);
@@ -4700,11 +4711,12 @@ export class Swarm {
     const pull = repo && x.floor === jobFloor ? await this.backend.prDetails(repo.fullName, pr).catch(() => listed) : listed;
     const rec = repo ? this.state.qa.find((q) => q.repoId === repo.id && q.prNumber === pr) : undefined;
     checkTriageTarget({ jobFloor, floor: x.floor, pr, pull, status: rec?.status });
-    return { repo: repo!, rec: rec!, listed };
+    return { repo: repo!, rec: rec!, listed, head: pull?.headSha ?? null };
   }
 
   private async triageRetryQa(x: { floor: number; pr: number }) {
-    const { repo, rec } = await this.triageTarget(x);
+    const { repo, rec, head } = await this.triageTarget(x);
+    checkQaRetry(rec, head);
     await this.sendToQa(repo.id, rec.prNumber);
     return `PR #${rec.prNumber} is queued for QA round ${rec.round}.`;
   }
@@ -4718,7 +4730,8 @@ export class Swarm {
   }
 
   private async triageRerunChecks(x: { floor: number; pr: number }) {
-    const { repo, rec, listed } = await this.triageTarget(x);
+    const { repo, rec, listed, head } = await this.triageTarget(x);
+    checkQaRetry(rec, head); // with a manager request pending it always ends in sendToQa
     const runIds = failedRunIds(listed?.failedChecks ?? []);
     if (!listed || !runIds.length) {
       const failed = listed?.failedChecks.map((c) => c.name) ?? [];

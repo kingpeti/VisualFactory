@@ -46,6 +46,16 @@ export function checkTriageTarget(r: {
   if (r.status !== 'needs-human') throw new HttpError(409, `PR #${r.pr} isn't stuck: it is ${r.status ?? 'not in QA'}.`);
 }
 
+/**
+ * Whether a triage tool may send a stuck PR to QA: not while the changes the manager requested are missing, i.e. its
+ * head (null: unknown) is still the commit they were requested on. The manager's own "send to QA" never asks.
+ */
+export function checkQaRetry(rec: { prNumber: number; fixReason: string | null; requestedSha?: string | null }, head: string | null) {
+  if (rec.fixReason === 'manager' && (!head || !rec.requestedSha || head === rec.requestedSha)) {
+    throw new HttpError(409, `PR #${rec.prNumber} waits for changes the manager requested; only the manager can send it to QA unchanged.`);
+  }
+}
+
 /** The PR facts a triage job's prompt carries. */
 export interface TriagePr {
   number: number;

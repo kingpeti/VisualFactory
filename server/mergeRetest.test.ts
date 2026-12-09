@@ -33,6 +33,13 @@ type QaInternals = {
   startAgentSession(...args: unknown[]): void;
   runQa(agent: unknown, repo: unknown, rec: unknown): Promise<void>;
 };
+/** What a finished fix session and the CEO's triage need. */
+type FixInternals = QaInternals & {
+  state: { repos: { id: string; floor: number }[]; messages: { from: string; text: string }[]; ceo: { job: object | null; queue: { kind: string }[] } };
+  onFixFinished(agent: unknown, repo: unknown, result: object): Promise<void>;
+  triageRetryQa(target: { floor: number; pr: number }): Promise<string>;
+  triageRerunChecks(target: { floor: number; pr: number }): Promise<string>;
+};
 
 const PASSED = 'abc1234';
 const MOVED = 'def5678';
@@ -231,5 +238,41 @@ describe('request changes after QA passed', () => {
     await expect(swarm.requestChanges(repoId, 7, 'Use three columns')).rejects.toMatchObject({ status: 409 });
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('[refine]'), expect.objectContaining({ pr: 7, status: 'failed' }));
     expect(rec).toMatchObject({ status: 'failed', fixReason: null, retests: 0 });
+  });
+
+  it("send a developer's NO CHANGE NEEDED answer to the manager with the reason, not back to QA", async () => {
+    const { swarm, internals, rt, repo, rec, repoId } = await floor(false, PASSED);
+    const office = internals as unknown as FixInternals;
+    vi.spyOn(office, 'schedule').mockImplementation(() => undefined); // the test hands out the work
+    rt.pulls = [pull(7)];
+    await swarm.requestChanges(repoId, 7, 'Use three columns');
+    swarm.hireAgent(repoId, { name: 'Luna', host: 'local' });
+    const dev = office.state.agents.find((agent) => agent.name === 'Luna');
+    if (!dev) throw new Error('Luna was not hired');
+    Object.assign(dev, { status: 'working', task: 'fix', prNumber: 7 });
+    office.setQa(rec, { status: 'fixing' });
+    await office.onFixFinished(dev, repo, { ok: true, text: 'NO CHANGE NEEDED: the list already has three columns.', costUsd: 0, turns: 1, errors: [] });
+    const why = 'the developer says no change is needed: the list already has three columns';
+    expect(rec).toMatchObject({ status: 'needs-human', escalated: true, stuckWhy: why, fixReason: 'manager', requestedSha: PASSED });
+    expect(office.state.messages.at(-1)).toMatchObject({ from: 'office', text: expect.stringContaining(`needs you: ${why}.`) });
+    expect(office.state.ceo.queue).not.toContainEqual(expect.objectContaining({ kind: 'triage' })); // the manager decides
+  });
+
+  it("refuse the CEO's triage tools that send the commit the manager asked to change back to QA", async () => {
+    const { swarm, internals, rt, rec, repoId } = await floor(false, PASSED);
+    const office = internals as unknown as FixInternals;
+    const backend = (swarm as unknown as { backend: { rerunFailedJobs: (...args: unknown[]) => Promise<void> } }).backend;
+    const rerun = vi.spyOn(backend, 'rerunFailedJobs').mockResolvedValue(undefined);
+    rt.pulls = [pull(7)];
+    await swarm.requestChanges(repoId, 7, 'Use three columns');
+    rt.pulls = [pull(7, { checks: 'failing', failedChecks: [{ name: 'test', url: 'https://github.com/o/r/actions/runs/123/job/4' }] })];
+    office.setQa(rec, { status: 'needs-human' }); // e.g. fix sessions that pushed nothing
+    office.state.ceo.job = { kind: 'triage', repoId, prNumber: 7, at: Date.now() };
+    const target = { floor: office.state.repos.find((candidate) => candidate.id === repoId)?.floor ?? 0, pr: 7 };
+    const refusal = { status: 409, message: 'PR #7 waits for changes the manager requested; only the manager can send it to QA unchanged.' };
+    await expect(office.triageRetryQa(target)).rejects.toMatchObject(refusal);
+    await expect(office.triageRerunChecks(target)).rejects.toMatchObject(refusal);
+    expect(rerun).not.toHaveBeenCalled();
+    expect(rec).toMatchObject({ status: 'needs-human', fixReason: 'manager' });
   });
 });
