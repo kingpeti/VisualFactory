@@ -297,8 +297,13 @@ export async function prDetails(fullName: string, number: number): Promise<PrDet
 
 /** The paths a PR changes (renames: both the old and the new path), for merge holds. */
 export async function prFiles(fullName: string, number: number): Promise<string[]> {
-  const out = await gh(['api', '--paginate', `repos/${fullName}/pulls/${number}/files?per_page=100`, '--jq', '.[] | .filename, (.previous_filename // empty)']);
-  return out.split(/\r?\n/).filter(Boolean);
+  const out = await gh(['api', '--paginate', `repos/${fullName}/pulls/${number}/files?per_page=100`, '--jq', '.[] | (.filename, (.previous_filename // empty)) | tojson']);
+  return jsonLines(out);
+}
+
+/** One JSON string per line, so a path with a newline in it stays one path (gh prints raw strings unquoted). */
+export function jsonLines(out: string): string[] {
+  return out.split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line) as string);
 }
 
 export async function issueDetails(fullName: string, number: number): Promise<{ title: string; body: string; createdAt: string }> {
