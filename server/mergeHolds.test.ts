@@ -114,7 +114,7 @@ async function floor(holdPaths: string[], files: () => Promise<string[]>, labels
     await internals.advanceMerges(repo);
   };
   await tick();
-  return { swarm, rec, mergePull, updateBranch, notify, tick, messages: internals.state.messages, repoId: view.id };
+  return { swarm, backend, rec, mergePull, updateBranch, notify, tick, messages: internals.state.messages, repoId: view.id };
 }
 
 afterEach(() => vi.restoreAllMocks());
@@ -133,6 +133,23 @@ describe('merge holds', () => {
     const byLabel = await floor([], async () => [], ['swarm:hold']);
     expect(byLabel.mergePull).not.toHaveBeenCalled();
     expect(byLabel.rec.heldFor).toBe('label swarm:hold');
+  });
+
+  it('hold a PR by hold paths saved while GitHub was asked about it, instead of merging it', async () => {
+    let reads = 0;
+    const files = async () => {
+      if (!reads++) throw new Error('GitHub is down'); // keeps the first tick from merging
+      return ['src/App.tsx', 'docs/setup.md'];
+    };
+    const { swarm, backend, rec, mergePull, tick, repoId } = await floor(['migrations/'], files, [], SHA, 'UNKNOWN');
+    expect(mergePull).not.toHaveBeenCalled();
+    backend.prDetails = vi.fn(async (_fullName: string, number: number) => {
+      swarm.updateRepo(repoId, { holdPaths: ['docs/'] });
+      return { ...pull(number), body: '', isCrossRepository: false, checkNames: [], failedChecks: [], headSha: SHA, mergeState: 'CLEAN' };
+    });
+    await tick();
+    expect(mergePull).not.toHaveBeenCalled();
+    expect(rec).toMatchObject({ status: 'passed', heldFor: 'docs/setup.md' });
   });
 
   it('requeue a head QA never tested without telling the manager it passed and is held', async () => {
@@ -220,5 +237,17 @@ describe('merge holds', () => {
     const again = await swarm.connectRepo(repoId);
     expect(again.holdPaths).toEqual([]);
     expect(again.holdPathsAt).toBeGreaterThan(before);
+  });
+
+  it('refuse a hold-paths save meant for an earlier connection of a floor under the same name, with a 409', async () => {
+    const { swarm, repoId } = await floor([], async () => []);
+    const first = swarm.updateRepo(repoId, { holdPaths: ['a/**'] });
+    swarm.disconnectRepo(repoId);
+    await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(first.addedAt ?? 0));
+    const again = await swarm.connectRepo(repoId);
+    // The tab's answer arrives late and its queued list goes out before it sees the new floor.
+    expect(() => swarm.updateRepo(repoId, { holdPaths: ['b/**'], addedAt: first.addedAt })).toThrow(expect.objectContaining({ status: 409 }));
+    expect(swarm.snapshot().repos.find((repo) => repo.id === repoId)?.holdPaths).toEqual([]);
+    expect(swarm.updateRepo(repoId, { holdPaths: ['b/**'], addedAt: again.addedAt }).holdPaths).toEqual(['b/**']);
   });
 });

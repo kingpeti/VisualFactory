@@ -108,8 +108,21 @@ app.post(
   ),
 );
 // A floor's settings. Only holdPaths is checked here (shape and a generous cap); Swarm keeps the per-floor limits.
-const repoPatchBody = z.looseObject({ holdPaths: z.array(z.string().max(MAX_HOLD_PATH_LENGTH * 2)).max(MAX_HOLD_PATHS * 2).optional() });
-app.patch('/api/repos/:repo', route((req) => swarm.updateRepo(repoId(req), parse(repoPatchBody, req.body ?? {}))));
+const repoPatchBody = z.looseObject({
+  holdPaths: z.array(z.string().max(MAX_HOLD_PATH_LENGTH * 2)).max(MAX_HOLD_PATHS * 2).optional(),
+  addedAt: z.number().optional(),
+});
+app.patch(
+  '/api/repos/:repo',
+  route(async (req) => {
+    const patch = parse(repoPatchBody, req.body ?? {});
+    const view = swarm.updateRepo(repoId(req), patch);
+    // A list the office answers as saved is on disk: a crash can't lose it, and the restarted office stamps its own
+    // list (holdPathsAt) later than that answer.
+    if (patch.holdPaths) await swarm.writeState();
+    return view;
+  }),
+);
 app.delete('/api/repos/:repo', route((req) => swarm.disconnectRepo(repoId(req))));
 app.post('/api/repos/:repo/sync', route((req) => swarm.syncRepo(repoId(req))));
 app.post('/api/repos/:repo/sync-folder', route((req) => swarm.syncFolderNow(repoId(req))));

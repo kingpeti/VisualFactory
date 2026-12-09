@@ -13,7 +13,7 @@ import { CLAUDE_MODELS, modelSuggestions } from '../../../shared/models';
 import { CliOptions, CliSelect, cliName, EFFORTS, EffortSelect, LookSelect, ModelInput, NameInput, PromptPreview } from './AgentSettings';
 import { canPostpone, canUpdateNow, drainDeadline, officeUpdateText } from '../officeUpdate';
 import { confirmDialog } from './Confirm';
-import { holdDraftKey, holdDraftsSynced, holdPathsAnswered, holdPathsBlurred, holdPathsDraft, savedHoldPathsOf, type HoldPathsDraft, type SavedHoldPaths } from './holdPathsDraft';
+import { holdDraftKey, holdDraftsSynced, holdPathsAnswered, holdPathsBlurred, holdPathsDraft, holdPathsHeldBack, savedHoldPathsOf, type HoldPathsDraft, type SavedHoldPaths } from './holdPathsDraft';
 import { IssueForm } from './KanbanView';
 import { LiveTerminal } from './LiveTerminal';
 import { MicButton } from './MicButton';
@@ -282,21 +282,22 @@ const useHoldDrafts = create<Record<string, HoldPathsDraft>>(() => ({}));
 useStore.subscribe((state, previous) => {
   if (state.replaying || state.repos === previous.repos) return;
   const drafts = useHoldDrafts.getState();
-  const synced = holdDraftsSynced(drafts, state.repos);
+  const synced = holdDraftsSynced(drafts, state.repos, state.synced && !previous.synced);
   if (synced !== drafts) useHoldDrafts.setState(synced, true);
 });
 
 /** Saves a floor's hold paths, then the list queued meanwhile, so an older list can't land after a newer one. */
-function saveHoldPaths(key: string, repoId: string, holdPaths: string[]) {
+function saveHoldPaths(key: string, repo: Pick<RepoView, 'id' | 'addedAt'>, holdPaths: string[]) {
   const list = holdPaths.join('\n');
   const answered = (saved: SavedHoldPaths | null) => {
     const current = useHoldDrafts.getState()[key];
     if (!current) return;
     const { draft, save } = holdPathsAnswered(current, list, saved);
     useHoldDrafts.setState({ [key]: draft });
-    if (save) saveHoldPaths(key, repoId, save);
+    if (save) saveHoldPaths(key, repo, save);
   };
-  api.updateRepo(repoId, { holdPaths }).then(
+  // `addedAt`: the floor may have been connected again under this name meanwhile, unseen here; the office refuses then.
+  api.updateRepo(repo.id, { holdPaths, addedAt: repo.addedAt }).then(
     (view) => answered(savedHoldPathsOf(view)),
     (error: unknown) => {
       // api() toasts the office's refusals; a request that never reached it would go unnoticed.
@@ -394,11 +395,15 @@ function FloorRow({ repo, all, onVisit }: { repo: RepoView; all: RepoView[]; onV
             updateHold((draft) => ({ ...draft, text }));
           }}
           onBlur={() => {
-            if (useStore.getState().replaying) return;
+            const { replaying: replayingNow, synced: syncedNow } = useStore.getState();
+            if (replayingNow) return;
             // The draft's text, not the element's: a saved list may have replaced it before this render reached the page.
-            const { draft, save } = holdPathsBlurred(useHoldDrafts.getState()[holdKey] ?? freshHold());
+            const current = useHoldDrafts.getState()[holdKey] ?? freshHold();
+            // Until the live office's snapshot is back the list may build on an old one: it waits, marked "Not saved".
+            if (!syncedNow) return updateHold(() => holdPathsHeldBack(current));
+            const { draft, save } = holdPathsBlurred(current);
             updateHold(() => draft);
-            if (save) saveHoldPaths(holdKey, repo.id, save);
+            if (save) saveHoldPaths(holdKey, repo, save);
           }}
         />
       </label>

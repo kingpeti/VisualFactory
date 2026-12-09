@@ -71,6 +71,7 @@ export const api = {
       autoAssign?: boolean;
       autoMerge?: boolean;
       holdPaths?: string[];
+      addedAt?: number; // the floor's connection the tab saw (RepoView.addedAt): the office refuses a save meant for an earlier one
       browserTesting?: boolean;
       color?: string;
       links?: string[];

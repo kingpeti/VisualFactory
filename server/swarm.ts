@@ -1309,8 +1309,8 @@ export class Swarm {
     this.saveTimer = setTimeout(() => void this.writeState().catch((err) => console.warn('could not save the state', err)), 1500);
   }
 
-  /** Write the state file now, e.g. before the office stops or hands itself to the launcher. Waits for a write in progress. */
-  private writeState(): Promise<void> {
+  /** Write the state file now, e.g. before the office stops or answers a hold-paths save. Waits for a write in progress. */
+  writeState(): Promise<void> {
     if (this.saveTimer) clearTimeout(this.saveTimer);
     this.saveTimer = null;
     const next = this.writing.then(() => this.writeStateFile());
@@ -1554,9 +1554,15 @@ export class Swarm {
 
   updateRepo(
     id: string,
-    patch: Partial<Pick<PersistedRepo, 'autoAssign' | 'autoMerge' | 'browserTesting' | 'color' | 'links' | 'mission' | 'summary' | 'qaBrief'>> & { previewCommand?: unknown; previewEnv?: unknown; holdPaths?: unknown },
+    patch: Partial<Pick<PersistedRepo, 'autoAssign' | 'autoMerge' | 'browserTesting' | 'color' | 'links' | 'mission' | 'summary' | 'qaBrief'>> & {
+      previewCommand?: unknown;
+      previewEnv?: unknown;
+      holdPaths?: unknown;
+      addedAt?: number; // the connection the tab saw: a save meant for an earlier floor under this name is refused
+    },
   ) {
     const repo = this.repo(id);
+    if (patch.addedAt !== undefined && patch.addedAt !== repo.addedAt) throw new HttpError(409, 'This floor was connected again since: its hold paths start afresh');
     let holdPaths: string[] | undefined;
     try {
       if (patch.holdPaths !== undefined) holdPaths = parseHoldPaths(patch.holdPaths);
@@ -1710,6 +1716,13 @@ export class Swarm {
       return this.retest(repo, rec, details.headSha, 'update-branch');
     }
     if (step.do !== 'merge' || held) return false;
+    // The hold paths may have been saved while GitHub was asked: weigh them again (cached per head) before merging.
+    const holdNow = await this.holdFor(repo, pr);
+    if (rec.status !== 'passed') return false;
+    if (holdNow) {
+      this.setHeld(repo, rec, pr, holdNow);
+      return false;
+    }
     const merging = `${repo.id}#${pr.number}`;
     if (this.mergingPrs.has(merging)) return false; // the manager's Merge is on it
     this.mergeNote(rec, 'merging…');

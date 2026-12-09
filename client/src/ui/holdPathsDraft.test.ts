@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { holdDraftKey, holdDraftsSynced, holdPathsAnswered, holdPathsBlurred, holdPathsDraft, holdPathsOf, holdPathsSynced, savedHoldPathsOf, type HoldPathsDraft } from './holdPathsDraft';
+import { holdDraftKey, holdDraftsSynced, holdPathsAnswered, holdPathsBlurred, holdPathsDraft, holdPathsHeldBack, holdPathsOf, holdPathsSynced, savedHoldPathsOf, type HoldPathsDraft } from './holdPathsDraft';
 
 /** The manager types `text` into the box and leaves it. */
 const blur = (draft: HoldPathsDraft, text: string) => holdPathsBlurred({ ...draft, text });
@@ -29,6 +29,26 @@ describe('the hold-paths box', () => {
     const followed = holdPathsSynced(holdPathsDraft('migrations/', 1), saved('.github/**', 2));
     expect(followed).toEqual(holdPathsDraft('.github/**', 2));
     expect(holdPathsSynced(followed, saved('migrations/', 1))).toBe(followed);
+  });
+
+  it("takes the live office's snapshot even when stamped lower: a restart after the clock stepped back", () => {
+    const told = holdPathsDraft('migrations/', 9_000); // the list a crash lost before it reached the disk
+    expect(holdPathsSynced(told, saved('', 5_000))).toBe(told);
+    expect(holdPathsSynced(told, saved('', 5_000), true)).toEqual(holdPathsDraft('', 5_000));
+    expect(holdDraftsSynced({ 'acme/app 1': told }, [{ id: 'acme/app', addedAt: 1, holdPaths: [], holdPathsAt: 5_000 }], true)).toEqual({ 'acme/app 1': holdPathsDraft('', 5_000) });
+  });
+
+  it("holds back a list left while the tab doesn't have the live office: \"Not saved\" until a blur once it's back sends it", () => {
+    const typed = { ...holdPathsDraft('migrations/', 1), text: 'migrations/\n*.sql' };
+    const held = holdPathsHeldBack(typed);
+    expect(held).toEqual({ ...typed, base: typed.text, failed: true });
+    const back = holdPathsSynced(held, saved('migrations/', 2), true);
+    expect(back).toEqual({ ...held, office: 'migrations/', at: 2 });
+    expect(holdPathsBlurred(back).save).toEqual(['migrations/', '*.sql']);
+    // Nothing to send (the office has the list, or it waits for the save on its way): an ordinary blur.
+    expect(holdPathsHeldBack(holdPathsDraft('migrations/', 1))).toEqual(holdPathsDraft('migrations/', 1));
+    const sending = { ...holdPathsDraft('', 1), text: '*.sql', saving: 'migrations/' };
+    expect(holdPathsHeldBack(sending)).toEqual(holdPathsBlurred(sending).draft);
   });
 
   it('learns the saved list even while the manager types', () => {

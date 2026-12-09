@@ -38,9 +38,10 @@ export function holdPathsOf(text: string): string[] {
   return [...new Set(text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean))];
 }
 
-/** The box after the floor's saved hold paths change or arrive. */
-export function holdPathsSynced(draft: HoldPathsDraft, { list, at }: SavedHoldPaths): HoldPathsDraft {
-  if (at < draft.at) return draft; // sent before a list the box already has: a newer one is in its place
+/** The box after the floor's saved hold paths change or arrive (`fresh`: in the live office's snapshot, which is the
+ * office as it is now, even one restarted after the clock stepped back and stamping lower than the box has seen). */
+export function holdPathsSynced(draft: HoldPathsDraft, { list, at }: SavedHoldPaths, fresh = false): HoldPathsDraft {
+  if (!fresh && at < draft.at) return draft; // sent before a list the box already has: a newer one is in its place
   // A refused list the office has after all (the save got there, its answer didn't) is no longer unsaved.
   const failed = draft.failed && holdPathsOf(draft.base).join('\n') !== list;
   if (draft.saving === null && !failed && draft.text === draft.base) return holdPathsDraft(list, at);
@@ -53,9 +54,13 @@ export function holdDraftKey(repo: Pick<RepoView, 'id' | 'addedAt'>): string {
   return `${repo.id} ${repo.addedAt ?? 0}`;
 }
 
-/** The boxes after the live office's floors change: a disconnected floor's box goes, the others take their floor's
- * list. The same object when nothing changed. */
-export function holdDraftsSynced(drafts: Record<string, HoldPathsDraft>, repos: Pick<RepoView, 'id' | 'addedAt' | 'holdPaths' | 'holdPathsAt'>[]): Record<string, HoldPathsDraft> {
+/** The boxes after the live office's floors change (`fresh`: its snapshot): a disconnected floor's box goes, the
+ * others take their floor's list. The same object when nothing changed. */
+export function holdDraftsSynced(
+  drafts: Record<string, HoldPathsDraft>,
+  repos: Pick<RepoView, 'id' | 'addedAt' | 'holdPaths' | 'holdPathsAt'>[],
+  fresh = false,
+): Record<string, HoldPathsDraft> {
   const next: Record<string, HoldPathsDraft> = {};
   let changed = false;
   for (const [key, draft] of Object.entries(drafts)) {
@@ -65,7 +70,7 @@ export function holdDraftsSynced(drafts: Record<string, HoldPathsDraft>, repos: 
       continue;
     }
     const saved = savedHoldPathsOf(repo);
-    next[key] = saved.list === draft.office && saved.at === draft.at ? draft : holdPathsSynced(draft, saved);
+    next[key] = saved.list === draft.office && saved.at === draft.at ? draft : holdPathsSynced(draft, saved, fresh);
     if (next[key] !== draft) changed = true;
   }
   return changed ? next : drafts;
@@ -79,6 +84,13 @@ export function holdPathsBlurred(draft: HoldPathsDraft): { draft: HoldPathsDraft
   if (draft.saving !== null) return { draft: { ...blurred, queued: list === draft.saving ? null : list }, save: null };
   if (list === draft.office) return { draft: { ...blurred, failed: false }, save: null };
   return { draft: { ...blurred, saving: list }, save: holdPathsOf(list) };
+}
+
+/** The box when it loses focus while the tab doesn't have the live office (a dropped connection, a time-lapse just
+ * left): a list that would go out now is held back, marked unsaved (`failed`), and a blur once the office is back sends it. */
+export function holdPathsHeldBack(draft: HoldPathsDraft): HoldPathsDraft {
+  const { draft: blurred, save } = holdPathsBlurred(draft);
+  return save ? { ...draft, base: draft.text, failed: true } : blurred;
 }
 
 /** The box once the office answered saving `list` (`saved`: its hold paths in the answer; null when it refused or
