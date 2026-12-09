@@ -23,7 +23,7 @@ describe('noChangeReason', () => {
 });
 
 describe('unpushedFix: the nudge before a strike', () => {
-  const rec = (r: Partial<UnpushedRecord> = {}): UnpushedRecord => ({ round: 3, retests: 1, noChangeSha: null, preQa: null, fixReason: 'qa', ...r });
+  const rec = (overrides: Partial<UnpushedRecord> = {}): UnpushedRecord => ({ round: 3, retests: 1, noChangeSha: null, preQa: null, fixReason: 'qa', ...overrides });
   const first = { nudged: false, noChange: null, counts: true };
 
   it('resumes the same session once after the first empty ending', () => {
