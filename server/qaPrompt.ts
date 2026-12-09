@@ -46,27 +46,29 @@ function testStep(hasChecks: boolean): string {
     : "3. Install dependencies if needed (e.g. npm install when node_modules is missing), then run the project's test suite, linters, type checks and build (whichever exist).";
 }
 
-function retest(i: QaPromptInput): string {
+function retest(input: QaPromptInput): string {
   // A retried session (it crashed or the office restarted) already recorded this head: there's no diff to go by.
-  const since = i.lastTestedSha && i.lastTestedSha !== i.headSha ? i.lastTestedSha : null;
+  const since = input.lastTestedSha && input.lastTestedSha !== input.headSha ? input.lastTestedSha : null;
   const diff = since
     ? `(git diff ${since}..HEAD), plus a quick smoke test of the main flow. Don't repeat the full test plan for parts the change didn't touch.`
     : null;
   // A conflict fix only merged the base: the resolution, CI and the places where the two meet are what can break.
-  if (i.fixReason === 'manager') {
-    return `\nQA passed it before. The manager requested additional changes:\n${i.fixInstructions ?? ''}\nVerify the request and ${diff ? `test what changed since the last review ${diff}` : 're-check the feature and run a smoke test.'} The previous successful review is not a failure report.`;
+  if (input.fixReason === 'manager') {
+    return `\nQA passed it before. The manager requested additional changes:\n${input.fixInstructions ?? ''}\nVerify the request and ${diff ? `test what changed since the last review ${diff}` : 're-check the feature and run a smoke test.'} The previous successful review is not a failure report.`;
   }
-  if (i.fixReason === 'conflict') {
-    const merges = since ? ` (git log --merges ${since}..HEAD)` : '';
+  if (input.fixReason === 'conflict') {
+    // ^origin/<default> leaves out the base's own commits (and merges) that the merge brought in.
+    const range = `${since}..HEAD ^origin/${input.defaultBranch}`;
+    const merges = since ? ` (git log --merges ${range})` : '';
     // The same fix may push its own commits too (e.g. adapting to the base's new API): those are code QA never saw.
-    const others = since ? ` Also review any other commits since then (git log --no-merges -p ${since}..HEAD): they are code changes and get a full review.` : '';
-    return `\nQA passed it before, but since then the branch was updated with ${i.defaultBranch} to resolve merge conflicts. Review the resolution with git show --remerge-diff on the merge commit(s)${merges}, confirm GitHub's checks are green on the new head, and smoke-test this PR's feature plus whatever the conflicting files touch.${others} Don't repeat the full test plan.`;
+    const others = since ? ` Also review any other commits since then (git log --no-merges -p ${range}): they are code changes and get a full review.` : '';
+    return `\nQA passed it before, but since then the branch was updated with ${input.defaultBranch} to resolve merge conflicts. Review the resolution with git show --remerge-diff on the merge commit(s)${merges}, confirm GitHub's checks are green on the new head, and smoke-test this PR's feature plus whatever the conflicting files touch.${others} Don't repeat the full test plan.`;
   }
-  if (i.fixReason === 'checks') {
+  if (input.fixReason === 'checks') {
     return `\nQA passed it before, but since then the developer changed the code to fix failing GitHub checks. ${diff ? `Test what changed since QA passed it ${diff}` : 'Re-check everything.'}`;
   }
-  if (i.round > 1 && i.summary) {
-    return `\nThis is a re-test after fixes. Last round's findings:\n${i.summary}\n${i.fixInstructions ?? ''}\nCheck those first, then ${diff ? `test what changed since the last round ${diff}` : 're-check everything else.'}`;
+  if (input.round > 1 && input.summary) {
+    return `\nThis is a re-test after fixes. Last round's findings:\n${input.summary}\n${input.fixInstructions ?? ''}\nCheck those first, then ${diff ? `test what changed since the last round ${diff}` : 're-check everything else.'}`;
   }
   return '';
 }

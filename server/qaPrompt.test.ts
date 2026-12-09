@@ -109,7 +109,7 @@ describe('qaInstructions: re-tests', () => {
   it('a conflict fix: a lighter re-check of the merge, CI and the feature', () => {
     const retest = qaInstructions(input({ round: 3, fixReason: 'conflict', lastTestedSha: OLD, defaultBranch: 'develop' })).retest;
     expect(retest).toContain('updated with develop to resolve merge conflicts');
-    expect(retest).toContain(`git show --remerge-diff on the merge commit(s) (git log --merges ${OLD}..HEAD)`);
+    expect(retest).toContain(`git show --remerge-diff on the merge commit(s) (git log --merges ${OLD}..HEAD ^origin/develop)`);
     expect(retest).toContain("confirm GitHub's checks are green on the new head");
     expect(retest).toContain("smoke-test this PR's feature plus whatever the conflicting files touch");
     expect(retest).not.toContain('Re-check everything');
@@ -118,7 +118,8 @@ describe('qaInstructions: re-tests', () => {
 
   it("a conflict fix: the fix's own non-merge commits get a full review", () => {
     const retest = qaInstructions(input({ round: 3, fixReason: 'conflict', lastTestedSha: OLD })).retest;
-    expect(retest).toContain(`Also review any other commits since then (git log --no-merges -p ${OLD}..HEAD): they are code changes and get a full review.`);
+    // The base's own commits came in through the merge and are already on the default branch.
+    expect(retest).toContain(`Also review any other commits since then (git log --no-merges -p ${OLD}..HEAD ^origin/main): they are code changes and get a full review.`);
     expect(qaInstructions(input({ round: 3, fixReason: 'conflict' })).retest).not.toContain('--no-merges'); // no last pass to go from
   });
 });

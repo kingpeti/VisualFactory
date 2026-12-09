@@ -222,7 +222,7 @@ describe('re-QA when a passed PR moves', () => {
 
     const prompt = await qaPromptFor(swarm, office, repoId, repo, rec);
     expect(prompt).toContain('QA passed it before, but since then the branch was updated with main to resolve merge conflicts');
-    expect(prompt).toContain(`git log --merges ${PASSED}..HEAD`);
+    expect(prompt).toContain(`git log --merges ${PASSED}..HEAD ^origin/main)`);
     expect(prompt).not.toContain('This is a re-test after fixes');
   });
 
@@ -234,7 +234,7 @@ describe('re-QA when a passed PR moves', () => {
     const UNREVIEWED = '0a1b2c3';
     Object.assign(rec, { status: 'queued', round: 3, retests: 2, testedSha: UNREVIEWED, fixReason: 'conflict' });
     const prompt = await qaPromptFor(swarm, office, repoId, repo, rec);
-    expect(prompt).toContain(`git log --no-merges -p ${PASSED}..HEAD`);
+    expect(prompt).toContain(`git log --no-merges -p ${PASSED}..HEAD ^origin/main)`);
     expect(prompt).not.toContain(UNREVIEWED);
   });
 });
