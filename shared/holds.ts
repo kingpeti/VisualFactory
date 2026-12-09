@@ -11,36 +11,92 @@ export const MAX_HOLD_PATH_LENGTH = 200;
 /** GitHub lists at most this many of a PR's changed files: a list that long may be cut short, so it can't clear a hold. */
 export const PR_FILES_MAX = 3000;
 
-const escape = (s: string) => s.replace(/[.+^${}()|[\]\\]/g, '\\$&');
-
 /**
- * A pattern as a regular expression over forward-slash paths. Like .gitignore: a pattern without a slash matches at
- * any depth (`*.sql`), a leading slash anchors it to the repo root, and a pattern also matches everything under a
- * folder it names (`migrations`, `server/payments/`).
+ * A pattern as a test over forward-slash paths. Like .gitignore: a pattern without a slash matches at any depth
+ * (`*.sql`), a leading slash anchors it to the repo root, and a pattern also matches everything under a folder it names
+ * (`migrations`, `server/payments/`). Not a RegExp: patterns come from the manager and names from PRs, and a regex of
+ * many stars (`*a*a*a*a*a*a*a*a*a*a*b`) backtracks for minutes on a 40-character name; this takes pattern length times
+ * name length at most.
  */
-export function holdPattern(pattern: string): RegExp {
-  let p = pattern.trim().replace(/\\/g, '/');
-  const anchored = p.startsWith('/') || p.replace(/\/+$/, '').includes('/');
-  p = p.replace(/^\/+/, '').replace(/\/+$/, '');
-  let out = '';
-  for (let i = 0; i < p.length; i++) {
-    const c = p[i];
-    if (c === '*' && p[i + 1] === '*') {
+export function holdPattern(pattern: string): (file: string) => boolean {
+  let body = pattern.trim().replace(/\\/g, '/');
+  const anchored = body.startsWith('/') || body.replace(/\/+$/, '').includes('/');
+  body = body.replace(/^\/+/, '').replace(/\/+$/, '');
+  // A literal character, or a wildcard: `?`, `*`, `**`, or `**/` (zero or more folders) and then `.*/`, its loop.
+  const tokens: string[] = anchored ? [] : ['**/', '.*/'];
+  for (let i = 0; i < body.length; i++) {
+    if (body[i] === '*' && body[i + 1] === '*') {
       i++;
-      if (p[i + 1] === '/') {
+      if (body[i + 1] === '/') {
         i++;
-        out += '(?:.*/)?'; // "**/": zero or more folders
-      } else out += '.*';
-    } else if (c === '*') out += '[^/]*';
-    else if (c === '?') out += '[^/]';
-    else out += escape(c);
+        tokens.push('**/', '.*/');
+      } else tokens.push('**');
+    } else tokens.push(body[i]);
   }
-  return new RegExp(`^${anchored ? '' : '(?:.*/)?'}${out}(?:/.*)?$`);
+  // The name is read once, keeping the set of positions in the tokens it may have reached. These buffers are shared by
+  // every call (calls never overlap): the step each position was last entered at, and the live positions before and
+  // after the current character.
+  const end = tokens.length;
+  const entered = new Int32Array(end + 1);
+  let states = new Int32Array(end + 1);
+  let next = new Int32Array(end + 1);
+  let count = 0;
+  let step = 0;
+  // Adds the position and those it reaches without reading a character: past `*` and `**`, into or past `**/`.
+  const enter = (from: number) => {
+    for (let state = from; entered[state] !== step; state++) {
+      entered[state] = step;
+      next[count++] = state;
+      const token = tokens[state];
+      if (token === '**/') {
+        enter(state + 1);
+        state++;
+      } else if (token !== '*' && token !== '**') return;
+    }
+  };
+  return (name) => {
+    entered.fill(0);
+    step = 1;
+    count = 0;
+    enter(0);
+    for (let i = 0; i < name.length && count; i++) {
+      const char = name[i];
+      if (char === '/' && entered[end] === step) return true; // everything under a folder the pattern names
+      [states, next] = [next, states];
+      const live = count;
+      count = 0;
+      step++;
+      for (let index = 0; index < live; index++) {
+        const state = states[index];
+        const token = tokens[state];
+        switch (token) {
+          case '**/':
+            break; // only passed through by enter
+          case '.*/':
+            enter(state);
+            if (char === '/') enter(state + 1);
+            break;
+          case '**':
+            enter(state);
+            break;
+          case '*':
+            if (char !== '/') enter(state);
+            break;
+          case '?':
+            if (char !== '/') enter(state + 1);
+            break;
+          default:
+            if (char === token) enter(state + 1);
+        }
+      }
+    }
+    return entered[end] === step;
+  };
 }
 
 /** True when the path (repo-relative) matches the pattern. */
 export function matchesHold(pattern: string, file: string): boolean {
-  return holdPattern(pattern).test(file.replace(/\\/g, '/').replace(/^\/+/, ''));
+  return holdPattern(pattern)(file.replace(/\\/g, '/').replace(/^\/+/, ''));
 }
 
 /**
@@ -52,8 +108,8 @@ export function holdReason(labels: readonly string[] | undefined, files: readonl
   if (labels?.some((label) => label.toLowerCase() === HOLD_LABEL)) return `label ${HOLD_LABEL}`;
   if (!files || !patterns.length) return null;
   if (files.length >= PR_FILES_MAX) return `${PR_FILES_MAX}+ changed files, too many to check`;
-  const res = patterns.map(holdPattern);
-  return files.find((f) => res.some((re) => re.test(f.replace(/\\/g, '/').replace(/^\/+/, '')))) ?? null;
+  const matchers = patterns.map(holdPattern);
+  return files.find((file) => matchers.some((matches) => matches(file.replace(/\\/g, '/').replace(/^\/+/, '')))) ?? null;
 }
 
 /** A floor's hold paths from a request body: trimmed, repeats dropped. Throws a message on bad input. */

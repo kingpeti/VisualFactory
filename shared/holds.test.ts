@@ -1,5 +1,69 @@
 import { describe, expect, it } from 'vitest';
-import { holdReason, matchesHold, MAX_HOLD_PATHS, parseHoldPaths, PR_FILES_MAX } from './holds.ts';
+import { holdPattern, holdReason, matchesHold, MAX_HOLD_PATHS, parseHoldPaths, PR_FILES_MAX } from './holds.ts';
+
+/** The regular expression holdPattern used to build, kept here to check the matcher that replaced it. */
+function regexHoldPattern(pattern: string): RegExp {
+  let body = pattern.trim().replace(/\\/g, '/');
+  const anchored = body.startsWith('/') || body.replace(/\/+$/, '').includes('/');
+  body = body.replace(/^\/+/, '').replace(/\/+$/, '');
+  let source = '';
+  for (let i = 0; i < body.length; i++) {
+    const char = body[i];
+    if (char === '*' && body[i + 1] === '*') {
+      i++;
+      if (body[i + 1] === '/') {
+        i++;
+        source += '(?:.*/)?';
+      } else source += '.*';
+    } else if (char === '*') source += '[^/]*';
+    else if (char === '?') source += '[^/]';
+    else source += char.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+  }
+  return new RegExp(`^${anchored ? '' : '(?:.*/)?'}${source}(?:/.*)?$`);
+}
+
+/** Every string of up to maxLength characters from the alphabet. */
+function allStrings(alphabet: readonly string[], maxLength: number): string[] {
+  const all = [''];
+  let level = [''];
+  for (let length = 1; length <= maxLength; length++) {
+    level = level.flatMap((prefix) => alphabet.map((char) => prefix + char));
+    all.push(...level);
+  }
+  return all;
+}
+
+describe('holdPattern', () => {
+  it('agrees with the regular expression it replaced', () => {
+    const patterns = [
+      ...allStrings(['a', '/', '*', '?'], 5),
+      ...['src/**/*.ts', '**/migrations/**', ' /README.md ', 'server\\payments\\', '.github/**', 'a/**/b/**/c', '***/a', '/**', '?*?/', 'a+b(1)[x]{2}$^|.ts'],
+    ];
+    const names = [
+      ...allStrings(['a', '.', '/'], 5),
+      ...['src/app.ts', 'src/deep/er/app.ts', 'db/migrations/0007.sql', 'README.md', 'docs/README.md', 'server/payments/x.ts', '.github/workflows/ci.yml', 'a/x/b/y/z/c', 'a+b(1)[x]{2}$^|.ts'],
+    ];
+    const mismatches: string[] = [];
+    for (const pattern of patterns) {
+      const regex = regexHoldPattern(pattern);
+      const matches = holdPattern(pattern);
+      for (const name of names) if (matches(name) !== regex.test(name)) mismatches.push(`${JSON.stringify(pattern)} on ${JSON.stringify(name)}`);
+    }
+    expect(mismatches.slice(0, 20)).toEqual([]);
+  });
+
+  it('stays fast on a pattern that backtracks as a regular expression', () => {
+    const started = performance.now();
+    expect(matchesHold('*a*a*a*a*a*a*a*a*a*a*b', 'a'.repeat(40))).toBe(false);
+    expect(matchesHold('**a**a**a**a**a**a**a**a**a**a**b', 'a'.repeat(40))).toBe(false);
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
+
+  it('reads a line break in a name like any other character', () => {
+    expect(matchesHold('*.sql', 'odd\nfolder/schema.sql')).toBe(true);
+    expect(matchesHold('db/**', 'db/odd\nname.sql')).toBe(true);
+  });
+});
 
 describe('matchesHold', () => {
   it('matches a name without a slash at any depth', () => {
