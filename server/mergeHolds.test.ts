@@ -152,6 +152,22 @@ describe('merge holds', () => {
     expect(rec).toMatchObject({ status: 'passed', heldFor: 'docs/setup.md' });
   });
 
+  it('hold a PR behind its base by hold paths saved while GitHub was asked about it, instead of updating its branch', async () => {
+    let reads = 0;
+    const files = async () => {
+      if (!reads++) throw new Error('GitHub is down'); // keeps the first tick from updating the branch
+      return ['src/App.tsx', 'docs/setup.md'];
+    };
+    const { swarm, backend, rec, updateBranch, tick, repoId } = await floor(['migrations/'], files, [], SHA, 'UNKNOWN');
+    backend.prDetails = vi.fn(async (_fullName: string, number: number) => {
+      swarm.updateRepo(repoId, { holdPaths: ['docs/'] });
+      return { ...pull(number), body: '', isCrossRepository: false, checkNames: [], failedChecks: [], headSha: SHA, mergeState: 'BEHIND' };
+    });
+    await tick();
+    expect(updateBranch).not.toHaveBeenCalled();
+    expect(rec).toMatchObject({ status: 'passed', round: 1, heldFor: 'docs/setup.md' });
+  });
+
   it('requeue a head QA never tested without telling the manager it passed and is held', async () => {
     const { rec, mergePull, notify, messages } = await floor(['migrations/'], async () => ['db/migrations/0008.sql'], [], 'def5678');
     expect(mergePull).not.toHaveBeenCalled();

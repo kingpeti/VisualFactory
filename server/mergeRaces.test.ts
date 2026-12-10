@@ -233,6 +233,45 @@ describe("auto-merge while the manager's request lands", () => {
     await merging;
   });
 
+  it('refuse a change request whose read of GitHub ends while auto-merge updates the branch, and have QA test the updated head', async () => {
+    const { swarm, backend, rec, github, prDetails, tick, repoId } = await floor({ mergeState: 'BEHIND' });
+    const read = pending<PrDetails>();
+    prDetails.mockImplementationOnce(() => read.promise);
+    const requesting = swarm.requestChanges(repoId, 7, NOTE);
+    await vi.waitFor(() => expect(prDetails).toHaveBeenCalledOnce());
+    const update = pending<void>();
+    const updateBranch = vi.fn(() => update.promise);
+    backend.updateBranch = updateBranch;
+    const merging = tick();
+    await vi.waitFor(() => expect(updateBranch).toHaveBeenCalledOnce());
+    read.settle(details(7, PASSED)); // the head before the update: a request taken now would ask to change that
+    await expect(requesting).rejects.toMatchObject({ status: 409, message: expect.stringContaining('being brought up to date with main right now') });
+    await expect(swarm.sendToQa(repoId, 7)).rejects.toMatchObject({ status: 409 });
+    expect(rec).toMatchObject({ status: 'passed', fixReason: null });
+    github.headSha = MOVED;
+    prDetails.mockRejectedValueOnce(new Error('gh: API rate limit exceeded')); // the update landed either way
+    update.settle();
+    await merging;
+    expect(rec).toMatchObject({ status: 'queued', fixReason: null, round: 2 });
+  });
+
+  it("refuse a change request while the manager's Merge updates the branch, and have QA test the updated head", async () => {
+    const { swarm, backend, rec, github, mergePull, prDetails, repoId } = await floor();
+    mergePull.mockRejectedValueOnce(new Error('gh pr merge failed: the head branch is not up to date with the base branch'));
+    prDetails.mockResolvedValueOnce({ ...details(7, PASSED), mergeState: 'BEHIND' });
+    const update = pending<void>();
+    const updateBranch = vi.fn(() => update.promise);
+    backend.updateBranch = updateBranch;
+    const merging = swarm.mergePull(repoId, 7);
+    await vi.waitFor(() => expect(updateBranch).toHaveBeenCalledOnce());
+    await expect(swarm.requestChanges(repoId, 7, NOTE)).rejects.toMatchObject({ status: 409, message: expect.stringContaining('being brought up to date with main right now') });
+    expect(rec).toMatchObject({ status: 'passed', fixReason: null });
+    github.headSha = MOVED;
+    update.settle();
+    await expect(merging).rejects.toMatchObject({ status: 409, message: expect.stringContaining('QA is testing it again') });
+    expect(rec).toMatchObject({ status: 'queued', fixReason: null, round: 2 });
+  });
+
   it("refuse a change request while the manager's Merge waits on GitHub, and take one once GitHub refused it", async () => {
     const { swarm, rec, mergePull, repoId } = await floor();
     const merge = pending<void>();

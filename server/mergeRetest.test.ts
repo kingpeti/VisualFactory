@@ -294,6 +294,32 @@ describe('request changes after QA passed', () => {
     expect(rec).toMatchObject({ status: 'needs-human', escalated: true, stuckWhy: 'the developer says no change is needed: already done', fixReason: 'manager', requestedSha: PASSED });
   });
 
+  it("send a NO CHANGE NEEDED answer to the manager when the head moved since the request, told about the commits QA hasn't seen, not to QA", async () => {
+    const { swarm, internals, rt, repo, rec, repoId } = await floor(false, PASSED);
+    const office = internals as unknown as FixInternals;
+    vi.spyOn(office, 'schedule').mockImplementation(() => undefined); // the test hands out the work
+    rt.pulls = [pull(7)];
+    await swarm.requestChanges(repoId, 7, 'Use three columns');
+    // Pushed meanwhile (one of two things asked, or someone updated the branch on GitHub): the answer still drops a change.
+    const backend = (swarm as unknown as { backend: { prDetails: (fullName: string, number: number) => Promise<PrDetails> } }).backend;
+    vi.spyOn(backend, 'prDetails').mockResolvedValue(details(7, MOVED));
+    swarm.hireAgent(repoId, { name: 'Luna', host: 'local' });
+    const dev = office.state.agents.find((agent) => agent.name === 'Luna');
+    if (!dev) throw new Error('Luna was not hired');
+    Object.assign(dev, { status: 'working', task: 'fix', prNumber: 7 });
+    office.setQa(rec, { status: 'fixing' });
+    await office.onFixFinished(dev, repo, { ok: true, text: 'Stacked the list.\nNO CHANGE NEEDED: the footer is already fine.', costUsd: 0, turns: 1, errors: [] });
+    const unseen = "the PR has new commits since the request, which QA hasn't seen";
+    expect(rec).toMatchObject({
+      status: 'needs-human',
+      escalated: true,
+      stuckWhy: `the developer says no change is needed: the footer is already fine; ${unseen}`,
+      mergeNote: `the developer says no change is needed; ${unseen}`,
+      fixReason: 'manager',
+      requestedSha: PASSED,
+    });
+  });
+
   it("refuse the CEO's triage tools that send the commit the manager asked to change back to QA", async () => {
     const { swarm, internals, rt, rec, repoId } = await floor(false, PASSED);
     const office = internals as unknown as FixInternals;

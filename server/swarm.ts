@@ -195,6 +195,9 @@ interface QaRecord extends Omit<QaView, 'ceoLooking'> {
 /** The PR work a desk is being set up for. author: the PR's author before a fix was handed out (restored if it can't start). */
 type PrepJob = { rec: QaRecord; task: 'qa' } | { rec: QaRecord; task: 'fix'; author: string | null };
 const prepKey = (repoId: string, prNumber: number, task: PrepJob['task']) => `${repoId}#${prNumber}:${task}`;
+/** What a PR in Swarm.mergingPrs is going through, as the 409s that refuse to touch it meanwhile say it. */
+const MERGING_PR = "is being merged right now; if it doesn't merge, try again";
+const updatingPr = (base: string) => `is being brought up to date with ${base} right now, and QA tests it next`;
 
 /** Choices made when a project moves into the office. */
 interface FloorOptions {
@@ -1708,18 +1711,11 @@ export class Swarm {
       }
       return step.note === undefined ? false : this.mergeNote(rec, step.note);
     }
-    if (step.do === 'update-branch') {
-      // Updating a held PR would cost a QA round, and a new "held for you", every time the base branch moves.
-      if (held) return this.mergeNote(rec, `behind ${repo.defaultBranch}: updated when you merge`);
-      // The repo only merges up-to-date branches. GitHub merges the base in cleanly (or refuses), and QA tests the
-      // result: the merged head is code QA never saw.
-      this.mergeNote(rec, `updating the branch with ${repo.defaultBranch}`);
-      await this.backend.updateBranch(repo.fullName, pr.number);
-      const details = await this.backend.prDetails(repo.fullName, pr.number);
-      return this.retest(repo, rec, details.headSha, 'update-branch');
-    }
-    if (step.do !== 'merge' || held) return false;
-    // The hold paths may have been saved while GitHub was asked: weigh them again (cached per head) before merging.
+    // Updating a held PR would cost a QA round, and a new "held for you", every time the base branch moves.
+    if (step.do === 'update-branch' && held) return this.mergeNote(rec, `behind ${repo.defaultBranch}: updated when you merge`);
+    if ((step.do !== 'update-branch' && step.do !== 'merge') || held) return false;
+    // The hold paths may have been saved while GitHub was asked: weigh them again (cached per head) before updating the
+    // branch or merging.
     const holdNow = await this.holdFor(repo, pr);
     if (rec.status !== 'passed') return false;
     if (holdNow) {
@@ -1728,9 +1724,23 @@ export class Swarm {
     }
     const merging = `${repo.id}#${pr.number}`;
     if (this.mergingPrs.has(merging)) return false; // the manager's Merge is on it
+    if (step.do === 'update-branch') {
+      // The repo only merges up-to-date branches. GitHub merges the base in cleanly (or refuses), and QA tests the
+      // result: the merged head is code QA never saw. A change request meanwhile is refused: it would record the head
+      // this update replaces, and the base merged in would then look like the developer's fix.
+      this.mergeNote(rec, `updating the branch with ${repo.defaultBranch}`);
+      this.mergingPrs.set(merging, updatingPr(repo.defaultBranch));
+      try {
+        await this.backend.updateBranch(repo.fullName, pr.number);
+        const details = await this.backend.prDetails(repo.fullName, pr.number).catch(() => null); // it moved either way
+        return this.retest(repo, rec, details?.headSha ?? '', 'update-branch');
+      } finally {
+        this.mergingPrs.delete(merging);
+      }
+    }
     this.mergeNote(rec, 'merging…');
     let error = '';
-    this.mergingPrs.add(merging);
+    this.mergingPrs.set(merging, MERGING_PR);
     try {
       for (const method of ['squash', 'merge', 'rebase'] as const) {
         try {
@@ -2052,12 +2062,12 @@ export class Swarm {
     // own "Merge anyway": no QA round is coming, so it merges the head they see.
     const rec = this.state.qa.find((record) => record.repoId === repo.id && record.prNumber === number && record.passedSha && record.status !== 'needs-human');
     const merging = `${repo.id}#${number}`;
-    if (this.mergingPrs.has(merging)) throw new HttpError(409, `PR #${number} is already being merged`);
-    this.mergingPrs.add(merging);
+    const doing = this.mergingPrs.get(merging);
+    if (doing) throw new HttpError(409, `PR #${number} ${doing}`);
+    this.mergingPrs.set(merging, MERGING_PR);
     try {
       await this.backend.mergePull(repo.fullName, number, method, rec?.passedSha ?? undefined);
     } catch (error) {
-      this.mergingPrs.delete(merging);
       // GitHub's wording varies (and "out of date" isn't a new commit): the PR's head says whether it moved.
       const details = rec?.passedSha ? await this.backend.prDetails(repo.fullName, number).catch(() => null) : null;
       if (!rec || !details?.headSha) throw error;
@@ -2068,17 +2078,20 @@ export class Swarm {
       }
       if (details.mergeState !== 'BEHIND' || rec.status !== 'passed') throw error;
       // The repo only merges up-to-date branches (a held PR waits as it is): update it, and QA tests the merged head.
+      this.mergingPrs.set(merging, updatingPr(repo.defaultBranch));
       try {
         await this.backend.updateBranch(repo.fullName, number);
       } catch (updateError) {
         console.warn(`could not update the branch of ${repo.fullName}#${number} for the manager's merge`, updateError);
         throw new Error(`The branch is behind ${repo.defaultBranch} and the office could not update it: ${oneLine(updateError)}`);
       }
-      const updated = await this.backend.prDetails(repo.fullName, number);
-      this.retest(repo, rec, updated.headSha, 'manual-merge');
+      const updated = await this.backend.prDetails(repo.fullName, number).catch(() => null); // it moved either way
+      this.retest(repo, rec, updated?.headSha ?? '', 'manual-merge');
       throw new HttpError(409, `The branch was behind ${repo.defaultBranch}: the office updated it and QA is testing it again; merge it once it passes`);
+    } finally {
+      // Only now: a change request while the branch was updated would record the head the update replaces.
+      this.mergingPrs.delete(merging);
     }
-    this.mergingPrs.delete(merging);
     this.toast('success', `Merged PR #${number} into ${repo.defaultBranch}`);
     this.notifyMerge(repo, number, pr.title);
     await this.closeResolvedIssues(repo, number, pr);
@@ -3412,9 +3425,13 @@ export class Swarm {
     debugLog('refine', 'manager requested changes', { repo: repo.fullName, pr: prNumber, requestedSha: find()?.requestedSha ?? null, chars: note.length });
   }
 
-  /** Reopening a passed PR while GitHub merges it can't be honoured: the PR may merge without that round. */
+  /**
+   * Reopening a passed PR while GitHub merges it can't be honoured: the PR may merge without that round. Nor while the
+   * office updates its branch: a change request would record the head the update replaces.
+   */
   private refuseWhileMerging(repoId: string, prNumber: number) {
-    if (this.mergingPrs.has(`${repoId}#${prNumber}`)) throw new HttpError(409, `PR #${prNumber} is being merged right now; if it doesn't merge, try again`);
+    const doing = this.mergingPrs.get(`${repoId}#${prNumber}`);
+    if (doing) throw new HttpError(409, `PR #${prNumber} ${doing}`);
   }
 
   /**
@@ -3806,8 +3823,9 @@ export class Swarm {
     const head = current?.headSha ?? null;
     const step = fixOutcome(rec, head, this.minutes(a), !this.limited(), current?.checks ?? null);
     const noChange = noChangeReason(result.text);
-    // GitHub couldn't say whether it pushed, but the answer still drops the manager's request: theirs to decide.
-    if (head == null && rec.fixReason === 'manager' && noChange != null) return this.noChangeToManager(a, repo, rec, noChange);
+    // The answer drops (some of) the manager's request: theirs to decide, whatever the head did meanwhile (GitHub couldn't
+    // say, or someone moved it), told about commits QA hasn't seen.
+    if (rec.fixReason === 'manager' && noChange != null) return this.noChangeToManager(a, repo, rec, noChange, head != null && step.pushed);
     if (!step.pushed && head) {
       // Asked once to push or say why nothing needs to change, before it counts as a strike.
       const key = `${repo.id}#${rec.prNumber}`;
@@ -3851,14 +3869,18 @@ export class Swarm {
     );
   }
 
-  /** A developer's NO CHANGE NEEDED on changes the manager asked for goes straight to the manager: no CEO triage. */
-  private noChangeToManager(agent: PersistedAgent, repo: PersistedRepo, rec: QaRecord, noChange: string) {
-    const reason = noChange.replace(/[.!\s]+$/, '');
+  /**
+   * A developer's NO CHANGE NEEDED on changes the manager asked for goes straight to the manager: no CEO triage.
+   * moved: the PR has commits since the request, which QA hasn't seen (a Merge anyway would ship them).
+   */
+  private noChangeToManager(agent: PersistedAgent, repo: PersistedRepo, rec: QaRecord, noChange: string, moved = false) {
+    const unseen = moved ? "; the PR has new commits since the request, which QA hasn't seen" : '';
+    const reason = noChange.replace(/[.!\s]+$/, '') + unseen;
     this.fixNudged.delete(`${repo.id}#${rec.prNumber}`);
     agent.status = 'done';
     this.appendLog(agent, [{ kind: 'done', text: `✔ No change needed for PR #${rec.prNumber}: ${reason}. The manager decides.` }]);
-    debugLog('refine', 'developer says no change needed', { repo: repo.fullName, pr: rec.prNumber });
-    this.setQa(rec, { status: 'needs-human', sessionFailures: 0, mergeNote: 'the developer says no change is needed', stuckWhy: `the developer says no change is needed: ${reason}`, devSessionId: agent.sessionId ?? rec.devSessionId });
+    debugLog('refine', 'developer says no change needed', { repo: repo.fullName, pr: rec.prNumber, moved });
+    this.setQa(rec, { status: 'needs-human', sessionFailures: 0, mergeNote: `the developer says no change is needed${unseen}`, stuckWhy: `the developer says no change is needed: ${reason}`, devSessionId: agent.sessionId ?? rec.devSessionId });
     this.escalate(rec, null);
     this.toast('info', `${agent.name} says PR #${rec.prNumber} needs no change; it needs you`);
   }
@@ -4004,7 +4026,7 @@ export class Swarm {
   private scheduleOffset = 0;
   private issueFailures = new Map<string, number>(); // `${repoId}#${issue}` → failed sessions on it
   private nudged = new Set<string>(); // `${repoId}#${issue}`: its agent was asked once to finish the missing PR
-  private mergingPrs = new Set<string>(); // `${repoId}#${pr}`: GitHub is merging it now (auto-merge or the manager's Merge)
+  private mergingPrs = new Map<string, string>(); // `${repoId}#${pr}`: GitHub is merging it now (auto-merge or the manager's Merge) or the office updating its branch: MERGING_PR or updatingPr
   private prFilesSeen = new Map<string, { sha: string; files: string[]; verdict?: { inputs: string; reason: string | null } }>(); // `${repoId}#${pr}`: its changed files at that head, for merge holds
   private fixNudged = new Set<string>(); // `${repoId}#${pr}`: its fix session was asked once to push or say why not
   private pausedUntil = 0; // Claude's usage limit was hit: nothing new starts before this
