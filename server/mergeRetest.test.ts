@@ -291,7 +291,16 @@ describe('request changes after QA passed', () => {
     office.setQa(rec, { status: 'fixing' });
     await office.onFixFinished(dev, repo, { ok: true, text: 'NO CHANGE NEEDED: already done.', costUsd: 0, turns: 1, errors: [] });
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('could not read the head of'), expect.any(Error));
-    expect(rec).toMatchObject({ status: 'needs-human', escalated: true, stuckWhy: 'the developer says no change is needed: already done', fixReason: 'manager', requestedSha: PASSED });
+    // A Merge anyway would ship whatever the head is: the manager hears it couldn't be checked.
+    const unknown = "GitHub couldn't say whether the PR has new commits since the request, which QA wouldn't have seen";
+    expect(rec).toMatchObject({
+      status: 'needs-human',
+      escalated: true,
+      stuckWhy: `the developer says no change is needed: already done; ${unknown}`,
+      mergeNote: `the developer says no change is needed; ${unknown}`,
+      fixReason: 'manager',
+      requestedSha: PASSED,
+    });
   });
 
   it("send a NO CHANGE NEEDED answer to the manager when the head moved since the request, told about the commits QA hasn't seen, not to QA", async () => {

@@ -286,6 +286,62 @@ describe("auto-merge while the manager's request lands", () => {
     expect(rec).toMatchObject({ status: 'failed', fixReason: 'manager' });
   });
 
+  it('hold a PR by hold paths saved while a merge method was tried, instead of trying the next one', async () => {
+    const { swarm, backend, rec, mergePull, tick, repoId } = await floor();
+    backend.prFiles = vi.fn(async () => ['docs/setup.md']);
+    const squash = pending<void>();
+    mergePull.mockImplementationOnce(() => squash.promise);
+    const merging = tick();
+    await vi.waitFor(() => expect(mergePull).toHaveBeenCalledOnce());
+    swarm.updateRepo(repoId, { holdPaths: ['docs/'] });
+    squash.fail(new Error('gh pr merge failed: Squash merges are not allowed on this repository.'));
+    await merging;
+    expect(mergePull).toHaveBeenCalledOnce();
+    expect(rec).toMatchObject({ status: 'passed', heldFor: 'docs/setup.md' });
+  });
+
+  it("refuse a Retry QA, a Send back and the CEO's check re-run while the manager's Merge anyway waits on GitHub", async () => {
+    const { swarm, internals, backend, rec, mergePull, repoId } = await floor(FAILING);
+    Object.assign(rec, { status: 'needs-human', fixReason: 'checks' });
+    internals.state.ceo.job = { kind: 'triage', repoId, prNumber: 7, at: Date.now() };
+    const target = { floor: internals.state.repos.find((candidate) => candidate.id === repoId)?.floor ?? 0, pr: 7 };
+    const rerun = vi.fn(async () => undefined);
+    backend.rerunFailedJobs = rerun;
+    const merge = pending<void>();
+    mergePull.mockImplementationOnce(() => merge.promise);
+    const merging = swarm.mergePull(repoId, 7);
+    await vi.waitFor(() => expect(mergePull).toHaveBeenCalledOnce());
+    const busy = { status: 409, message: expect.stringContaining('being merged right now') };
+    await expect(swarm.sendToQa(repoId, 7)).rejects.toMatchObject(busy);
+    await expect(swarm.sendBackToDev(repoId, 7, 'Fix the flaky test')).rejects.toMatchObject(busy);
+    await expect(internals.triageRerunChecks(target)).rejects.toMatchObject(busy);
+    expect(rerun).not.toHaveBeenCalled(); // GitHub re-ran nothing for a refused re-run
+    expect(rec).toMatchObject({ status: 'needs-human', round: 1, fixReason: 'checks' });
+    merge.settle();
+    await merging;
+  });
+
+  it("leave a stuck PR the manager started merging while the CEO's check re-run was asked as they left it", async () => {
+    const { swarm, internals, backend, rec, mergePull, repoId } = await floor(FAILING);
+    Object.assign(rec, { status: 'needs-human', fixReason: 'checks' });
+    internals.state.ceo.job = { kind: 'triage', repoId, prNumber: 7, at: Date.now() };
+    const target = { floor: internals.state.repos.find((candidate) => candidate.id === repoId)?.floor ?? 0, pr: 7 };
+    const rerun = pending<void>();
+    const asked = vi.fn(() => rerun.promise);
+    backend.rerunFailedJobs = asked;
+    const triage = internals.triageRerunChecks(target);
+    await vi.waitFor(() => expect(asked).toHaveBeenCalledOnce());
+    const merge = pending<void>();
+    mergePull.mockImplementationOnce(() => merge.promise);
+    const merging = swarm.mergePull(repoId, 7);
+    await vi.waitFor(() => expect(mergePull).toHaveBeenCalledOnce());
+    rerun.settle();
+    await expect(triage).resolves.toContain('stays as they left it');
+    expect(rec).toMatchObject({ status: 'needs-human', round: 1 });
+    merge.settle();
+    await merging;
+  });
+
   it('try no other merge method, and raise no alert, once the PR left passed during a merge', async () => {
     const { swarm, internals, rec, mergePull, tick, repoId } = await floor();
     const squash = pending<void>();

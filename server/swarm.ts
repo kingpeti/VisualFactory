@@ -1751,6 +1751,13 @@ export class Swarm {
           error = oneLine(err).replace(/^gh .*? failed: /, '');
           if (rec.status !== 'passed') return false; // it left passed meanwhile (e.g. a sync re-queued a new head): no more attempts, no alert
           if (!/not allowed/i.test(error)) break; // only a merge method the repo turned off is worth another try
+          // Hold paths saved while GitHub was asked hold it before the next method too.
+          const heldNow = await this.holdFor(repo, pr);
+          if (rec.status !== 'passed') return false;
+          if (heldNow) {
+            this.setHeld(repo, rec, pr, heldNow);
+            return false;
+          }
         }
       }
     } finally {
@@ -3390,7 +3397,7 @@ export class Swarm {
     if (!pr) throw new HttpError(404, `PR #${prNumber} is not open on ${repo.fullName}`);
     const rec = this.state.qa.find((q) => q.repoId === repo.id && q.prNumber === prNumber);
     if (rec?.status === 'testing' || rec?.status === 'fixing') throw new HttpError(409, `PR #${prNumber} is already ${rec.status}`);
-    if (rec?.status === 'passed') this.refuseWhileMerging(repo.id, prNumber);
+    this.refuseWhileMerging(repo.id, prNumber); // whatever its status: the manager's Merge anyway may be on a stuck one
     if (rec && (rec.status === 'needs-human' || rec.status === 'passed' || rec.status === 'failed')) {
       // a fresh start: the manager decided it deserves another round
       rec.round += 1;
@@ -3450,7 +3457,7 @@ export class Swarm {
       if (allowPassed) throw new HttpError(502, `Couldn't read PR #${prNumber}'s latest commit from GitHub (${oneLine(error)}); try again`);
       return null;
     });
-    if (allowPassed) this.refuseWhileMerging(repo.id, prNumber); // after the await: a merge may have started meanwhile
+    this.refuseWhileMerging(repo.id, prNumber); // after the await: a merge (a Merge anyway, too) or branch update may have started meanwhile
     const pr = details && listed ? { ...listed, headSha: details.headSha, state: details.state, mergeable: details.mergeable, mergeState: details.mergeState } : listed;
     const rec = find();
     const patch = sendBackPatch(prNumber, pr, rec, repo.defaultBranch, note, from, allowPassed);
@@ -3824,8 +3831,8 @@ export class Swarm {
     const step = fixOutcome(rec, head, this.minutes(a), !this.limited(), current?.checks ?? null);
     const noChange = noChangeReason(result.text);
     // The answer drops (some of) the manager's request: theirs to decide, whatever the head did meanwhile (GitHub couldn't
-    // say, or someone moved it), told about commits QA hasn't seen.
-    if (rec.fixReason === 'manager' && noChange != null) return this.noChangeToManager(a, repo, rec, noChange, head != null && step.pushed);
+    // say, or someone moved it), told about commits QA hasn't seen or that couldn't be checked for.
+    if (rec.fixReason === 'manager' && noChange != null) return this.noChangeToManager(a, repo, rec, noChange, head == null ? 'unknown' : step.pushed ? 'moved' : 'unmoved');
     if (!step.pushed && head) {
       // Asked once to push or say why nothing needs to change, before it counts as a strike.
       const key = `${repo.id}#${rec.prNumber}`;
@@ -3871,15 +3878,21 @@ export class Swarm {
 
   /**
    * A developer's NO CHANGE NEEDED on changes the manager asked for goes straight to the manager: no CEO triage.
-   * moved: the PR has commits since the request, which QA hasn't seen (a Merge anyway would ship them).
+   * head: whether the PR has commits since the request, which QA hasn't seen (a Merge anyway would ship them), or
+   * GitHub couldn't say.
    */
-  private noChangeToManager(agent: PersistedAgent, repo: PersistedRepo, rec: QaRecord, noChange: string, moved = false) {
-    const unseen = moved ? "; the PR has new commits since the request, which QA hasn't seen" : '';
+  private noChangeToManager(agent: PersistedAgent, repo: PersistedRepo, rec: QaRecord, noChange: string, head: 'moved' | 'unknown' | 'unmoved' = 'unmoved') {
+    const unseen =
+      head === 'moved'
+        ? "; the PR has new commits since the request, which QA hasn't seen"
+        : head === 'unknown'
+          ? "; GitHub couldn't say whether the PR has new commits since the request, which QA wouldn't have seen"
+          : '';
     const reason = noChange.replace(/[.!\s]+$/, '') + unseen;
     this.fixNudged.delete(`${repo.id}#${rec.prNumber}`);
     agent.status = 'done';
     this.appendLog(agent, [{ kind: 'done', text: `✔ No change needed for PR #${rec.prNumber}: ${reason}. The manager decides.` }]);
-    debugLog('refine', 'developer says no change needed', { repo: repo.fullName, pr: rec.prNumber, moved });
+    debugLog('refine', 'developer says no change needed', { repo: repo.fullName, pr: rec.prNumber, head });
     this.setQa(rec, { status: 'needs-human', sessionFailures: 0, mergeNote: `the developer says no change is needed${unseen}`, stuckWhy: `the developer says no change is needed: ${reason}`, devSessionId: agent.sessionId ?? rec.devSessionId });
     this.escalate(rec, null);
     this.toast('info', `${agent.name} says PR #${rec.prNumber} needs no change; it needs you`);
@@ -4825,9 +4838,10 @@ export class Swarm {
       const failed = listed?.failedChecks.map((c) => c.name) ?? [];
       throw new HttpError(409, `PR #${rec.prNumber} has no failed GitHub Actions runs to re-run${failed.length ? ` (${failed.join(', ')} can't be re-run from here)` : ''}.`);
     }
+    this.refuseWhileMerging(repo.id, rec.prNumber); // before GitHub re-runs anything: the manager's Merge anyway is on it
     await this.backend.rerunFailedJobs(repo.fullName, runIds);
     const runs = `${runIds.length} failed run${runIds.length === 1 ? '' : 's'}`;
-    if (rec.status !== 'needs-human') return `Re-running ${runs} on PR #${rec.prNumber}. The manager decided on it meanwhile, so it stays as they left it.`;
+    if (rec.status !== 'needs-human' || this.mergingPrs.has(`${repo.id}#${rec.prNumber}`)) return `Re-running ${runs} on PR #${rec.prNumber}. The manager decided on it meanwhile, so it stays as they left it.`;
     // A pending manager request keeps the old passedSha, but that pass no longer clears the PR to merge.
     if (rec.passedSha && rec.passedSha === listed.headSha && rec.fixReason !== 'manager') {
       // QA signed off on this commit: the merge gate waits for the re-run and merges if it goes green.
