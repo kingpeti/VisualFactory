@@ -70,7 +70,7 @@ export interface RepoView {
   autoMerge: boolean; // PRs merge themselves once QA passes and GitHub's checks are green
   holdPaths?: string[]; // path patterns (shared/holds.ts): PRs touching them wait for the manager even with auto-merge on (absent in old journals)
   holdPathsAt?: number; // when holdPaths were last saved, the floor connected or the office started (ms, strictly increasing): the hold-paths box ignores older lists
-  addedAt?: number; // when the floor was connected, so a floor connected again under the same name gets a fresh hold-paths box (absent in old journals)
+  connection?: string; // new each time the floor is connected, so a floor connected again under the same name gets a fresh hold-paths box (absent in old journals)
   folderSync: string | null; // how the floor's main checkout stands against GitHub: "in sync", "updated to abc1234", "2 behind: local changes" …
   browserTesting: boolean;
   links: string[]; // ids of related repos this floor's agents can read for context

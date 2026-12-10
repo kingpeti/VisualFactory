@@ -50,15 +50,15 @@ export function holdPathsSynced(draft: HoldPathsDraft, { list, at }: SavedHoldPa
 
 /** Which box is a floor's: one per connection of the floor, so a floor connected again under the same name (even unseen,
  * during a time-lapse or a dropped connection) doesn't inherit the old floor's unsaved list. */
-export function holdDraftKey(repo: Pick<RepoView, 'id' | 'addedAt'>): string {
-  return `${repo.id} ${repo.addedAt ?? 0}`;
+export function holdDraftKey(repo: Pick<RepoView, 'id' | 'connection'>): string {
+  return `${repo.id} ${repo.connection ?? ''}`;
 }
 
 /** The boxes after the live office's floors change (`fresh`: its snapshot): a disconnected floor's box goes, the
  * others take their floor's list. The same object when nothing changed. */
 export function holdDraftsSynced(
   drafts: Record<string, HoldPathsDraft>,
-  repos: Pick<RepoView, 'id' | 'addedAt' | 'holdPaths' | 'holdPathsAt'>[],
+  repos: Pick<RepoView, 'id' | 'connection' | 'holdPaths' | 'holdPathsAt'>[],
   fresh = false,
 ): Record<string, HoldPathsDraft> {
   const next: Record<string, HoldPathsDraft> = {};
@@ -87,20 +87,24 @@ export function holdPathsBlurred(draft: HoldPathsDraft): { draft: HoldPathsDraft
 }
 
 /** The box when it loses focus while the tab doesn't have the live office (a dropped connection, a time-lapse just
- * left): a list that would go out now is held back, marked unsaved (`failed`), and a blur once the office is back sends it. */
+ * left): a list that would go out, now or after the save on its way, is held back, marked unsaved (`failed`), and a
+ * blur once the office is back sends it. */
 export function holdPathsHeldBack(draft: HoldPathsDraft): HoldPathsDraft {
   const { draft: blurred, save } = holdPathsBlurred(draft);
-  return save ? { ...draft, base: draft.text, failed: true } : blurred;
+  const behindSave = draft.saving !== null && holdPathsOf(draft.text).join('\n') !== draft.saving;
+  // A list queued before it is replaced by it: it doesn't go out either.
+  return save || behindSave ? { ...draft, base: draft.text, queued: null, failed: true } : blurred;
 }
 
 /** The box once the office answered saving `list` (`saved`: its hold paths in the answer; null when it refused or
- * couldn't be reached), and the queued hold paths to save next. A refused list stays unsaved (`failed`) until a later
- * save goes through or the office reports it. */
+ * couldn't be reached), and the queued hold paths to save next. A refused or held-back list (`base`) stays unsaved
+ * (`failed`) until a save of it goes through or the office reports it. */
 export function holdPathsAnswered(draft: HoldPathsDraft, list: string, saved: SavedHoldPaths | null): { draft: HoldPathsDraft; save: string[] | null } {
   if (draft.saving !== list) return { draft, save: null };
   const known = saved && saved.at >= draft.at ? { ...draft, office: saved.list, at: saved.at } : draft;
   if (draft.queued !== null) return { draft: { ...known, saving: draft.queued, queued: null }, save: holdPathsOf(draft.queued) };
-  if (!saved && draft.office !== list) return { draft: { ...draft, saving: null, failed: true }, save: null };
-  const done = { ...known, saving: null, failed: false };
-  return { draft: draft.text === draft.base ? { ...done, text: done.office, base: done.office } : done, save: null };
+  if (!saved && draft.office !== list) return { draft: { ...draft, saving: null, failed: holdPathsOf(draft.base).join('\n') !== draft.office }, save: null };
+  const failed = draft.failed && holdPathsOf(draft.base).join('\n') !== list;
+  const done = { ...known, saving: null, failed };
+  return { draft: draft.text === draft.base && !failed ? { ...done, text: done.office, base: done.office } : done, save: null };
 }

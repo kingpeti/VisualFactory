@@ -239,15 +239,17 @@ describe('merge holds', () => {
     expect(again.holdPathsAt).toBeGreaterThan(before);
   });
 
-  it('refuse a hold-paths save meant for an earlier connection of a floor under the same name, with a 409', async () => {
+  it('refuse a hold-paths save meant for an earlier connection of a floor under the same name, with a 409, even within one millisecond', async () => {
     const { swarm, repoId } = await floor([], async () => []);
-    const first = swarm.updateRepo(repoId, { holdPaths: ['a/**'] });
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now()); // the clock doesn't move between the two connections
     swarm.disconnectRepo(repoId);
-    await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(first.addedAt ?? 0));
+    const first = await swarm.connectRepo(repoId);
+    swarm.updateRepo(repoId, { holdPaths: ['a/**'], connection: first.connection });
+    swarm.disconnectRepo(repoId);
     const again = await swarm.connectRepo(repoId);
     // The tab's answer arrives late and its queued list goes out before it sees the new floor.
-    expect(() => swarm.updateRepo(repoId, { holdPaths: ['b/**'], addedAt: first.addedAt })).toThrow(expect.objectContaining({ status: 409 }));
+    expect(() => swarm.updateRepo(repoId, { holdPaths: ['b/**'], connection: first.connection })).toThrow(expect.objectContaining({ status: 409 }));
     expect(swarm.snapshot().repos.find((repo) => repo.id === repoId)?.holdPaths).toEqual([]);
-    expect(swarm.updateRepo(repoId, { holdPaths: ['b/**'], addedAt: again.addedAt }).holdPaths).toEqual(['b/**']);
+    expect(swarm.updateRepo(repoId, { holdPaths: ['b/**'], connection: again.connection }).holdPaths).toEqual(['b/**']);
   });
 });

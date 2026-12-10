@@ -287,7 +287,7 @@ useStore.subscribe((state, previous) => {
 });
 
 /** Saves a floor's hold paths, then the list queued meanwhile, so an older list can't land after a newer one. */
-function saveHoldPaths(key: string, repo: Pick<RepoView, 'id' | 'addedAt'>, holdPaths: string[]) {
+function saveHoldPaths(key: string, repo: Pick<RepoView, 'id' | 'connection'>, holdPaths: string[]) {
   const list = holdPaths.join('\n');
   const answered = (saved: SavedHoldPaths | null) => {
     const current = useHoldDrafts.getState()[key];
@@ -296,8 +296,8 @@ function saveHoldPaths(key: string, repo: Pick<RepoView, 'id' | 'addedAt'>, hold
     useHoldDrafts.setState({ [key]: draft });
     if (save) saveHoldPaths(key, repo, save);
   };
-  // `addedAt`: the floor may have been connected again under this name meanwhile, unseen here; the office refuses then.
-  api.updateRepo(repo.id, { holdPaths, addedAt: repo.addedAt }).then(
+  // `connection`: the floor may have been connected again under this name meanwhile, unseen here; the office refuses then.
+  api.updateRepo(repo.id, { holdPaths, connection: repo.connection }).then(
     (view) => answered(savedHoldPathsOf(view)),
     (error: unknown) => {
       // api() toasts the office's refusals; a request that never reached it would go unnoticed.

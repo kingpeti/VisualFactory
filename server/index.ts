@@ -110,7 +110,7 @@ app.post(
 // A floor's settings. Only holdPaths is checked here (shape and a generous cap); Swarm keeps the per-floor limits.
 const repoPatchBody = z.looseObject({
   holdPaths: z.array(z.string().max(MAX_HOLD_PATH_LENGTH * 2)).max(MAX_HOLD_PATHS * 2).optional(),
-  addedAt: z.number().optional(),
+  connection: z.string().max(100).optional(),
 });
 app.patch(
   '/api/repos/:repo',

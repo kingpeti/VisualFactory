@@ -35,7 +35,7 @@ describe('the hold-paths box', () => {
     const told = holdPathsDraft('migrations/', 9_000); // the list a crash lost before it reached the disk
     expect(holdPathsSynced(told, saved('', 5_000))).toBe(told);
     expect(holdPathsSynced(told, saved('', 5_000), true)).toEqual(holdPathsDraft('', 5_000));
-    expect(holdDraftsSynced({ 'acme/app 1': told }, [{ id: 'acme/app', addedAt: 1, holdPaths: [], holdPathsAt: 5_000 }], true)).toEqual({ 'acme/app 1': holdPathsDraft('', 5_000) });
+    expect(holdDraftsSynced({ 'acme/app c1': told }, [{ id: 'acme/app', connection: 'c1', holdPaths: [], holdPathsAt: 5_000 }], true)).toEqual({ 'acme/app c1': holdPathsDraft('', 5_000) });
   });
 
   it("holds back a list left while the tab doesn't have the live office: \"Not saved\" until a blur once it's back sends it", () => {
@@ -45,10 +45,29 @@ describe('the hold-paths box', () => {
     const back = holdPathsSynced(held, saved('migrations/', 2), true);
     expect(back).toEqual({ ...held, office: 'migrations/', at: 2 });
     expect(holdPathsBlurred(back).save).toEqual(['migrations/', '*.sql']);
-    // Nothing to send (the office has the list, or it waits for the save on its way): an ordinary blur.
+    // Nothing to send (the office has the list, or it's the one on its way): an ordinary blur.
     expect(holdPathsHeldBack(holdPathsDraft('migrations/', 1))).toEqual(holdPathsDraft('migrations/', 1));
-    const sending = { ...holdPathsDraft('', 1), text: '*.sql', saving: 'migrations/' };
-    expect(holdPathsHeldBack(sending)).toEqual(holdPathsBlurred(sending).draft);
+    const resent = { ...holdPathsDraft('', 1), text: 'migrations/', saving: 'migrations/', queued: '*.sql' };
+    expect(holdPathsHeldBack(resent)).toEqual(holdPathsBlurred(resent).draft);
+  });
+
+  it("doesn't queue a list left offline behind the save on its way: its answer neither sends nor replaces it", () => {
+    const sending = blur(holdPathsDraft('', 1), 'migrations/').draft;
+    const held = holdPathsHeldBack({ ...sending, text: '*.sql' });
+    expect(held).toEqual({ ...sending, text: '*.sql', base: '*.sql', failed: true });
+    const answered = holdPathsAnswered(held, 'migrations/', saved('migrations/', 2));
+    expect(answered).toEqual({ draft: { ...held, office: 'migrations/', at: 2, saving: null }, save: null });
+    // A synced blur sends it, and its answer clears the mark.
+    const { draft: resent, save } = holdPathsBlurred(answered.draft);
+    expect(save).toEqual(['*.sql']);
+    expect(holdPathsAnswered(resent, '*.sql', saved('*.sql', 3)).draft).toEqual(holdPathsDraft('*.sql', 3));
+    // A list queued earlier, which the held-back one replaced, doesn't go out when the save on its way is answered.
+    const replaced = holdPathsHeldBack({ ...sending, queued: 'docs/', text: '*.sql' });
+    expect(replaced.queued).toBeNull();
+    expect(holdPathsAnswered(replaced, 'migrations/', saved('migrations/', 2)).save).toBeNull();
+    // Held back as the office's own list, then the save on its way is refused: nothing is unsaved.
+    const asOffice = holdPathsHeldBack({ ...sending, text: '' });
+    expect(holdPathsAnswered(asOffice, 'migrations/', null).draft).toEqual({ ...asOffice, saving: null, failed: false });
   });
 
   it('learns the saved list even while the manager types', () => {
@@ -149,8 +168,8 @@ describe('the hold-paths box', () => {
   it("follows the live floors: a disconnected floor's box goes, the others take their floor's list, and nothing changes when it didn't", () => {
     const kept = holdPathsDraft('a/', 1);
     const typing = { ...holdPathsDraft('b/', 2), text: 'b/\nc/' };
-    const one = { id: 'one', addedAt: 1, holdPaths: ['a/'], holdPathsAt: 1 };
-    const two = { id: 'two', addedAt: 1, holdPaths: ['b/'], holdPathsAt: 2 };
+    const one = { id: 'one', connection: 'c1', holdPaths: ['a/'], holdPathsAt: 1 };
+    const two = { id: 'two', connection: 'c1', holdPaths: ['b/'], holdPathsAt: 2 };
     const synced = holdDraftsSynced({ [holdDraftKey(one)]: kept, [holdDraftKey(two)]: typing, [holdDraftKey({ id: 'gone' })]: holdPathsDraft('x/', 3) }, [one, two]);
     expect(synced).toEqual({ [holdDraftKey(one)]: kept, [holdDraftKey(two)]: typing });
     expect(holdDraftsSynced(synced, [one, two])).toBe(synced);
@@ -160,8 +179,8 @@ describe('the hold-paths box', () => {
 
   it('drops a refused list when its floor was connected again under the same name, even unseen', () => {
     const refused = holdPathsAnswered(blur(holdPathsDraft(''), 'migrations/').draft, 'migrations/', null).draft;
-    const floor = { id: 'x', addedAt: 1, holdPaths: [], holdPathsAt: 1 };
-    expect(holdDraftsSynced({ [holdDraftKey(floor)]: refused }, [{ ...floor, addedAt: 2, holdPathsAt: 2 }])).toEqual({});
+    const floor = { id: 'x', connection: 'c1', holdPaths: [], holdPathsAt: 1 };
+    expect(holdDraftsSynced({ [holdDraftKey(floor)]: refused }, [{ ...floor, connection: 'c2', holdPathsAt: 2 }])).toEqual({});
   });
 
   it("ignores an answer for a list that isn't on its way", () => {

@@ -129,6 +129,7 @@ interface PersistedRepo {
   qaBrief: string;
   preview: PreviewConfig; // how the floor's app runs for the preview monitor
   addedAt: number;
+  connection: string; // new each time the floor is connected: a hold-paths save names it, so one meant for an earlier floor under the same name is refused
 }
 
 interface PersistedAgent {
@@ -707,6 +708,7 @@ export class Swarm {
           autoMerge: r.autoMerge ?? true,
           holdPaths: r.holdPaths ?? [],
           holdPathsAt: nextHoldPathsAt(r.holdPathsAt),
+          connection: r.connection ?? `added ${r.addedAt}`, // a floor connected before connections were named: stable across starts
           links: r.links ?? [],
           mission: r.mission ?? '',
           summary: r.summary ?? '',
@@ -1054,7 +1056,7 @@ export class Swarm {
       autoMerge: r.autoMerge,
       holdPaths: r.holdPaths,
       holdPathsAt: r.holdPathsAt ?? 0,
-      addedAt: r.addedAt,
+      connection: r.connection,
       folderSync: rt.folderSync,
       browserTesting: r.browserTesting,
       links: r.links,
@@ -1455,6 +1457,7 @@ export class Swarm {
       qaBrief: '',
       preview: { ...DEFAULT_PREVIEW, env: {} },
       addedAt: Date.now(),
+      connection: crypto.randomUUID(), // not the clock: a floor connected again within the same millisecond, or after it stepped back, is another connection
     };
     this.backend.setLocalPath(repo.fullName, folder);
     this.state.repos.push(repo);
@@ -1558,11 +1561,11 @@ export class Swarm {
       previewCommand?: unknown;
       previewEnv?: unknown;
       holdPaths?: unknown;
-      addedAt?: number; // the connection the tab saw: a save meant for an earlier floor under this name is refused
+      connection?: string; // the connection the tab saw: a save meant for an earlier floor under this name is refused
     },
   ) {
     const repo = this.repo(id);
-    if (patch.addedAt !== undefined && patch.addedAt !== repo.addedAt) throw new HttpError(409, 'This floor was connected again since: its hold paths start afresh');
+    if (patch.connection !== undefined && patch.connection !== repo.connection) throw new HttpError(409, 'This floor was connected again since: its hold paths start afresh');
     let holdPaths: string[] | undefined;
     try {
       if (patch.holdPaths !== undefined) holdPaths = parseHoldPaths(patch.holdPaths);
