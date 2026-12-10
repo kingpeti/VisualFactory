@@ -2354,6 +2354,11 @@ input.inline:focus {
 .floor-card {
   border-left: 12px solid var(--accent);
 }
+.hold-paths {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
 .floor-badge {
   display: grid;
   place-items: center;
@@ -2828,6 +2833,17 @@ input.inline:focus {
   color: #4a4e69;
   line-height: 1.5;
   margin-bottom: 4px;
+}
+.confirm-body textarea {
+  text-align: left;
+}
+.confirm-body textarea[aria-invalid='true'] {
+  border-color: var(--bad);
+}
+.confirm-problem {
+  margin: 8px 0 0;
+  color: var(--bad);
+  font-weight: 700;
 }
 .confirm-actions {
   display: flex;

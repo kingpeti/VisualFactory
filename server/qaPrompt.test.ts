@@ -21,6 +21,16 @@ const input = (i: Partial<QaPromptInput> = {}): QaPromptInput => ({
 
 const TODAYS_STEP = "3. Install dependencies if needed (e.g. npm install when node_modules is missing), then run the project's test suite, linters, type checks and build (whichever exist).";
 
+describe('manager-requested refinement QA', () => {
+  it('reviews the new request without calling the old successful review a failure', () => {
+    const prompt = qaInstructions(input({ round: 2, fixReason: 'manager', lastTestedSha: OLD, summary: 'Everything passed.', fixInstructions: 'Use three cells.' })).retest;
+    expect(prompt).toContain('QA passed it before');
+    expect(prompt).toContain('Use three cells.');
+    expect(prompt).toContain(`git diff ${OLD}..HEAD`);
+    expect(prompt).not.toContain("Last round's findings:");
+  });
+});
+
 describe('qaInstructions: GitHub checks', () => {
   it('passing: names them and says not to re-run what they cover', () => {
     const qa = qaInstructions(input());
@@ -99,10 +109,17 @@ describe('qaInstructions: re-tests', () => {
   it('a conflict fix: a lighter re-check of the merge, CI and the feature', () => {
     const retest = qaInstructions(input({ round: 3, fixReason: 'conflict', lastTestedSha: OLD, defaultBranch: 'develop' })).retest;
     expect(retest).toContain('updated with develop to resolve merge conflicts');
-    expect(retest).toContain(`git show --remerge-diff on the merge commit(s) (git log --merges ${OLD}..HEAD)`);
+    expect(retest).toContain(`git show --remerge-diff on the merge commit(s) (git log --merges ${OLD}..HEAD ^origin/develop)`);
     expect(retest).toContain("confirm GitHub's checks are green on the new head");
     expect(retest).toContain("smoke-test this PR's feature plus whatever the conflicting files touch");
     expect(retest).not.toContain('Re-check everything');
     expect(qaInstructions(input({ round: 3, fixReason: 'conflict' })).retest).toContain('on the merge commit(s), confirm');
+  });
+
+  it("a conflict fix: the fix's own non-merge commits get a full review", () => {
+    const retest = qaInstructions(input({ round: 3, fixReason: 'conflict', lastTestedSha: OLD })).retest;
+    // The base's own commits came in through the merge and are already on the default branch.
+    expect(retest).toContain(`Also review any other commits since then (git log --no-merges -p ${OLD}..HEAD ^origin/main): they are code changes and get a full review.`);
+    expect(qaInstructions(input({ round: 3, fixReason: 'conflict' })).retest).not.toContain('--no-merges'); // no last pass to go from
   });
 });

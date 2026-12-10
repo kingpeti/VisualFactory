@@ -7,6 +7,11 @@ const rec = (status: QaStatus, mergeNote: string | null = null, round = 2, ceoLo
 const STALE = 'the fix was never pushed';
 
 describe('qaCardNote', () => {
+  it('distinguishes a manager refinement from a failed review', () => {
+    expect(qaCardNote({ ...rec('failed'), managerRequested: true }, pr, false)).toEqual({ note: '✏️ manager-requested changes', tone: 'warn' });
+    expect(qaCardNote({ ...rec('fixing'), managerRequested: true }, pr, false).note).toBe('✏️ manager-requested changes');
+    expect(qaCardNote({ ...rec('testing'), managerRequested: true }, pr, false).note).toContain('testing');
+  });
   it.each([
     ['queued', 'waiting for QA · round 2', undefined],
     ['testing', '🔍 testing · round 2', undefined],
@@ -32,6 +37,14 @@ describe('qaCardNote', () => {
   it('only needs-human is red', () => {
     const statuses: QaStatus[] = ['queued', 'testing', 'failed', 'fixing', 'needs-human', 'passed'];
     expect(statuses.filter((s) => qaCardNote(rec(s, 'x'), pr, true).tone === 'bad')).toEqual(['needs-human']);
+  });
+
+  it('a passed PR held for the manager says so, with the merge note it has while held', () => {
+    expect(qaCardNote({ ...rec('passed'), heldFor: 'db/migrations/1.sql' }, pr, true)).toEqual({ note: 'QA ✓ · ✋ held for you · db/migrations/1.sql', tone: 'warn' });
+    expect(qaCardNote({ ...rec('passed', 'behind main: updated when you merge'), heldFor: 'db/migrations/1.sql' }, pr, true)).toEqual({
+      note: 'QA ✓ · ✋ held for you · db/migrations/1.sql · behind main: updated when you merge',
+      tone: 'warn',
+    });
   });
 
   it('a needs-human PR the CEO is triaging is amber and says so, until it is escalated', () => {

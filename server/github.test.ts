@@ -1,5 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { checkRunOf, readTwice } from './github.ts';
+import { checkRunOf, jsonLines, readTwice } from './github.ts';
+
+describe('jsonLines', () => {
+  it('keeps a path with a newline in it whole', () => {
+    const paths = ['src/App.tsx', 'db/migrations/first\nsecond.sql', 'docs/say "hi".md', 'café\\notes.md'];
+    const out = `${paths.map((path) => JSON.stringify(path)).join('\r\n')}\n`;
+    expect(jsonLines(out)).toEqual(paths);
+  });
+
+  it('has nothing for no output', () => {
+    expect(jsonLines('')).toEqual([]);
+  });
+});
 
 describe('readTwice', () => {
   it('tries a failed read once more', async () => {

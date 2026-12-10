@@ -178,7 +178,7 @@ describe('reviewActions / autoMergeNote', () => {
   });
 
   it('a failed PR can be retried, sent back or closed, not merged', () => {
-    expect(reviewActions(item('failed'))).toMatchObject({ retryQa: 'Retry QA', sendBack: true, merge: null, close: true });
+    expect(reviewActions(item('failed'))).toMatchObject({ retryQa: 'Retry QA', sendBack: true, requestChanges: false, merge: null, close: true });
   });
 
   it('a PR that needs the manager can also be merged anyway', () => {
@@ -186,7 +186,7 @@ describe('reviewActions / autoMergeNote', () => {
   });
 
   it('a passed PR merges (a draft cannot), and can be retested', () => {
-    expect(reviewActions(item('passed'))).toMatchObject({ retryQa: 'Retry QA', sendBack: false, merge: { label: 'Merge', disabled: null }, close: true });
+    expect(reviewActions(item('passed'))).toMatchObject({ retryQa: 'Retry QA', sendBack: false, requestChanges: true, merge: { label: 'Merge', disabled: null }, close: true });
     expect(reviewActions(item('passed', { isDraft: true })).merge).toMatchObject({ label: 'Merge', disabled: expect.stringContaining('draft') });
   });
 
@@ -204,5 +204,11 @@ describe('reviewActions / autoMergeNote', () => {
     expect(autoMergeNote(true, item('passed', { checks: 'failing' }))).toMatch(/CI/);
     expect(autoMergeNote(true, item('passed', { mergeable: 'CONFLICTING' }))).toMatch(/conflict/i);
     expect(autoMergeNote(true, item('passed', { state: 'MERGED', mergedAt: TODAY }))).toBeNull();
+  });
+
+  it('a passed PR held for the manager says so, over a merge on its own', () => {
+    const [, held] = rec(repo(1, []), 1, 'passed', { heldFor: 'label swarm:hold' });
+    expect(autoMergeNote(true, { pr: pull(1), qa: held })).toMatch(/held for you \(label swarm:hold\)/);
+    expect(autoMergeNote(false, { pr: pull(1), qa: held })).toMatch(/off/i);
   });
 });

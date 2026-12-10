@@ -84,6 +84,27 @@ describe('the merge gong trigger', () => {
   });
 });
 
+describe('QA cues', () => {
+  const qa = (status: QaStatus, managerRequested?: boolean) =>
+    ({ type: 'qa', qa: { repoId: 'acme/floor1', prNumber: 7, status, round: 1, managerRequested } as QaView }) as const;
+
+  beforeEach(() => {
+    useStore.setState({ loaded: false, repos: [], qa: {} });
+    vi.mocked(cue).mockClear();
+  });
+
+  it('plays the QA-failed cue when QA fails a PR, never when the manager requests changes on a passed one', () => {
+    const { apply } = useStore.getState();
+    apply(snapshot([]));
+    apply(qa('passed'));
+    apply(qa('failed', true));
+    expect(cue).not.toHaveBeenCalledWith('qaFailed');
+    apply(qa('passed'));
+    apply(qa('failed'));
+    expect(cue).toHaveBeenCalledWith('qaFailed');
+  });
+});
+
 describe('floorPrCounts', () => {
   const floor = (...pulls: PullInfo[]) => ({ ...repo(1, ...pulls), issues: [], autoMerge: false }) as RepoView;
   const draft = (number: number) => ({ ...pr(number, 'OPEN'), isDraft: true }) as PullInfo;
@@ -220,5 +241,24 @@ describe('batched agents and watched terminal lines (#228)', () => {
     expect(useStore.getState().latest).toMatchObject({ ken: { id: 3 }, grace: { id: 9 } });
     apply({ type: 'logs', catchUp: true, tails: { ken: [line(7)] } });
     expect(useStore.getState().logs.ken.map((l) => l.id)).toEqual([7]);
+  });
+});
+
+describe('synced: the store shows the live office', () => {
+  it("is set by the office's own snapshot, and cleared by a drop or a replay until the next one", () => {
+    const { apply, setConnected, setReplaying } = useStore.getState();
+    useStore.setState({ synced: false });
+    setConnected(true);
+    expect(useStore.getState().synced).toBe(false); // open, but the snapshot hasn't come yet
+    apply(snapshot([repo(1)]));
+    expect(useStore.getState().synced).toBe(true);
+    setReplaying(true);
+    expect(useStore.getState().synced).toBe(false);
+    apply(snapshot([repo(1)]), 'seek'); // a replayed day
+    setReplaying(false);
+    expect(useStore.getState().synced).toBe(false);
+    apply(snapshot([repo(1)]));
+    setConnected(false);
+    expect(useStore.getState().synced).toBe(false);
   });
 });

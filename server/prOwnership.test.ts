@@ -23,7 +23,7 @@ describe('noChangeReason', () => {
 });
 
 describe('unpushedFix: the nudge before a strike', () => {
-  const rec = (r: Partial<UnpushedRecord> = {}): UnpushedRecord => ({ round: 3, retests: 1, noChangeSha: null, preQa: null, ...r });
+  const rec = (overrides: Partial<UnpushedRecord> = {}): UnpushedRecord => ({ round: 3, retests: 1, noChangeSha: null, preQa: null, fixReason: 'qa', ...overrides });
   const first = { nudged: false, noChange: null, counts: true };
 
   it('resumes the same session once after the first empty ending', () => {
@@ -54,6 +54,22 @@ describe('unpushedFix: the nudge before a strike', () => {
   it('a conflict found before QA goes back to the test QA was queued for', () => {
     const set = unpushedFix(rec({ preQa: { sha: HEAD, fixReason: 'qa' } }), HEAD, { ...first, noChange: 'GitHub merges it cleanly now' });
     expect(set).toEqual({ do: 'retest', set: { status: 'queued', round: 4, retests: 2, noChangeSha: HEAD, fixReason: 'qa', preQa: null } });
+  });
+
+  it("sends a NO CHANGE NEEDED answer to the manager's requested changes to the manager, with the reason", () => {
+    const note = 'the developer says no change is needed: the table already has three columns';
+    expect(unpushedFix(rec({ fixReason: 'manager' }), HEAD, { ...first, nudged: true, noChange: 'the table already has three columns.' })).toEqual({ do: 'needs-human', note });
+    expect(unpushedFix(rec({ fixReason: 'manager', noChangeSha: HEAD }), HEAD, { ...first, noChange: 'the table already has three columns' })).toEqual({ do: 'needs-human', note });
+    expect(unpushedFix(rec({ fixReason: 'manager' }), HEAD, first)).toEqual({ do: 'nudge' }); // still asked once before a strike
+  });
+
+  it('still re-tests a NO CHANGE NEEDED answer to QA or a conflict', () => {
+    for (const fixReason of ['qa', 'conflict'] as const) {
+      expect(unpushedFix(rec({ fixReason }), HEAD, { ...first, noChange: 'main already fixed it' })).toEqual({
+        do: 'retest',
+        set: { status: 'queued', round: 4, retests: 2, noChangeSha: HEAD },
+      });
+    }
   });
 });
 
@@ -86,6 +102,11 @@ describe('catchUp: PRs the manager got under the old budgets', () => {
     expect(catchUp(rec({ passedSha: HEAD, fixReason: null, mergeFixes: 3 }))).toBe('passed');
     expect(catchUp(rec({ passedSha: HEAD, fixReason: 'checks', mergeFixes: 4 }))).toBe('passed');
     expect(catchUp(rec({ passedSha: HEAD, mergeFixes: MAX_MERGE_FIXES }))).toBeNull();
+  });
+
+  it('does not treat a pending manager refinement as satisfied by the historical QA pass', () => {
+    expect(catchUp(rec({ passedSha: HEAD, fixReason: 'manager' }))).toBe('failed');
+    expect(catchUp(rec({ passedSha: HEAD, fixReason: 'manager', sessionFailures: MAX_FIX_FAILURES }))).toBeNull();
   });
 
   it("leaves the manager's own calls and everything else alone", () => {

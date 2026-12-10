@@ -190,6 +190,12 @@ describe('fix prompts', () => {
     );
   });
 
+  it("tell a developer on the manager's requested changes that the manager decides a no-change answer", () => {
+    expect(noPushNudge(42, 'main', true)).toBe(
+      "You pushed nothing to pull request #42. If the PR needs a change, make it and push now. If the manager's request needs no change, end with one line starting NO CHANGE NEEDED: and say why; the manager decides.",
+    );
+  });
+
   it('show the tail of a failed run, or nothing without one', () => {
     expect(failedLogLines('123', 'Error: boom')).toEqual(['Last lines of gh run view 123 --log-failed:', '```', 'Error: boom', '```']);
     expect(failedLogLines('123', '')).toEqual([]);

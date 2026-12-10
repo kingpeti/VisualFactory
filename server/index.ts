@@ -6,6 +6,7 @@ import type { AddressInfo, Socket } from 'node:net';
 import { WebSocketServer } from 'ws';
 import { z } from 'zod';
 import { CLIP_MAX_BYTES, CLIP_TOO_BIG } from '../shared/clipLimits.ts';
+import { MAX_HOLD_PATH_LENGTH, MAX_HOLD_PATHS } from '../shared/holds.ts';
 import { MESSAGE_MAX } from '../shared/message.ts';
 import { DAY_PARTS } from '../shared/speech.ts';
 import { DEMO, DEMO_SCALE, HOST, PORT, STATE_FILE, VERSION, WORKSPACE_ROOT, isLoopback, localAddress, networkUrls } from './config.ts';
@@ -17,7 +18,7 @@ import { parseRange } from './journal.ts';
 import { underLauncher } from './officeUpdate.ts';
 import { serviceWorkerSource, swVersion } from './pwa.ts';
 import { screenStatus } from './screenReply.ts';
-import { parseSendBackNote } from './sendBack.ts';
+import { parseSendBackNote, requestChangesBody } from './sendBack.ts';
 import { handleGateway, upgradeGateway } from './previewGateway.ts';
 import { PresenceHub } from './presence.ts';
 import { HttpError, Swarm } from './swarm.ts';
@@ -106,7 +107,22 @@ app.post(
     }),
   ),
 );
-app.patch('/api/repos/:repo', route((req) => swarm.updateRepo(repoId(req), req.body ?? {})));
+// A floor's settings. Only holdPaths is checked here (shape and a generous cap); Swarm keeps the per-floor limits.
+const repoPatchBody = z.looseObject({
+  holdPaths: z.array(z.string().max(MAX_HOLD_PATH_LENGTH * 2)).max(MAX_HOLD_PATHS * 2).optional(),
+  connection: z.string().max(100).optional(),
+});
+app.patch(
+  '/api/repos/:repo',
+  route(async (req) => {
+    const patch = parse(repoPatchBody, req.body ?? {});
+    const view = swarm.updateRepo(repoId(req), patch);
+    // A list the office answers as saved is on disk: a crash can't lose it, and the restarted office stamps its own
+    // list (holdPathsAt) later than that answer.
+    if (patch.holdPaths) await swarm.writeState();
+    return view;
+  }),
+);
 app.delete('/api/repos/:repo', route((req) => swarm.disconnectRepo(repoId(req))));
 app.post('/api/repos/:repo/sync', route((req) => swarm.syncRepo(repoId(req))));
 app.post('/api/repos/:repo/sync-folder', route((req) => swarm.syncFolderNow(repoId(req))));
@@ -163,6 +179,7 @@ app.post('/api/repos/:repo/pulls/:n/merge', route((req) => swarm.mergePull(repoI
 app.post('/api/repos/:repo/pulls/:n/close', route((req) => swarm.closePull(repoId(req), num(req.params.n))));
 app.post('/api/repos/:repo/pulls/:n/qa', route((req) => swarm.sendToQa(repoId(req), num(req.params.n), str(req.body?.agentId) || undefined)));
 app.post('/api/repos/:repo/pulls/:n/fix', route((req) => swarm.sendBackToDev(repoId(req), num(req.params.n), parseSendBackNote(req.body))));
+app.post('/api/repos/:repo/pulls/:n/request-changes', route((req) => swarm.requestChanges(repoId(req), num(req.params.n), parse(requestChangesBody, req.body ?? {}).note)));
 app.post(
   '/api/repos/:repo/agents',
   route((req) =>

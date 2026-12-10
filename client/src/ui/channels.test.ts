@@ -10,6 +10,9 @@ describe('PR theatre channels', () => {
     expect(channelLabel(pull(7, 'OPEN', 'Fix it'))).toBe('PR #7 · Fix it');
     expect(channelLabel(pull(8, 'OPEN', 'A very long title that goes on and on and on'), { status: 'testing' }, 12)).toBe('PR #8 · A very long… · 🔍 QA testing');
     expect(qaBadge(null)).toBe('');
+    expect(qaBadge({ status: 'failed', managerRequested: true })).toBe('Manager-requested changes');
+    expect(qaBadge({ status: 'fixing', managerRequested: true })).toBe('Manager-requested changes');
+    expect(qaBadge({ status: 'failed' })).toBe('❌ QA failed');
   });
 
   it('lists open PRs only, in number order', () => {

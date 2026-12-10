@@ -1,5 +1,6 @@
 // Developers own their PR until it merges. A fix session that pushed nothing is asked once more before it counts as
-// a strike, and may answer that nothing needs to change (QA then re-tests). PRs the manager got under the old, smaller
+// a strike, and may answer that nothing needs to change (QA then re-tests; for changes the manager requested, the
+// manager decides). PRs the manager got under the old, smaller
 // budgets go back to their developer once. Pure, so the decisions are tested.
 
 import { MAX_FIX_FAILURES } from './fixOutcome.ts';
@@ -25,24 +26,28 @@ export interface UnpushedRecord {
   /** The head a developer last said needed no change: a second claim for the same commit is a strike. */
   noChangeSha: string | null;
   preQa: PreQa | null;
+  fixReason: 'qa' | 'checks' | 'conflict' | 'manager' | null;
 }
 
 export type UnpushedStep =
   | { do: 'nudge' } // resume the same session once with the nudge
   | { do: 'retest'; set: { status: 'queued'; round: number; retests: number; noChangeSha: string; fixReason?: PreQa['fixReason']; preQa?: null } }
+  | { do: 'needs-human'; note: string } // to the manager, with the developer's reason
   | { do: 'strike' }; // a failed fix session (fixOutcome's unpushed outcome)
 
 /**
  * A fix session ended without pushing (head: the PR's unchanged head). nudged: it was already asked once. noChange:
  * its NO CHANGE NEEDED reason, if any. counts: false while Claude's usage limit is hit (a resume would fail anyway).
  */
-export function unpushedFix(rec: UnpushedRecord, head: string, i: { nudged: boolean; noChange: string | null; counts: boolean }): UnpushedStep {
-  if (i.noChange != null && rec.noChangeSha !== head) {
+export function unpushedFix(rec: UnpushedRecord, head: string, outcome: { nudged: boolean; noChange: string | null; counts: boolean }): UnpushedStep {
+  // Only the manager can drop a change they asked for: a QA re-test would pass (and auto-merge) the very commit.
+  if (outcome.noChange != null && rec.fixReason === 'manager') return { do: 'needs-human', note: `the developer says no change is needed: ${outcome.noChange.replace(/[.!\s]+$/, '')}` };
+  if (outcome.noChange != null && rec.noChangeSha !== head) {
     // Back to QA as a re-test, not one of QA's rounds. A conflict found before QA goes to the test it was queued for.
     const back = rec.preQa ? { fixReason: rec.preQa.fixReason, preQa: null } : {};
     return { do: 'retest', set: { status: 'queued', round: rec.round + 1, retests: rec.retests + 1, noChangeSha: head, ...back } };
   }
-  if (i.noChange == null && !i.nudged && i.counts) return { do: 'nudge' };
+  if (outcome.noChange == null && !outcome.nudged && outcome.counts) return { do: 'nudge' };
   return { do: 'strike' };
 }
 
@@ -55,7 +60,7 @@ export interface CatchUpRecord {
   mergeFixes: number;
   sessionFailures: number;
   passedSha: string | null;
-  fixReason: 'qa' | 'checks' | 'conflict' | null;
+  fixReason: 'qa' | 'checks' | 'conflict' | 'manager' | null;
 }
 
 /**
@@ -67,6 +72,7 @@ export interface CatchUpRecord {
 export function catchUp(rec: CatchUpRecord): 'failed' | 'passed' | null {
   if (rec.status !== 'needs-human' || rec.summary === QA_STOPPED) return null;
   if (rec.sessionFailures > 0) return rec.fixReason && rec.sessionFailures < MAX_FIX_FAILURES ? 'failed' : null;
+  if (rec.fixReason === 'manager') return 'failed'; // a historical QA pass does not satisfy a pending manager request
   if (rec.passedSha) return rec.mergeFixes < MAX_MERGE_FIXES ? 'passed' : null;
   return rec.fixReason === 'qa' && rec.round - rec.retests < MAX_QA_ROUNDS ? 'failed' : null;
 }

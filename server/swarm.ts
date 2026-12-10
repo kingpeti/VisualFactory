@@ -22,7 +22,7 @@ import { HttpError } from './httpError.ts';
 import { IssueAges } from './issueAges.ts';
 import { issuesResolvedBy, issueTaken } from './issueClaims.ts';
 import { debugLog } from './log.ts';
-import { CHECKS_ALERT_MS, failedRunIds, MAX_MERGE_FIXES, MERGE_RETRY_MS, mergeStep } from './mergeGate.ts';
+import { CHECKS_ALERT_MS, failedRunIds, MAX_MERGE_FIXES, MERGE_RETRY_MS, mergeStep, movedSincePass, retestPatch } from './mergeGate.ts';
 import { orphanedQa } from './qaOrphans.ts';
 import { catchUp, failedRunId, logTail, noChangeReason, PR_LIMITS_VERSION, QA_STOPPED, unpushedFix } from './prOwnership.ts';
 import { conflictFixInstructions, MAX_QA_ROUNDS, qaGate, qaOutcome, type PreQa, type QaNext } from './qaOutcome.ts';
@@ -31,7 +31,7 @@ import { followKeptCli, resumeNote, resumesAfterRestart } from './restartRecover
 import { reconcileStep, restartMessage, sessionStart, workState, type ReconcileStep, type RestartCounts, type WorkState } from './reconcile.ts';
 import { diagnose, finding, forget, NUDGE_WAIT_MS, nudgeText, QUIET_MS, triage, unclosedIssues, type Problem, type Remedy, type WatchAgent, type WatchMemory } from './watchdog.ts';
 import { sendBackPatch } from './sendBack.ts';
-import { checkTriageTarget, triageStep, type TriagePr } from './triage.ts';
+import { checkQaRetry, checkTriageTarget, triageStep, type TriagePr } from './triage.ts';
 import { DEFAULT_PREVIEW, Previews, parsePreviewPatch } from './previews.ts';
 import { PREVIEW_SLUG } from './previewRunner.ts';
 import { pruneQaShots, qaShotsDir, readQaShot, removeQaShots, saveQaShots } from './qaShots.ts';
@@ -58,6 +58,7 @@ import { cloudSettings, DEFAULT_CLOUD } from '../shared/cloud.ts';
 import { agentActivity, lineActivity, sameActivity, type SeenActivity } from '../shared/activity.ts';
 import { WeatherService } from './weather.ts';
 import { blockers, holdUps, waitsMessage } from '../shared/issues.ts';
+import { holdReason, nextHoldPathsAt, parseHoldPaths } from '../shared/holds.ts';
 import { dayKey, journalFrame, legacyAgent, legacyRequest } from '../shared/journal.ts';
 import { cleanStyle, HAIR_COLORS, SKIN_TONES, type AgentStyle } from '../shared/looks.ts';
 import { MESSAGE_MAX, messageProblem } from '../shared/message.ts';
@@ -118,6 +119,8 @@ interface PersistedRepo {
   color: string;
   autoAssign: boolean;
   autoMerge: boolean; // PRs merge themselves once QA passes and GitHub's checks are green
+  holdPaths: string[]; // PRs changing these (shared/holds.ts), or labelled swarm:hold, wait for the manager anyway
+  holdPathsAt?: number; // nextHoldPathsAt when holdPaths were last saved, the floor connected or the office started
   browserTesting: boolean;
   links: string[]; // other connected repos this floor's agents may read
   localPath: string | null; // the manager's own project folder (null: a clone under WORKSPACE_ROOT)
@@ -126,6 +129,7 @@ interface PersistedRepo {
   qaBrief: string;
   preview: PreviewConfig; // how the floor's app runs for the preview monitor
   addedAt: number;
+  connection: string; // new each time the floor is connected: a hold-paths save names it, so one meant for an earlier floor under the same name is refused
 }
 
 interface PersistedAgent {
@@ -171,7 +175,8 @@ interface QaRecord extends Omit<QaView, 'ceoLooking'> {
   sessionFailures: number;
   testedSha: string | null; // the head commit QA is testing
   passedSha: string | null; // the head commit QA signed off on: auto-merge merges exactly that
-  fixReason: 'qa' | 'checks' | 'conflict' | null; // why it was last sent back to a developer
+  fixReason: 'qa' | 'checks' | 'conflict' | 'manager' | null; // why it was last sent back to a developer
+  requestedSha?: string | null; // head on which the manager requested changes; never overwrites QA's tested/passed SHA
   mergeFixes: number; // times it went back for failing checks or conflicts
   retests: number; // QA rounds caused by merge fixes or new commits rather than by QA failing it
   preQa: PreQa | null; // a conflict found before QA tested the head is being fixed
@@ -190,6 +195,9 @@ interface QaRecord extends Omit<QaView, 'ceoLooking'> {
 /** The PR work a desk is being set up for. author: the PR's author before a fix was handed out (restored if it can't start). */
 type PrepJob = { rec: QaRecord; task: 'qa' } | { rec: QaRecord; task: 'fix'; author: string | null };
 const prepKey = (repoId: string, prNumber: number, task: PrepJob['task']) => `${repoId}#${prNumber}:${task}`;
+/** What a PR in Swarm.mergingPrs is going through, as the 409s that refuse to touch it meanwhile say it. */
+const MERGING_PR = "is being merged right now; if it doesn't merge, try again";
+const updatingPr = (base: string) => `is being brought up to date with ${base} right now, and QA tests it next`;
 
 /** Choices made when a project moves into the office. */
 interface FloorOptions {
@@ -701,6 +709,9 @@ export class Swarm {
         repos: (loaded.repos ?? []).map((r) => ({
           ...r,
           autoMerge: r.autoMerge ?? true,
+          holdPaths: r.holdPaths ?? [],
+          holdPathsAt: nextHoldPathsAt(r.holdPathsAt),
+          connection: r.connection ?? `added ${r.addedAt}`, // a floor connected before connections were named: stable across starts
           links: r.links ?? [],
           mission: r.mission ?? '',
           summary: r.summary ?? '',
@@ -1046,6 +1057,9 @@ export class Swarm {
       color: r.color,
       autoAssign: r.autoAssign,
       autoMerge: r.autoMerge,
+      holdPaths: r.holdPaths,
+      holdPathsAt: r.holdPathsAt ?? 0,
+      connection: r.connection,
       folderSync: rt.folderSync,
       browserTesting: r.browserTesting,
       links: r.links,
@@ -1120,6 +1134,7 @@ export class Swarm {
       repoId: q.repoId,
       prNumber: q.prNumber,
       status: q.status,
+      ...(q.fixReason === 'manager' ? { managerRequested: true } : {}),
       round: q.round,
       devAgentId: q.devAgentId,
       qaAgentId: q.qaAgentId,
@@ -1127,6 +1142,7 @@ export class Swarm {
       checks: q.checks,
       commentUrl: q.commentUrl,
       mergeNote: q.mergeNote,
+      heldFor: q.heldFor ?? null,
       ceoLooking: q.status === 'needs-human' && !q.escalated && this.triageJob(q) != null,
       updatedAt: q.updatedAt,
       shots: q.shots ?? [],
@@ -1256,6 +1272,7 @@ export class Swarm {
   private setQa(rec: QaRecord, patch: Partial<QaRecord>) {
     const told = rec.status === 'needs-human' && rec.escalated;
     Object.assign(rec, patch, { updatedAt: Date.now() });
+    if (rec.status !== 'passed') rec.heldFor = null; // a new pass weighs the hold again
     if (!this.state.qa.includes(rec)) return; // it left QA (its PR closed) while a session on it was still wrapping up
     if (rec.status !== 'needs-human') rec.escalated = false;
     else this.ledger({ kind: 'needs-human', repoId: rec.repoId, pr: rec.prNumber });
@@ -1297,8 +1314,8 @@ export class Swarm {
     this.saveTimer = setTimeout(() => void this.writeState().catch((err) => console.warn('could not save the state', err)), 1500);
   }
 
-  /** Write the state file now, e.g. before the office stops or hands itself to the launcher. Waits for a write in progress. */
-  private writeState(): Promise<void> {
+  /** Write the state file now, e.g. before the office stops or answers a hold-paths save. Waits for a write in progress. */
+  writeState(): Promise<void> {
     if (this.saveTimer) clearTimeout(this.saveTimer);
     this.saveTimer = null;
     const next = this.writing.then(() => this.writeStateFile());
@@ -1433,6 +1450,8 @@ export class Swarm {
       color: FLOOR_COLORS[(floor - 1) % FLOOR_COLORS.length],
       autoAssign: !!opts.autoAssign,
       autoMerge: true,
+      holdPaths: [],
+      holdPathsAt: nextHoldPathsAt(),
       browserTesting: true,
       links: [],
       localPath: folder,
@@ -1441,6 +1460,7 @@ export class Swarm {
       qaBrief: '',
       preview: { ...DEFAULT_PREVIEW, env: {} },
       addedAt: Date.now(),
+      connection: crypto.randomUUID(), // not the clock: a floor connected again within the same millisecond, or after it stepped back, is another connection
     };
     this.backend.setLocalPath(repo.fullName, folder);
     this.state.repos.push(repo);
@@ -1540,9 +1560,21 @@ export class Swarm {
 
   updateRepo(
     id: string,
-    patch: Partial<Pick<PersistedRepo, 'autoAssign' | 'autoMerge' | 'browserTesting' | 'color' | 'links' | 'mission' | 'summary' | 'qaBrief'>> & { previewCommand?: unknown; previewEnv?: unknown },
+    patch: Partial<Pick<PersistedRepo, 'autoAssign' | 'autoMerge' | 'browserTesting' | 'color' | 'links' | 'mission' | 'summary' | 'qaBrief'>> & {
+      previewCommand?: unknown;
+      previewEnv?: unknown;
+      holdPaths?: unknown;
+      connection?: string; // the connection the tab saw: a save meant for an earlier floor under this name is refused
+    },
   ) {
     const repo = this.repo(id);
+    if (patch.connection !== undefined && patch.connection !== repo.connection) throw new HttpError(409, 'This floor was connected again since: its hold paths start afresh');
+    let holdPaths: string[] | undefined;
+    try {
+      if (patch.holdPaths !== undefined) holdPaths = parseHoldPaths(patch.holdPaths);
+    } catch (err) {
+      throw new HttpError(400, (err as Error).message);
+    }
     const preview = parsePreviewPatch(patch.previewCommand, patch.previewEnv);
     repo.preview = { ...repo.preview, ...preview };
     if (preview.command === null) void this.previews.refreshDefault(repo);
@@ -1550,6 +1582,11 @@ export class Swarm {
     if (patch.autoMerge !== undefined) {
       repo.autoMerge = !!patch.autoMerge;
       if (repo.autoMerge) void this.syncRepo(repo.id);
+    }
+    if (holdPaths) {
+      repo.holdPaths = holdPaths;
+      repo.holdPathsAt = nextHoldPathsAt(repo.holdPathsAt);
+      if (repo.autoMerge) void this.syncRepo(repo.id); // passed PRs are weighed against the new list
     }
     if (patch.browserTesting !== undefined) repo.browserTesting = !!patch.browserTesting;
     if (patch.color && /^#[0-9a-f]{6}$/i.test(patch.color)) repo.color = patch.color;
@@ -1577,15 +1614,22 @@ export class Swarm {
     let merged = false;
     try {
       for (const rec of this.state.qa.filter((q) => q.repoId === repo.id && q.status === 'passed')) {
+        if (rec.status !== 'passed') continue; // changed while an earlier PR was merging (e.g. the manager requested changes)
         const pr = rt.pulls.find((p) => p.number === rec.prNumber && p.state === 'OPEN');
         if (!pr || !pr.headRefName.startsWith('swarm/')) continue; // people's own PRs are theirs to merge
         // Only act on PR data fetched after the record last changed (a fix may have just pushed).
         if ((rt.fetchedAt ?? 0) < rec.updatedAt) continue;
         try {
-          if (await this.advanceMerge(repo, rec, pr)) merged = true;
+          // A head QA never tested is requeued (mergeStep): weighing its hold now would tell the manager it passed, and
+          // it counts as held meanwhile, so no path can merge it unweighed.
+          const moved = rec.passedSha != null && pr.headSha !== rec.passedSha;
+          const held = moved ? null : await this.holdFor(repo, pr);
+          if (rec.status !== 'passed') continue; // the manager requested changes while its files were read
+          if (!moved && held !== (rec.heldFor ?? null)) this.setHeld(repo, rec, pr, held);
+          if (await this.advanceMerge(repo, rec, pr, moved || !!held)) merged = true;
         } catch (err) {
           console.warn(`auto-merge of ${repo.fullName}#${pr.number} failed`, err);
-          this.mergeNote(rec, `auto-merge hit a problem: ${oneLine(err)}`);
+          if (rec.status === 'passed') this.mergeNote(rec, `auto-merge hit a problem: ${oneLine(err)}`); // not on a PR sent back meanwhile
         }
       }
     } finally {
@@ -1597,8 +1641,46 @@ export class Swarm {
     }
   }
 
-  /** One step toward merging a QA-passed PR. Returns true when it merged. */
-  private async advanceMerge(repo: PersistedRepo, rec: QaRecord, pr: PullInfo): Promise<boolean> {
+  /** Why a passed PR waits for the manager (shared/holds.ts), or null. Its changed files are read once per head commit. */
+  private async holdFor(repo: PersistedRepo, pr: PullInfo): Promise<string | null> {
+    if (!repo.holdPaths.length) return holdReason(pr.labels, null, []);
+    const key = `${repo.id}#${pr.number}`;
+    let seen = this.prFilesSeen.get(key);
+    if (seen?.sha !== pr.headSha) {
+      let files: string[];
+      try {
+        files = await this.backend.prFiles(repo.fullName, pr.number);
+      } catch (error) {
+        // Fail closed: the caller skips the merge and notes why on the card; the next sync tries again.
+        console.warn(`could not read the files ${repo.fullName}#${pr.number} changes, so it can't merge itself yet`, error);
+        throw new Error(`could not read its changed files: ${oneLine(error)}`);
+      }
+      seen = { sha: pr.headSha, files };
+      this.prFilesSeen.set(key, seen);
+    }
+    // Thousands of files against the hold paths take a while: weigh them once per head, labels and hold paths.
+    const inputs = JSON.stringify([pr.labels ?? [], repo.holdPaths]);
+    if (seen.verdict?.inputs !== inputs) seen.verdict = { inputs, reason: holdReason(pr.labels, seen.files, repo.holdPaths) };
+    return seen.verdict.reason;
+  }
+
+  /** Mark a passed PR held (or no longer held); the manager hears once when it first waits for them. */
+  private setHeld(repo: PersistedRepo, rec: QaRecord, pr: PullInfo, held: string | null) {
+    const first = !!held && !rec.heldFor;
+    if (held) debugLog('holds', 'held', { repo: repo.fullName, pr: pr.number, reason: held });
+    else debugLog('holds', 'released', { repo: repo.fullName, pr: pr.number });
+    this.setQa(rec, { heldFor: held, mergeNote: null });
+    if (!first) return;
+    const name = repo.fullName.split('/')[1] ?? repo.fullName;
+    this.postMessage('office', `✋ PR #${pr.number} on ${repo.fullName} passed QA and is held for you: ${pr.title} (${held}).`);
+    this.notifier.notify('needsHuman', `PR #${pr.number} is held for you`, `${name}: ${pr.title} (${held})`, `${name} #${pr.number} ${pr.title}`);
+  }
+
+  /**
+   * One step towards merging a passed PR. A held one takes every step but the merge itself and updating its branch: its
+   * conflicts go back to a developer, and a branch behind the base waits as it is until the manager's Merge updates it.
+   */
+  private async advanceMerge(repo: PersistedRepo, rec: QaRecord, pr: PullInfo, held = false): Promise<boolean> {
     let step = mergeStep(pr, rec, Date.now(), { base: repo.defaultBranch });
     if (step.do === 'details') {
       // GitHub works mergeability out lazily and lists often say UNKNOWN; asking about the PR itself gets an answer.
@@ -1606,21 +1688,19 @@ export class Swarm {
       pr = { ...pr, headSha: d.headSha, mergeable: d.mergeable, mergeState: d.mergeState };
       step = mergeStep(pr, rec, Date.now(), { base: repo.defaultBranch, detailed: true });
     }
+    if (rec.status !== 'passed') return false; // changed while GitHub was asked
     Object.assign(rec, step.set);
-    if (step.do === 'requeue') {
-      // Commits arrived after QA's sign-off: they get tested too.
-      this.setQa(rec, { status: 'queued', round: rec.round + 1, retests: rec.retests + 1, mergeNote: null, pendingSince: null });
-      setTimeout(() => this.schedule(), 200);
-      return false;
-    }
+    if (step.do === 'requeue') return this.retest(repo, rec, pr.headSha, 'advance');
     if (step.do === 'rerun') {
       // A red check may be a flake or an outage: re-run it once for this commit before a developer is sent to fix it.
       try {
         await this.backend.rerunFailedJobs(repo.fullName, step.runIds);
       } catch (err) {
         console.warn(`could not re-run the failed checks of ${repo.fullName}#${pr.number}`, err);
+        if (rec.status !== 'passed') return false; // the manager's request (and its instructions) stand
         return this.sendBack(repo, rec, step.reason, step.instructions, step.needsHuman);
       }
+      if (rec.status !== 'passed') return false; // changed while GitHub was asked
       this.setQa(rec, { rerunSha: pr.headSha, rerunAt: Date.now(), pendingSince: null, alerted: false, mergeNote: 're-running a failed check' });
       return false;
     }
@@ -1631,26 +1711,57 @@ export class Swarm {
       }
       return step.note === undefined ? false : this.mergeNote(rec, step.note);
     }
-    if (step.do === 'update-branch') {
-      // The repo only merges up-to-date branches. GitHub merges the base in cleanly (or refuses); CI checks the result.
-      this.mergeNote(rec, `updating the branch with ${repo.defaultBranch}`);
-      await this.backend.updateBranch(repo.fullName, pr.number);
-      const details = await this.backend.prDetails(repo.fullName, pr.number);
-      this.setQa(rec, { passedSha: details.headSha });
+    // Updating a held PR would cost a QA round, and a new "held for you", every time the base branch moves.
+    if (step.do === 'update-branch' && held) return this.mergeNote(rec, `behind ${repo.defaultBranch}: updated when you merge`);
+    if ((step.do !== 'update-branch' && step.do !== 'merge') || held) return false;
+    // The hold paths may have been saved while GitHub was asked: weigh them again (cached per head) before updating the
+    // branch or merging.
+    const holdNow = await this.holdFor(repo, pr);
+    if (rec.status !== 'passed') return false;
+    if (holdNow) {
+      this.setHeld(repo, rec, pr, holdNow);
       return false;
     }
-    if (step.do !== 'merge') return false;
+    const merging = `${repo.id}#${pr.number}`;
+    if (this.mergingPrs.has(merging)) return false; // the manager's Merge is on it
+    if (step.do === 'update-branch') {
+      // The repo only merges up-to-date branches. GitHub merges the base in cleanly (or refuses), and QA tests the
+      // result: the merged head is code QA never saw. A change request meanwhile is refused: it would record the head
+      // this update replaces, and the base merged in would then look like the developer's fix.
+      this.mergeNote(rec, `updating the branch with ${repo.defaultBranch}`);
+      this.mergingPrs.set(merging, updatingPr(repo.defaultBranch));
+      try {
+        await this.backend.updateBranch(repo.fullName, pr.number);
+        const details = await this.backend.prDetails(repo.fullName, pr.number).catch(() => null); // it moved either way
+        return this.retest(repo, rec, details?.headSha ?? '', 'update-branch');
+      } finally {
+        this.mergingPrs.delete(merging);
+      }
+    }
     this.mergeNote(rec, 'merging…');
     let error = '';
-    for (const method of ['squash', 'merge', 'rebase'] as const) {
-      try {
-        await this.backend.mergePull(repo.fullName, pr.number, method, rec.passedSha ?? pr.headSha);
-        error = '';
-        break;
-      } catch (err) {
-        error = oneLine(err).replace(/^gh .*? failed: /, '');
-        if (!/not allowed/i.test(error)) break; // only a merge method the repo turned off is worth another try
+    this.mergingPrs.set(merging, MERGING_PR);
+    try {
+      for (const method of ['squash', 'merge', 'rebase'] as const) {
+        try {
+          await this.backend.mergePull(repo.fullName, pr.number, method, rec.passedSha ?? pr.headSha);
+          error = '';
+          break;
+        } catch (err) {
+          error = oneLine(err).replace(/^gh .*? failed: /, '');
+          if (rec.status !== 'passed') return false; // it left passed meanwhile (e.g. a sync re-queued a new head): no more attempts, no alert
+          if (!/not allowed/i.test(error)) break; // only a merge method the repo turned off is worth another try
+          // Hold paths saved while GitHub was asked hold it before the next method too.
+          const heldNow = await this.holdFor(repo, pr);
+          if (rec.status !== 'passed') return false;
+          if (heldNow) {
+            this.setHeld(repo, rec, pr, heldNow);
+            return false;
+          }
+        }
       }
+    } finally {
+      this.mergingPrs.delete(merging);
     }
     if (error && /head (branch|commit)/i.test(error)) return this.mergeNote(rec, 'new commits arrived; QA checks them first'); // the next sync re-queues it
     if (error) {
@@ -1699,6 +1810,18 @@ export class Swarm {
       rec.mergeNote = text;
       this.broadcast({ type: 'qa', qa: this.qaView(rec) });
     }
+    return false;
+  }
+
+  /**
+   * QA passed an older commit than the PR's head: QA tests the new one before anyone merges it. Only a passed record
+   * goes back, so a head is requeued once: a queued or testing record is already on its way.
+   */
+  private retest(repo: PersistedRepo, rec: QaRecord, headSha: string, via: 'advance' | 'update-branch' | 'sync' | 'manual-merge') {
+    if (rec.status !== 'passed') return false;
+    debugLog('merge', 'head moved since QA pass, requeued', { repo: repo.fullName, pr: rec.prNumber, passedSha: rec.passedSha, headSha, path: via });
+    this.setQa(rec, retestPatch(rec));
+    setTimeout(() => this.schedule(), 200);
     return false;
   }
 
@@ -1874,6 +1997,12 @@ export class Swarm {
         rt.lastMergedAt = newest;
         void this.syncFolder(repo);
       }
+      // Hand-merge floors: a passed PR that got new commits goes back to QA (auto-merge's merge gate does this itself).
+      if (!repo.autoMerge) {
+        for (const rec of movedSincePass(this.state.qa.filter((record) => record.repoId === repo.id), rt.pulls, started)) {
+          this.retest(repo, rec, rt.pulls.find((pull) => pull.number === rec.prNumber)?.headSha ?? '', 'sync');
+        }
+      }
       void this.advanceMerges(repo);
     } catch (err) {
       rt.syncError = (err as Error).message;
@@ -1935,7 +2064,41 @@ export class Swarm {
   async mergePull(repoId: string, number: number, method: 'squash' | 'merge' | 'rebase' = 'squash') {
     const repo = this.repo(repoId);
     const pr = this.repoRt.get(repo.id)?.pulls.find((p) => p.number === number) ?? (await this.backend.prDetails(repo.fullName, number));
-    await this.backend.mergePull(repo.fullName, number, method);
+    // QA passed one commit: GitHub merges exactly that, and refuses if anything was pushed after it. A record back in
+    // QA or with a developer keeps that pass, and only that commit may merge. A stuck one (needs-human) is the manager's
+    // own "Merge anyway": no QA round is coming, so it merges the head they see.
+    const rec = this.state.qa.find((record) => record.repoId === repo.id && record.prNumber === number && record.passedSha && record.status !== 'needs-human');
+    const merging = `${repo.id}#${number}`;
+    const doing = this.mergingPrs.get(merging);
+    if (doing) throw new HttpError(409, `PR #${number} ${doing}`);
+    this.mergingPrs.set(merging, MERGING_PR);
+    try {
+      await this.backend.mergePull(repo.fullName, number, method, rec?.passedSha ?? undefined);
+    } catch (error) {
+      // GitHub's wording varies (and "out of date" isn't a new commit): the PR's head says whether it moved.
+      const details = rec?.passedSha ? await this.backend.prDetails(repo.fullName, number).catch(() => null) : null;
+      if (!rec || !details?.headSha) throw error;
+      if (details.headSha !== rec.passedSha) {
+        if (rec.status !== 'passed') throw new HttpError(409, "QA hasn't passed the PR's latest commits yet; merge it once QA passes them");
+        this.retest(repo, rec, details.headSha, 'manual-merge');
+        throw new HttpError(409, 'New commits arrived after QA passed; QA is testing them again');
+      }
+      if (details.mergeState !== 'BEHIND' || rec.status !== 'passed') throw error;
+      // The repo only merges up-to-date branches (a held PR waits as it is): update it, and QA tests the merged head.
+      this.mergingPrs.set(merging, updatingPr(repo.defaultBranch));
+      try {
+        await this.backend.updateBranch(repo.fullName, number);
+      } catch (updateError) {
+        console.warn(`could not update the branch of ${repo.fullName}#${number} for the manager's merge`, updateError);
+        throw new Error(`The branch is behind ${repo.defaultBranch} and the office could not update it: ${oneLine(updateError)}`);
+      }
+      const updated = await this.backend.prDetails(repo.fullName, number).catch(() => null); // it moved either way
+      this.retest(repo, rec, updated?.headSha ?? '', 'manual-merge');
+      throw new HttpError(409, `The branch was behind ${repo.defaultBranch}: the office updated it and QA is testing it again; merge it once it passes`);
+    } finally {
+      // Only now: a change request while the branch was updated would record the head the update replaces.
+      this.mergingPrs.delete(merging);
+    }
     this.toast('success', `Merged PR #${number} into ${repo.defaultBranch}`);
     this.notifyMerge(repo, number, pr.title);
     await this.closeResolvedIssues(repo, number, pr);
@@ -2087,6 +2250,7 @@ export class Swarm {
     void removeQaShots(qaShotsDir(QA_SHOTS_DIR, repo.id, prNumber)).catch(() => undefined);
     this.clearPrepStrikes(repo.id, prNumber);
     this.fixNudged.delete(`${repo.id}#${prNumber}`);
+    this.prFilesSeen.delete(`${repo.id}#${prNumber}`);
     this.save();
   }
 
@@ -3233,6 +3397,7 @@ export class Swarm {
     if (!pr) throw new HttpError(404, `PR #${prNumber} is not open on ${repo.fullName}`);
     const rec = this.state.qa.find((q) => q.repoId === repo.id && q.prNumber === prNumber);
     if (rec?.status === 'testing' || rec?.status === 'fixing') throw new HttpError(409, `PR #${prNumber} is already ${rec.status}`);
+    this.refuseWhileMerging(repo.id, prNumber); // whatever its status: the manager's Merge anyway may be on a stuck one
     if (rec && (rec.status === 'needs-human' || rec.status === 'passed' || rec.status === 'failed')) {
       // a fresh start: the manager decided it deserves another round
       rec.round += 1;
@@ -3254,17 +3419,48 @@ export class Swarm {
     } else this.toast('info', `PR #${prNumber} is queued for QA`);
   }
 
-  /** Manager's "send back to dev" for a PR that needs a human or failed QA: a developer fixes it, with the note. */
-  async sendBackToDev(repoId: string, prNumber: number, note?: string, from?: string) {
+  /** Manager's "request changes" on a PR QA passed: a developer makes them, then a fresh QA round tests the PR. */
+  async requestChanges(repoId: string, prNumber: number, note: string) {
+    const repo = this.repo(repoId);
+    const find = () => this.state.qa.find((record) => record.repoId === repo.id && record.prNumber === prNumber);
+    const status = find()?.status;
+    if (status !== 'passed') {
+      console.warn('[refine] refused a change request on a PR that has not passed QA', { repo: repo.fullName, pr: prNumber, status: status ?? null });
+      throw new HttpError(409, `PR #${prNumber} ${status ? `is ${status}` : "isn't in QA"}: only a PR that passed QA can get requested changes`);
+    }
+    await this.sendBackToDev(repoId, prNumber, note, undefined, true);
+    debugLog('refine', 'manager requested changes', { repo: repo.fullName, pr: prNumber, requestedSha: find()?.requestedSha ?? null, chars: note.length });
+  }
+
+  /**
+   * Reopening a passed PR while GitHub merges it can't be honoured: the PR may merge without that round. Nor while the
+   * office updates its branch: a change request would record the head the update replaces.
+   */
+  private refuseWhileMerging(repoId: string, prNumber: number) {
+    const doing = this.mergingPrs.get(`${repoId}#${prNumber}`);
+    if (doing) throw new HttpError(409, `PR #${prNumber} ${doing}`);
+  }
+
+  /**
+   * Manager's "send back to dev" for a PR that needs a human or failed QA: a developer fixes it, with the note.
+   * allowPassed: also reopen a PR QA passed (requestChanges only; CEO triage never may).
+   */
+  async sendBackToDev(repoId: string, prNumber: number, note?: string, from?: string, allowPassed = false) {
     const repo = this.repo(repoId);
     const find = () => this.state.qa.find((q) => q.repoId === repo.id && q.prNumber === prNumber);
     const listed = this.repoRt.get(repo.id)?.pulls.find((p) => p.number === prNumber);
-    sendBackPatch(prNumber, listed, find(), repo.defaultBranch, note, from); // refuse before asking GitHub
+    sendBackPatch(prNumber, listed, find(), repo.defaultBranch, note, from, allowPassed); // refuse before asking GitHub
     // The last sync's mergeability may be stale or UNKNOWN: ask about the PR itself whether it conflicts now.
-    const details = await this.backend.prDetails(repo.fullName, prNumber).catch(() => null);
-    const pr = details && listed ? { ...listed, state: details.state, mergeable: details.mergeable, mergeState: details.mergeState } : listed;
+    const details = await this.backend.prDetails(repo.fullName, prNumber).catch((error: unknown) => {
+      // A change request records the head it asks to change: a cached one may be stale, and a later NO CHANGE NEEDED
+      // would then look like a push.
+      if (allowPassed) throw new HttpError(502, `Couldn't read PR #${prNumber}'s latest commit from GitHub (${oneLine(error)}); try again`);
+      return null;
+    });
+    this.refuseWhileMerging(repo.id, prNumber); // after the await: a merge (a Merge anyway, too) or branch update may have started meanwhile
+    const pr = details && listed ? { ...listed, headSha: details.headSha, state: details.state, mergeable: details.mergeable, mergeState: details.mergeState } : listed;
     const rec = find();
-    const patch = sendBackPatch(prNumber, pr, rec, repo.defaultBranch, note, from);
+    const patch = sendBackPatch(prNumber, pr, rec, repo.defaultBranch, note, from, allowPassed);
     this.clearPrepStrikes(repo.id, prNumber);
     this.setQa(rec!, { ...patch, preQa: null });
     setTimeout(() => this.schedule(), 200);
@@ -3357,7 +3553,9 @@ export class Swarm {
       ...pr,
       round: rec.round,
       fixReason: failedConflict ? 'qa' : rec.fixReason,
-      lastTestedSha: failedConflict ? null : lastTestedSha,
+      // QA vouched for passedSha only: a later head it was given but never passed (it gave up, or a conflict came
+      // first) is unreviewed, so the review starts from the pass.
+      lastTestedSha: failedConflict ? null : (rec.passedSha ?? lastTestedSha),
       summary: rec.summary,
       fixInstructions: rec.fixInstructions,
       defaultBranch: repo.defaultBranch,
@@ -3531,7 +3729,7 @@ export class Swarm {
       dev,
       // The session they held was another task's (QA, say); the author's own is resumed below, from rec.devSessionId.
       { task: 'fix', issueNumber: rec.issueNumber, issueTitle: pull?.title ?? `PR #${rec.prNumber}`, branch: headRef, prNumber: rec.prNumber, prUrl: pull?.url ?? null, sessionId: null },
-      rec.fixReason === 'conflict' ? `Resolving conflicts on PR #${rec.prNumber}` : rec.fixReason === 'checks' ? `Fixing checks on PR #${rec.prNumber}` : `Fixing PR #${rec.prNumber} after QA round ${rec.round}`,
+      rec.fixReason === 'manager' ? `Manager-requested changes on PR #${rec.prNumber}` : rec.fixReason === 'conflict' ? `Resolving conflicts on PR #${rec.prNumber}` : rec.fixReason === 'checks' ? `Fixing checks on PR #${rec.prNumber}` : `Fixing PR #${rec.prNumber} after QA round ${rec.round}`,
       `Checking out PR #${rec.prNumber}…`,
     );
     // GitHub's word, not the last sync's: a PR closed or merged since then gets no fix.
@@ -3596,7 +3794,14 @@ export class Swarm {
       'Then reply with a short summary of what you changed. Do not open a new pull request; QA will re-test automatically.',
     ];
     const mergeEnd = 'Then reply with a short summary of what you did. Do not open a new pull request; the office merges it once the checks pass, after another QA round if the code changed.';
-    const prompt = (mergeFix ? [...mergeFix, ownPrLine(repo.defaultBranch), mergeEnd] : qaFix).filter((l) => l !== '').join('\n');
+    const managerFix = rec.fixReason === 'manager' ? [
+      `QA passed pull request #${rec.prNumber} (${pull?.url ?? ''}). The manager explicitly requested additional changes; this is not a failed QA review.${takeover}`,
+      rec.fixInstructions ?? '',
+      `Apply only the requested changes, run the relevant checks, and ${push}.`,
+      ownPrLine(repo.defaultBranch),
+      'Do not open a new pull request, merge or deploy. Summarize the changes; a fresh QA round must review them.',
+    ] : null;
+    const prompt = (managerFix ?? (mergeFix ? [...mergeFix, ownPrLine(repo.defaultBranch), mergeEnd] : qaFix)).filter((line) => line !== '').join('\n');
     const resume = original && rec.devSessionId ? rec.devSessionId : undefined;
     this.startAgentSession(dev, repo, cwd, prompt, this.buildSystemAppend(dev, repo, cwd, headRef, { pr: rec.prNumber, headRef }, desk.deps), resume);
   }
@@ -3624,10 +3829,13 @@ export class Swarm {
     }
     const head = current?.headSha ?? null;
     const step = fixOutcome(rec, head, this.minutes(a), !this.limited(), current?.checks ?? null);
+    const noChange = noChangeReason(result.text);
+    // The answer drops (some of) the manager's request: theirs to decide, whatever the head did meanwhile (GitHub couldn't
+    // say, or someone moved it), told about commits QA hasn't seen or that couldn't be checked for.
+    if (rec.fixReason === 'manager' && noChange != null) return this.noChangeToManager(a, repo, rec, noChange, head == null ? 'unknown' : step.pushed ? 'moved' : 'unmoved');
     if (!step.pushed && head) {
       // Asked once to push or say why nothing needs to change, before it counts as a strike.
       const key = `${repo.id}#${rec.prNumber}`;
-      const noChange = noChangeReason(result.text);
       const next = unpushedFix(rec, head, { nudged: this.fixNudged.has(key), noChange, counts: !this.limited() });
       if (next.do === 'retest') {
         this.fixNudged.delete(key);
@@ -3637,12 +3845,13 @@ export class Swarm {
         this.toast('info', `${a.name} says PR #${rec.prNumber} needs no change; QA re-tests it`);
         return;
       }
+      if (next.do === 'needs-human' && noChange != null) return this.noChangeToManager(a, repo, rec, noChange);
       if (next.do === 'nudge') {
         this.fixNudged.add(key);
         a.status = 'done';
         this.appendLog(a, [{ kind: 'system', text: `No new commits were pushed for PR #${rec.prNumber}; asking ${a.name} once more.` }]);
         // message() starts the session before its first await, so the scheduler can't hand this developer other work first.
-        void this.message(a.id, noPushNudge(rec.prNumber, repo.defaultBranch)).catch(() => {
+        void this.message(a.id, noPushNudge(rec.prNumber, repo.defaultBranch, rec.fixReason === 'manager')).catch(() => {
           if (rec.status !== 'fixing') return;
           this.unpushed(a, repo, rec, step);
           this.emitAgent(a);
@@ -3665,6 +3874,28 @@ export class Swarm {
             ? `${a.name} re-ran the failed checks on PR #${rec.prNumber}; QA re-tests it`
             : `${a.name} pushed fixes for PR #${rec.prNumber}; QA round ${rec.round} is queued`,
     );
+  }
+
+  /**
+   * A developer's NO CHANGE NEEDED on changes the manager asked for goes straight to the manager: no CEO triage.
+   * head: whether the PR has commits since the request, which QA hasn't seen (a Merge anyway would ship them), or
+   * GitHub couldn't say.
+   */
+  private noChangeToManager(agent: PersistedAgent, repo: PersistedRepo, rec: QaRecord, noChange: string, head: 'moved' | 'unknown' | 'unmoved' = 'unmoved') {
+    const unseen =
+      head === 'moved'
+        ? "; the PR has new commits since the request, which QA hasn't seen"
+        : head === 'unknown'
+          ? "; GitHub couldn't say whether the PR has new commits since the request, which QA wouldn't have seen"
+          : '';
+    const reason = noChange.replace(/[.!\s]+$/, '') + unseen;
+    this.fixNudged.delete(`${repo.id}#${rec.prNumber}`);
+    agent.status = 'done';
+    this.appendLog(agent, [{ kind: 'done', text: `✔ No change needed for PR #${rec.prNumber}: ${reason}. The manager decides.` }]);
+    debugLog('refine', 'developer says no change needed', { repo: repo.fullName, pr: rec.prNumber, head });
+    this.setQa(rec, { status: 'needs-human', sessionFailures: 0, mergeNote: `the developer says no change is needed${unseen}`, stuckWhy: `the developer says no change is needed: ${reason}`, devSessionId: agent.sessionId ?? rec.devSessionId });
+    this.escalate(rec, null);
+    this.toast('info', `${agent.name} says PR #${rec.prNumber} needs no change; it needs you`);
   }
 
   /** A fix that pushed nothing counts as a failed session (fixOutcome's step). */
@@ -3808,6 +4039,8 @@ export class Swarm {
   private scheduleOffset = 0;
   private issueFailures = new Map<string, number>(); // `${repoId}#${issue}` → failed sessions on it
   private nudged = new Set<string>(); // `${repoId}#${issue}`: its agent was asked once to finish the missing PR
+  private mergingPrs = new Map<string, string>(); // `${repoId}#${pr}`: GitHub is merging it now (auto-merge or the manager's Merge) or the office updating its branch: MERGING_PR or updatingPr
+  private prFilesSeen = new Map<string, { sha: string; files: string[]; verdict?: { inputs: string; reason: string | null } }>(); // `${repoId}#${pr}`: its changed files at that head, for merge holds
   private fixNudged = new Set<string>(); // `${repoId}#${pr}`: its fix session was asked once to push or say why not
   private pausedUntil = 0; // Claude's usage limit was hit: nothing new starts before this
   private pacingUntil = 0; // Claude warned about usage: new issues are paced until this
@@ -4568,21 +4801,23 @@ export class Swarm {
   }
 
   /** The stuck PR a triage tool names; refused unless it is on the current triage job's floor (see checkTriageTarget). */
-  private async triageTarget(x: { floor: number; pr: number }) {
+  private async triageTarget(target: { floor: number; pr: number }) {
     const job = this.state.ceo.job;
-    const jobFloor = job?.kind === 'triage' ? (this.state.repos.find((r) => r.id === job.repoId)?.floor ?? null) : null;
-    const repo = this.state.repos.find((r) => r.floor === x.floor);
-    const pr = Number(x.pr);
-    const listed = repo ? this.repoRt.get(repo.id)?.pulls.find((p) => p.number === pr) : undefined;
+    const jobFloor = job?.kind === 'triage' ? (this.state.repos.find((jobRepo) => jobRepo.id === job.repoId)?.floor ?? null) : null;
+    const repo = this.state.repos.find((candidate) => candidate.floor === target.floor);
+    const pr = Number(target.pr);
+    const listed = repo ? this.repoRt.get(repo.id)?.pulls.find((pull) => pull.number === pr) : undefined;
     // The last sync may be a minute old and doesn't list closed PRs: ask GitHub about this one.
-    const pull = repo && x.floor === jobFloor ? await this.backend.prDetails(repo.fullName, pr).catch(() => listed) : listed;
-    const rec = repo ? this.state.qa.find((q) => q.repoId === repo.id && q.prNumber === pr) : undefined;
-    checkTriageTarget({ jobFloor, floor: x.floor, pr, pull, status: rec?.status });
-    return { repo: repo!, rec: rec!, listed };
+    const fresh = repo && target.floor === jobFloor ? await this.backend.prDetails(repo.fullName, pr).catch(() => null) : null;
+    const rec = repo ? this.state.qa.find((record) => record.repoId === repo.id && record.prNumber === pr) : undefined;
+    checkTriageTarget({ jobFloor, floor: target.floor, pr, pull: fresh ?? listed, status: rec?.status });
+    // Only a head read just now: a cached one can be stale, and checkQaRetry would take it for the requested changes.
+    return { repo: repo!, rec: rec!, listed, head: fresh?.headSha ?? null };
   }
 
   private async triageRetryQa(x: { floor: number; pr: number }) {
-    const { repo, rec } = await this.triageTarget(x);
+    const { repo, rec, head } = await this.triageTarget(x);
+    checkQaRetry(rec, head);
     await this.sendToQa(repo.id, rec.prNumber);
     return `PR #${rec.prNumber} is queued for QA round ${rec.round}.`;
   }
@@ -4596,15 +4831,19 @@ export class Swarm {
   }
 
   private async triageRerunChecks(x: { floor: number; pr: number }) {
-    const { repo, rec, listed } = await this.triageTarget(x);
+    const { repo, rec, listed, head } = await this.triageTarget(x);
+    checkQaRetry(rec, head); // with a manager request pending it always ends in sendToQa
     const runIds = failedRunIds(listed?.failedChecks ?? []);
     if (!listed || !runIds.length) {
       const failed = listed?.failedChecks.map((c) => c.name) ?? [];
       throw new HttpError(409, `PR #${rec.prNumber} has no failed GitHub Actions runs to re-run${failed.length ? ` (${failed.join(', ')} can't be re-run from here)` : ''}.`);
     }
+    this.refuseWhileMerging(repo.id, rec.prNumber); // before GitHub re-runs anything: the manager's Merge anyway is on it
     await this.backend.rerunFailedJobs(repo.fullName, runIds);
     const runs = `${runIds.length} failed run${runIds.length === 1 ? '' : 's'}`;
-    if (rec.passedSha && rec.passedSha === listed.headSha) {
+    if (rec.status !== 'needs-human' || this.mergingPrs.has(`${repo.id}#${rec.prNumber}`)) return `Re-running ${runs} on PR #${rec.prNumber}. The manager decided on it meanwhile, so it stays as they left it.`;
+    // A pending manager request keeps the old passedSha, but that pass no longer clears the PR to merge.
+    if (rec.passedSha && rec.passedSha === listed.headSha && rec.fixReason !== 'manager') {
       // QA signed off on this commit: the merge gate waits for the re-run and merges if it goes green.
       this.setQa(rec, { status: 'passed', rerunSha: listed.headSha, rerunAt: Date.now(), pendingSince: null, mergeNote: 're-running a failed check' });
       return `Re-running ${runs} on PR #${rec.prNumber}. QA passed this commit, so it merges if they go green.`;

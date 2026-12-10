@@ -1,8 +1,10 @@
 import { useMemo, useState } from 'react';
 import { api } from '../api';
 import { agentsOnRepo, kanbanFor, useStore, type Agent, type KanbanCard, type KanbanColumns } from '../store';
+import { REQUEST_CHANGES_NOTE_MAX, requestChangesNoteProblem } from '../../../shared/message';
 import type { RepoView } from '../../../shared/types';
-import { confirmDialog } from './Confirm';
+import { changeDrafts, sendChangeDraft } from './changeDrafts';
+import { CONFIRM_PROBLEM_ID, confirmDialog, useConfirmProblem } from './Confirm';
 import { Panel } from './Panel';
 
 /** Who has the card; "QA" while they're testing it. */
@@ -82,6 +84,31 @@ function QaLink({ card }: { card: KanbanCard }) {
   );
 }
 
+const tooLong = (note: string) => note.trim().length > REQUEST_CHANGES_NOTE_MAX;
+
+/** The note box: several lines, no maxLength to clip a paste; over the limit it is marked, and confirming refuses it. */
+function ChangesNote({ draftKey }: { draftKey: string }) {
+  const [over, setOver] = useState(() => tooLong(changeDrafts.get(draftKey) ?? ''));
+  const problem = useConfirmProblem();
+  return (
+    <label className="field">
+      <span>Changes you want (required)</span>
+      <textarea
+        rows={6}
+        defaultValue={changeDrafts.get(draftKey)}
+        aria-invalid={over || problem != null}
+        aria-describedby={problem ? CONFIRM_PROBLEM_ID : undefined}
+        placeholder="e.g. use three columns on wide screens"
+        ref={(el) => void (el && setTimeout(() => el.focus(), 0))}
+        onChange={(event) => {
+          changeDrafts.set(draftKey, event.target.value);
+          setOver(tooLong(event.target.value));
+        }}
+      />
+    </label>
+  );
+}
+
 /** What a card can do, shared by the 3D console's board and the dashboard's: REST calls with their questions, one at a time per card. */
 export function useCardActions(repoId: string, defaultBranch: string) {
   const [pending, setPending] = useState<string | null>(null);
@@ -130,6 +157,23 @@ export function useCardActions(repoId: string, defaultBranch: string) {
     });
     if (ok) void act(c.key, () => api.sendBack(repoId, c.number, note.trim() || undefined));
   };
+  const requestChanges = async (card: KanbanCard) => {
+    const draftKey = `${repoId}#${card.number}`;
+    const ok = await confirmDialog({
+      icon: '✏️',
+      title: `Request changes on PR #${card.number}?`,
+      body: (
+        <>
+          <p>QA passed it. Its author, or any free agent, makes the changes you describe, then a fresh QA round tests them before it can merge. This starts agent work.</p>
+          <ChangesNote key={draftKey} draftKey={draftKey} />
+        </>
+      ),
+      check: () => requestChangesNoteProblem(changeDrafts.get(draftKey) ?? ''),
+      multiline: true,
+      confirm: 'Request changes',
+    });
+    if (ok) void act(card.key, () => sendChangeDraft(draftKey, (note) => api.requestChanges(repoId, card.number, note)));
+  };
   const closePr = async (c: KanbanCard) => {
     const ok = await confirmDialog({
       tone: 'danger',
@@ -139,7 +183,7 @@ export function useCardActions(repoId: string, defaultBranch: string) {
     });
     if (ok) void act(c.key, () => api.closePull(repoId, c.number));
   };
-  return { pending, act, merge, sendBack, closePr };
+  return { pending, act, merge, sendBack, requestChanges, closePr };
 }
 
 export type CardActions = ReturnType<typeof useCardActions>;
@@ -147,7 +191,7 @@ export type CardActions = ReturnType<typeof useCardActions>;
 /** The buttons and notes at the foot of a card, for every column but the Backlog (whose board picks its own assign control). */
 export function CardFoot({ repo, col, card, actions }: { repo: RepoView; col: Exclude<keyof KanbanColumns, 'backlog'>; card: KanbanCard; actions: CardActions }) {
   const openOverlay = useStore((s) => s.openOverlay);
-  const { pending, act, merge, sendBack, closePr } = actions;
+  const { pending, act, merge, sendBack, requestChanges, closePr } = actions;
   const close = (
     <button className="btn btn-small btn-ghost" disabled={pending === card.key} onClick={() => void closePr(card)}>
       Close
@@ -216,6 +260,9 @@ export function CardFoot({ repo, col, card, actions }: { repo: RepoView; col: Ex
         {preview}
         <button className="btn btn-small btn-good" disabled={pending === card.key || pr?.isDraft} onClick={() => merge(card)}>
           Merge
+        </button>
+        <button className="btn btn-small" disabled={pending === card.key} title="Hand it to its author, or any free agent, with the changes you describe; QA tests it again before it can merge" onClick={() => void requestChanges(card)}>
+          Request changes
         </button>
         {close}
       </div>
