@@ -251,7 +251,8 @@ describe('the 3D set', () => {
 });
 
 describe('no file outside the 3D set imports the 3D code', () => {
-  it('imports world/, photo/, three or @react-three only from the 3D set', () => {
+  // Reads every source file: seconds on Windows under load, where opening each file is slow.
+  it('imports world/, photo/, three or @react-three only from the 3D set', { timeout: 60_000 }, () => {
     const offenders: string[] = [];
     for (const file of allFiles) {
       if (inThreeD(file) || inList(file, TEST_BRIDGES)) continue;
@@ -307,7 +308,7 @@ describe('nothing the pocket or the dashboard loads reaches the 3D code', () => 
     expect(roots.length).toBeGreaterThan(1);
   });
 
-  it('reaches no 3D file and no 3D library from pocket/Pocket.tsx or dashboard/', () => {
+  it('reaches no 3D file and no 3D library from pocket/Pocket.tsx or dashboard/', { timeout: 60_000 }, () => {
     const parent = reach(roots);
     const problems: string[] = [];
     for (const file of parent.keys()) {

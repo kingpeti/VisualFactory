@@ -96,7 +96,8 @@ describe('notification secrets', () => {
     expect(Object.keys(n.channelsView().webhooks)).toEqual(['ntfy']);
   });
 
-  it('are never handled by the browser code', () => {
+  // Reads every file under client/ (~550): seconds on Windows under load, where opening each file is slow.
+  it('are never handled by the browser code', { timeout: 60_000 }, () => {
     // The client gets hints over REST and the websocket; nothing under client/ may read the server's secrets files or import its code.
     const root = path.resolve(import.meta.dirname, '..', 'client');
     const files = (fs.readdirSync(root, { recursive: true }) as string[]).filter((f) => /\.(tsx?|js|html|json|webmanifest)$/.test(f));
@@ -176,10 +177,12 @@ describe('the notifier', () => {
     expect(posts[0].headers).toMatchObject({ 'Content-Encoding': 'aes128gcm' });
     expect(Buffer.isBuffer(posts[0].body) && posts[0].body.includes(Buffer.from('Floor 2'))).toBe(false); // encrypted
     expect(n.channelsView().pushDevices).toBe(1);
-    // Kept on disk across a restart, with the same keys.
+    // Kept on disk across a restart, with the same keys. The write that forgets the gone device may still be under way.
     const again = notifier(dir, () => 201).n;
-    await again.init();
-    expect(again.channelsView().pushDevices).toBe(1);
+    await vi.waitFor(async () => {
+      await again.init();
+      expect(again.channelsView().pushDevices).toBe(1);
+    });
     expect((await again.pushKey()).publicKey).toBe((await n.pushKey()).publicKey);
   });
 
