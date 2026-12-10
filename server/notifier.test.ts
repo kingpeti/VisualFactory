@@ -177,10 +177,12 @@ describe('the notifier', () => {
     expect(posts[0].headers).toMatchObject({ 'Content-Encoding': 'aes128gcm' });
     expect(Buffer.isBuffer(posts[0].body) && posts[0].body.includes(Buffer.from('Floor 2'))).toBe(false); // encrypted
     expect(n.channelsView().pushDevices).toBe(1);
-    // Kept on disk across a restart, with the same keys.
+    // Kept on disk across a restart, with the same keys. The write that forgets the gone device may still be under way.
     const again = notifier(dir, () => 201).n;
-    await again.init();
-    expect(again.channelsView().pushDevices).toBe(1);
+    await vi.waitFor(async () => {
+      await again.init();
+      expect(again.channelsView().pushDevices).toBe(1);
+    });
     expect((await again.pushKey()).publicKey).toBe((await n.pushKey()).publicKey);
   });
 
