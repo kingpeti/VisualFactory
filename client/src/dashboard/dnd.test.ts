@@ -117,6 +117,11 @@ describe('PRs', () => {
     expect(dropAction(prCard(5, 'failed'), 'qa', agent(), ctx())).toEqual({ kind: 'none', reason: 'failed QA' });
   });
 
+  it('says the manager asked for changes, not that QA failed', () => {
+    const requested: KanbanCard = { ...prCard(5), qa: { ...qaRec(5, 'failed'), managerRequested: true } };
+    expect(dropAction(requested, 'qa', agent(), ctx())).toEqual({ kind: 'none', reason: 'you requested changes' });
+  });
+
   it('sends a Ready (passed) PR for another round', () => {
     for (const status of FREE) {
       expect(dropAction(prCard(5, 'passed'), 'ready', agent({ status }), ctx())).toEqual({ kind: 'qa', agentId: 'ada', pr: 5 });
