@@ -102,6 +102,7 @@ import type {
   RepoView,
   ServerEvent,
   SwarmSettings,
+  UpstreamDrift,
   UsageView,
   UsageWarningView,
   WorldSnapshot,
@@ -527,6 +528,7 @@ export class Swarm {
       setupDone: false,
       tutorialStep: 0,
       autoUpdate: true,
+      upstreamCheck: false,
       pacingSessions: DEFAULT_PACING_SESSIONS,
       trimIdleDesksMin: DEFAULT_TRIM_IDLE_MIN,
       voice: { ...DEFAULT_VOICE },
@@ -600,6 +602,7 @@ export class Swarm {
   private logSeq = 1;
   private previews: Previews;
   private officeHead: string | null = null; // the commit the office runs (null: not a git checkout, so no self-update)
+  private upstreamDrift: UpstreamDrift | null = null; // the manager's last upstream Check now, kept until a restart
   private officeUpdate = {
     behind: 0,
     requested: false,
@@ -3970,6 +3973,7 @@ export class Swarm {
     if (typeof patch.setupDone === 'boolean') s.setupDone = patch.setupDone;
     if (patch.tutorialStep !== undefined) s.tutorialStep = Math.max(-1, Math.round(Number(patch.tutorialStep)) || 0);
     if (typeof patch.autoUpdate === 'boolean') s.autoUpdate = patch.autoUpdate;
+    if (typeof patch.upstreamCheck === 'boolean') s.upstreamCheck = patch.upstreamCheck;
     if (patch.pacingSessions !== undefined) s.pacingSessions = clampPacingSessions(patch.pacingSessions);
     if (patch.trimIdleDesksMin !== undefined) {
       s.trimIdleDesksMin = clampTrimIdleMin(patch.trimIdleDesksMin);
@@ -4327,7 +4331,7 @@ export class Swarm {
     const d = drainDecision(input);
     const until = u.postponedUntil ? new Date(u.postponedUntil).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
     const detail = d.state === 'failed' ? u.failed : d.state === 'waiting' ? `Postponed until ${until}, or until a newer commit lands.` : null;
-    return { state: d.state, behind: input.behind, launcher: input.launcher, drainingSince: u.drainingSince ?? d.drainingSince, running: input.running, detail };
+    return { state: d.state, behind: input.behind, launcher: input.launcher, drainingSince: u.drainingSince ?? d.drainingSince, running: input.running, detail, ...(this.upstreamDrift && { upstream: this.upstreamDrift }) };
   }
 
   private emitOfficeUpdate() {
@@ -4430,6 +4434,25 @@ export class Swarm {
     else Object.assign(u, { requested: false, postponedUntil: Date.now() + POSTPONE_MS, postponedBehind: u.behind });
     this.officeUpdateTick();
     setTimeout(() => this.schedule(), 200);
+    return this.officeUpdateView();
+  }
+
+  /**
+   * The manager's Check now (#2): how far the office's GitHub repo is behind the repo it was forked from. GitHub is
+   * asked only here, never while the check is off, and nothing is fetched or merged.
+   */
+  async checkUpstream(): Promise<OfficeUpdateView> {
+    if (this.state.settings.upstreamCheck !== true) throw new HttpError(409, 'Turn on the upstream check first.');
+    if (!this.officeHead) throw new HttpError(409, "The office doesn't run from a git checkout, so it has no upstream to compare with.");
+    try {
+      this.upstreamDrift = await this.backend.office.upstreamDrift();
+    } catch (error) {
+      const why = (error instanceof Error ? error.message : String(error)).split('\n')[0].slice(0, 200);
+      console.warn(`[upstream] check failed: ${why}`);
+      this.upstreamDrift = { checkedAt: Date.now(), ok: false, behind: 0, text: `Couldn't check upstream: ${why}`, url: null };
+    }
+    debugLog('upstream', 'checked', this.upstreamDrift);
+    this.emitOfficeUpdate();
     return this.officeUpdateView();
   }
 
