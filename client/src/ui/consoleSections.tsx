@@ -281,7 +281,13 @@ function UpstreamDriftRow({ drift }: { drift?: UpstreamDrift }) {
   const [busy, setBusy] = useState(false);
   const check = () => {
     setBusy(true);
-    void attempt(() => api.checkUpstream()).finally(() => setBusy(false));
+    void api
+      .checkUpstream()
+      .catch((error: unknown) => {
+        // api() toasts the office's refusals; a request that never reached it would go unnoticed.
+        if (error instanceof TypeError) useStore.getState().pushToast('error', `Couldn't check upstream: the office can't be reached (${error.message})`);
+      })
+      .finally(() => setBusy(false));
   };
   // With the date: the result lasts until the office restarts, which can be days.
   const at = drift && new Date(drift.checkedAt).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });

@@ -22,6 +22,12 @@ describe('compareArgs', () => {
       '{behind: .ahead_by, url: .html_url}',
     ]);
   });
+
+  it('encodes branch names, so a # or ? in one cannot cut the compare short', () => {
+    expect(compareArgs('kingpeti/VisualFactory', 'release#1', 'leonvanzyl/cubefarm', 'dev/next?')[1]).toBe(
+      'repos/leonvanzyl/cubefarm/compare/kingpeti:VisualFactory:release%231...dev%2Fnext%3F',
+    );
+  });
 });
 
 describe('driftText', () => {

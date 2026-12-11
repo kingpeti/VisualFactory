@@ -29,7 +29,10 @@ export const forkInfoArgs = (fork: string): string[] => ['api', `repos/${fork}`,
  */
 export function compareArgs(fork: string, branch: string, upstream: string, upstreamBranch: string): string[] {
   const [owner, name] = fork.split('/');
-  return ['api', `repos/${upstream}/compare/${owner}:${name}:${branch}...${upstreamBranch}`, '--jq', '{behind: .ahead_by, url: .html_url}'];
+  // Branch names may hold # or ?, which would cut the URL short; GitHub decodes %2F in them too.
+  const base = encodeURIComponent(branch);
+  const head = encodeURIComponent(upstreamBranch);
+  return ['api', `repos/${upstream}/compare/${owner}:${name}:${base}...${head}`, '--jq', '{behind: .ahead_by, url: .html_url}'];
 }
 
 /** "kingpeti/VisualFactory main is 3 commits behind leonvanzyl/cubefarm main", or that it's up to date with it. */
