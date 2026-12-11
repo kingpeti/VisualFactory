@@ -364,6 +364,7 @@ export interface SwarmSettings {
   setupDone: boolean; // the first-run setup wizard has been completed or skipped
   tutorialStep: number; // index of the current tutorial step; -1 when finished or skipped
   autoUpdate?: boolean; // update the office itself once it's quiet (absent on servers without self-update)
+  upstreamCheck?: boolean; // offer Check now for the office's upstream drift (#2); off unless the manager turns it on
   pacingSessions: number; // after Claude warns about usage, new issues start only while fewer sessions than this run
   trimIdleDesksMin: number; // a desk idle this many minutes loses its node_modules and build output; 0 = never
   voice: VoiceSettings;
@@ -544,6 +545,16 @@ export interface OfficeUpdateView {
   drainingSince: number | null;
   running: number; // sessions still running
   detail: string | null;
+  upstream?: UpstreamDrift; // the manager's last Check now, if any since the office started
+}
+
+/** How far the office's GitHub repo was behind the repo it was forked from, when the manager last asked (#2). */
+export interface UpstreamDrift {
+  checkedAt: number;
+  ok: boolean; // false: the check failed, and text says why
+  behind: number; // upstream commits not in the fork's default branch
+  text: string; // "kingpeti/VisualFactory main is 3 commits behind leonvanzyl/cubefarm main", or why it couldn't tell
+  url: string | null; // GitHub's page of the upstream commits the fork lacks
 }
 
 /**
