@@ -11,6 +11,7 @@ import type { LocalFolder } from './workspace.ts';
 import { HOME_DIR, type DemoScale } from './config.ts';
 import { DAY_MS, emptyHistory, HOUR_MS, prune, startOfDay, type OpsHistory } from './metrics.ts';
 import { takeLastUpdate, underLauncher, type OfficeHost } from './officeUpdate.ts';
+import { driftText } from './upstreamDrift.ts';
 import type { UsageWarning } from './pacing.ts';
 import { VoiceApiError, type VoiceApi } from './voice.ts';
 import type { WeatherApi } from './weather.ts';
@@ -924,6 +925,7 @@ export function createDemoBackend(scale: DemoScale | null = null): Backend {
 const OFFICE_REPO = 'demo-co/pixel-todo';
 const DEMO_HEAD = `0ff1ce5${'0'.repeat(33)}`;
 const lastFakeUpdate = { to: '', commits: 0 };
+let demoDriftChecks = 0;
 const demoOffice: OfficeHost = {
   launcher: underLauncher() || process.env.SWARM_DEMO_LAUNCHER === '1',
   head: async () => DEMO_HEAD,
@@ -937,6 +939,11 @@ const demoOffice: OfficeHost = {
     mergedSinceSync.set(OFFICE_REPO, 0);
     lastFakeUpdate.to = fakeSha();
     return { from, to: lastFakeUpdate.to, ok: true, installed: true, built: true, at: Date.now() };
+  },
+  // Each Check now flips between behind and caught up; there's no GitHub page to link to.
+  async upstreamDrift() {
+    const behind = demoDriftChecks++ % 2 === 0 ? 3 : 0;
+    return { checkedAt: Date.now(), ok: true, behind, text: driftText('demo-co/office', 'main', 'upstream-co/office', 'main', behind), url: null };
   },
 };
 

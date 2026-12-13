@@ -2,7 +2,8 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { HOME_DIR } from './config.ts';
 import { git } from './exec.ts';
-import type { OfficeUpdateState } from '../shared/types.ts';
+import { upstreamDrift } from './upstreamDrift.ts';
+import type { OfficeUpdateState, UpstreamDrift } from '../shared/types.ts';
 
 // The office updating itself (#37). The server only decides when: it drains (starts nothing new, lets running
 // sessions finish) and then hands the update to the launcher (scripts/office.mjs), which pulls, installs, builds and
@@ -126,6 +127,8 @@ export interface OfficeHost {
   takeLastUpdate(): Promise<LastUpdate | null>;
   /** Hand the drained office to the launcher, which restarts it (resolves null). The demo resolves with a fake result. */
   update(from: string): Promise<LastUpdate | null>;
+  /** How far the office's GitHub repo is behind the one it was forked from (#2), only on the manager's Check now. */
+  upstreamDrift(): Promise<UpstreamDrift>;
 }
 
 const OFFICE_DIR = path.resolve(import.meta.dirname, '..');
@@ -145,4 +148,5 @@ export const realOffice: OfficeHost = {
     await new Promise<void>((resolve, reject) => process.send!({ type: 'office:update', from }, undefined, {}, (err) => (err ? reject(err) : resolve())));
     return null;
   },
+  upstreamDrift: () => upstreamDrift(OFFICE_DIR),
 };

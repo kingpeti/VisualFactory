@@ -7,7 +7,7 @@ import { TeamStats } from './TeamStats';
 import { api } from '../api';
 import { PreviewPill, PreviewSettings } from './AppViewer';
 import { agentsOnRepo, pendingRequests, useStore, type Agent } from '../store';
-import { CEO_ID, DEFAULT_MAX_AGENTS, FLOOR_SEATS, type AgentCli, type EffortLevel, type OfficeUpdateView, type RepoView } from '../../../shared/types';
+import { CEO_ID, DEFAULT_MAX_AGENTS, FLOOR_SEATS, type AgentCli, type EffortLevel, type OfficeUpdateView, type RepoView, type UpstreamDrift } from '../../../shared/types';
 import { messageProblem } from '../../../shared/message';
 import { CLAUDE_MODELS, modelSuggestions } from '../../../shared/models';
 import { CliOptions, CliSelect, cliName, EFFORTS, EffortSelect, LookSelect, ModelInput, NameInput, PromptPreview } from './AgentSettings';
@@ -270,7 +270,48 @@ function OfficeRow({ update }: { update: OfficeUpdateView }) {
           <input type="checkbox" checked={autoUpdate} onChange={(e) => void attempt(() => api.updateSettings({ autoUpdate: e.target.checked }))} /> Update automatically
         </label>
       )}
+      <UpstreamDriftRow drift={update.upstream} />
     </div>
+  );
+}
+
+/** The upstream drift check (#2, docs/fork.md): off unless the manager turns it on, and GitHub is asked only on Check now. */
+function UpstreamDriftRow({ drift }: { drift?: UpstreamDrift }) {
+  const on = useStore((s) => s.settings.upstreamCheck === true);
+  const [busy, setBusy] = useState(false);
+  const check = () => {
+    setBusy(true);
+    void api
+      .checkUpstream()
+      .catch((error: unknown) => {
+        // api() toasts the office's refusals; a request that never reached it would go unnoticed.
+        if (error instanceof TypeError) useStore.getState().pushToast('error', `Couldn't check upstream: the office can't be reached (${error.message})`);
+      })
+      .finally(() => setBusy(false));
+  };
+  // With the date: the result lasts until the office restarts, which can be days.
+  const at = drift && new Date(drift.checkedAt).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  return (
+    <>
+      <label className="toggle" title="Offer Check now, which compares this office's GitHub repo with the one it was forked from. It never fetches or merges anything.">
+        <input type="checkbox" checked={on} onChange={(e) => void attempt(() => api.updateSettings({ upstreamCheck: e.target.checked }))} /> Check upstream drift
+      </label>
+      {on && (
+        <div className="row wrap">
+          <span className={`grow small ${drift && !drift.ok ? 'office-state-bad' : 'muted'}`} role="status">
+            {drift ? `${drift.text} (checked at ${at}).` : 'Not checked yet.'}
+          </span>
+          {drift?.url && drift.behind > 0 && (
+            <a className="small" href={drift.url} target="_blank" rel="noreferrer">
+              See the commits
+            </a>
+          )}
+          <button className="btn btn-small btn-ghost" disabled={busy} title="Ask GitHub how far this office's repo is behind its upstream" onClick={check}>
+            Check now
+          </button>
+        </div>
+      )}
+    </>
   );
 }
 

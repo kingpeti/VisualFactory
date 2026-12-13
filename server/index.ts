@@ -211,7 +211,9 @@ app.get('/api/agents/:id/screen', (req, res) => {
   res.end(shot.data);
 });
 
-app.patch('/api/settings', route((req) => swarm.updateSettings(req.body ?? {})));
+// The office's settings. Only upstreamCheck is checked here so far; Swarm keeps the rest's own limits.
+const settingsBody = z.looseObject({ upstreamCheck: z.boolean().optional() });
+app.patch('/api/settings', route((req) => swarm.updateSettings(parse(settingsBody, req.body ?? {}))));
 
 // Phone messages read aloud (docs/voice.md). The key goes in and never comes back out.
 const parse = <T>(schema: z.ZodType<T>, value: unknown): T => {
@@ -284,6 +286,7 @@ app.post('/api/notify/push/devices', route((req) => swarm.notifier.subscribe(req
 app.delete('/api/notify/push/devices', route((req) => swarm.notifier.unsubscribe(str(req.body?.endpoint))));
 // The office's own update: Update now / Later
 app.post('/api/office/update', route((req) => swarm.updateOffice(req.body?.action)));
+app.post('/api/office/upstream', route(() => swarm.checkUpstream()));
 // Claude's usage: resume full speed after a usage warning; in the demo, a warning or the limit on demand
 app.post('/api/usage/resume', route(() => swarm.resumeFullSpeed()));
 app.post('/api/usage/simulate', route((req) => swarm.simulateUsage(req.body?.kind)));

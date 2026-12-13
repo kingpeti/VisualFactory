@@ -120,6 +120,12 @@ export const api = {
     useStore.getState().setOfficeUpdate(u);
     return u;
   },
+  /** The upstream drift check's Check now (#2); refused while the check is off. */
+  checkUpstream: async () => {
+    const view = await call<OfficeUpdateView>('POST', '/api/office/upstream');
+    useStore.getState().setOfficeUpdate(view);
+    return view;
+  },
   /** Clears pacing after a usage warning; refused (and toasted) while paused at the limit. */
   resumeFullSpeed: () => call<UsageView>('POST', '/api/usage/resume'),
   /** The demo only: a usage warning, or the limit, as if a session had reported it. */
