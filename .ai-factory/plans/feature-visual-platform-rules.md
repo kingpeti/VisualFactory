@@ -168,7 +168,8 @@ are the planner's calls on the drafters' open points.
 - D16: OpenCode V2 scope: drop persisted V1 resume ids visibly; no model switch on resume; no effort-to-#variant
   mapping; defer step and cost forwarding (follow-up issue filed by PR 16).
 - D17: #20 waits only for #19's first PR (PR 13), not for the V2 integration.
-- D18: CEO hardening: `--strict-mcp-config` (SDK strictMcpConfig) for the CEO only; nextSession for every agent (a CLI
+- D18: CEO hardening: `--strict-mcp-config` (SDK strictMcpConfig) for the Claude CEO only (a Codex CEO keeps the
+  manager's config.toml MCP servers: a residual with a follow-up issue); nextSession for every agent (a CLI
   switch starts a fresh session unless live). Both behaviour changes are called out.
 - D19: Codex read-only sandbox on Windows 10: the manager runs the probe first (`codex -c windows.sandbox=unelevated
   sandbox ...`). If it works unattended, force unelevated for read-only and ceo on win32; otherwise hooks only, with a
@@ -192,8 +193,9 @@ are the planner's calls on the drafters' open points.
 - D26: Workflow zod schemas stay server-side; PR 8 notes it in ARCHITECTURE.md (:46, :96).
 - D27: #65: `wx` `<home>/office.lock` (pid, port, host, demo, app, token, version, startedAt); pidAlive treats EPERM as
   alive; a lock older than this boot (startedAt before now minus os.uptime, passed in so the verdict stays pure) is
-  stale whatever the pid says; fail closed on a live pid and name the file to delete; guarded stale takeover (compare
-  before rm); exit 1; demo offices too; no escape-hatch env flag; launcher and ptyHost exempt.
+  stale whatever the pid says; fail closed on a live pid and name the file to delete; the lock and the takeover guard are
+  published whole (fs.link, wx where links fail); stale takeover only while holding a guard that is judged like a lock, so
+  a live claimant keeps it however long it pauses (compare before rm; finally removes only our own guard); exit 1; demo offices too; no escape-hatch env flag; launcher and ptyHost exempt.
 - D28: No route-level harness for index.ts in M2; pure tests plus loopback adapter tests plus demo checks.
 - D29: Hot shared docs (README.md:153, docs/how-it-works.md Safety model, CLAUDE.md SAFETY and code map,
   docs/cloud.md:58, docs/fork.md ledger): each PR edits only its own sentence or appends its own ledger row; PR 11 owns
@@ -604,34 +606,47 @@ PR: `feat(office): allow one office per SWARM_HOME`. Closes #65. Branch `feature
   `startedAt` is before `bootMs` (this boot's start, `now - os.uptime() * 1000`, passed in by the caller so the function stays pure) is
   'stale' whatever the pid says, since Windows reuses pids quickly after a reboot or power loss; otherwise parsed, pid !== selfPid and
   alive is 'held'; unparsable and younger than graceMs is 'starting' (an office between its wx create and its write); a dead pid, our own
-  pid (reused) or unparsable and old is 'stale'. `guardStale(mtimeMs, now, graceMs = 10_000)`. `refusalMessage(holder, home, file)`: `Another office is
+  pid (reused) or unparsable and old is 'stale'. The takeover guard (Task 18) is judged by lockVerdict too, never by age
+  alone. `refusalMessage(holder, home, files: string[])`: `Another office is
   using <path.resolve(home)>: http://<localAddress(host)>:<port> (pid N, started <ISO>, demo, from <app>). Stop it, or start this one
-  with its own SWARM_HOME. If no office is running there, delete <file>.` No URL for port 0, no "demo" for a real office; holder null
-  gives "Another office is starting on <home>" with the same advice.
+  with its own SWARM_HOME. If no office is running there, delete <files joined with ' and '>.` No URL for port 0, no "demo" for a real
+  office; holder null gives "Another office is starting on <home>" with the same advice (the lock, plus the guard when one blocked us).
   Tests: pidAlive with an injected kill (returns, ESRCH, EPERM, EINVAL); parse ('', '{', '{"pid":"x"}', no token or no startedAt give null; a
   full lock parses); every verdict row, including pid alive but `startedAt` before `bootMs` gives 'stale', and `startedAt` after it with
-  a live pid still 'held'; guardStale at 9.9 s and 10.1 s; the message carries the URL (0.0.0.0 becomes 127.0.0.1, IPv6 bracketed),
+  a live pid still 'held'; the message carries the URL (0.0.0.0 becomes 127.0.0.1, IPv6 bracketed),
   pid, demo, app and the resolved lock path, and no URL for port 0.
   Logging: none (pure).
 
 - [ ] Task 18: Claim, take over and release. (depends on 17) (#65)
   Files: `server/officeLock.ts` (edit), `server/officeLock.test.ts` (edit).
   `claimOffice(home, info, deps?: Partial<ClaimDeps>)` resolves to `{ ok: true; release: () => void; tookOver: OfficeLock | null }` or
-  `{ ok: false; holder: OfficeLock | null; message: string }`; `ClaimDeps { pid; alive; now; uptime; token; sleep; graceMs; boundMs; stepMs }`
-  default to process.pid, pidAlive, Date.now, os.uptime (seconds; each loop pass passes `bootMs: now() - uptime() * 1000` to lockVerdict), crypto.randomUUID, a setTimeout sleep, 10_000, 15_000 and 150. A loop bounded by boundMs:
-  1) mkdir home recursive, then `fs.writeFile(lock, json, { flag: 'wx' })` with startedAt and our token: success claims; EEXIST goes to 2;
-  EPERM/EBUSY (antivirus, delete-pending on FAT/SMB) sleeps and retries; any other error throws (the office must not start).
+  `{ ok: false; holder: OfficeLock | null; message: string }`; `ClaimDeps { pid; alive; now; uptime; token; sleep; link; onStaleCheck; graceMs; boundMs; stepMs }`
+  default to process.pid, pidAlive, Date.now, os.uptime (seconds; each loop pass passes `bootMs: now() - uptime() * 1000` to lockVerdict), crypto.randomUUID, a setTimeout sleep, fs.promises.link, a no-op (a test hook run between the final byte check and the rm), 10_000, 15_000 and 150. A loop bounded by boundMs:
+  1) mkdir home recursive; write our JSON (startedAt, our token) to `office.lock.<token>.tmp` and `link` it to the lock, so the lock
+  never exists half-written (rm the temp in finally); where links fail (EPERM, ENOTSUP, EXDEV: FAT, some SMB shares) fall back to
+  `fs.writeFile(lock, json, { flag: 'wx' })`. Success claims; EEXIST goes to 2; EPERM/EBUSY on the wx fallback (antivirus,
+  delete-pending on FAT/SMB) sleeps and retries; any other error throws (the office must not start).
   2) Read the text and mtime (ENOENT: back to 1); 'held' is refused with the holder; 'starting' sleeps, refused with holder null at the bound.
-  3) 'stale': create `office.lock.takeover` with wx (EEXIST: rm it when guardStale, else sleep; then back to 1); holding it, re-read the
-  lock and rm it (`maxRetries: 3`) only when its text is byte-identical to the text judged stale; rm the guard in finally; back to 1,
-  where the wx create picks the one winner. Never rewrite the lock by rename (EPERM on Windows while a reader holds it open).
+  3) 'stale': create the guard `office.lock.takeover` the same way as the lock (our JSON, link with the wx fallback). EEXIST: read the
+  guard and judge it with lockVerdict like a lock (same bootMs, alive and graceMs): rm it only when 'stale' (its claimant died or
+  predates this boot, or it is unparsable and old); 'held' or 'starting' sleeps; then back to 1. A claimant that is alive keeps its
+  guard however long it pauses, and only a guard holder removes a lock, so nothing can replace the lock between our final check and
+  our rm. Holding our guard, re-read the lock, run `onStaleCheck`, and rm the lock (`maxRetries: 3`) only when its text is
+  byte-identical to the text judged stale. finally: re-read the guard and rm it only when it parses with our token. Back to 1, where the
+  link (or wx) create picks the one winner. At the bound a guard still held refuses with holder null, and the message names the guard
+  file as well. Never rewrite the lock by rename (EPERM on Windows while a reader holds it open).
   `release()` is synchronous and idempotent: readFileSync, parse, and only when the token is ours `rmSync(lock, { force: true, maxRetries: 3 })`;
   otherwise leave it (someone took over). A failed rm is a console.warn.
   Tests (real fs in `fs.mkdtemp(path.join(os.tmpdir(), 'officelock-'))`, removed with maxRetries; sleep via setImmediate, small grace and
   bound): empty home gives a lock with our pid and token, release removes it, a release after the token changed leaves it, a second release
   is a no-op; a live holder is refused with holder.port and the file untouched; an unparsable lock waits while young and is taken over once
   old; a lock with a live pid but `startedAt` before the injected boot time (`uptime` large) is taken over (the other fixtures inject a boot
-  earlier than their `startedAt`); a bound below the grace refuses as starting; a guard aged 11 s with `fs.utimes` is removed and the claim succeeds; two concurrent
+  earlier than their `startedAt`); a bound below the grace refuses as starting; the lock is complete when it appears and no temp file is
+  left; with `link` failing EPERM the wx fallback claims; a guard naming a dead pid is removed and the claim succeeds; a guard naming a
+  live pid is left alone even when aged 11 s with `fs.utimes`, and the claim refuses at the bound naming the guard; an unparsable guard
+  aged 11 s is removed; a guard whose token is not ours survives our finally; the paused-takeover schedule: claimant A holds the guard
+  and pauses in `onStaleCheck` while claimant B (alive to A) runs to its bound, and B removes neither the guard nor the lock; A then
+  resumes, removes the stale lock and claims; two concurrent
   claims (pids 1001 and 1002, alive to each other) on a stale lock give exactly one ok, the other naming the winner. Acceptance with a real
   process: spawn `process.execPath` with `-e` and an idle timer (`windowsHide: true`), write a lock naming its pid, kill the tree
   (`taskkill /PID <pid> /T /F` on win32, SIGKILL elsewhere), await 'exit': the next claim takes over and `tookOver.pid` is that pid.
@@ -978,8 +993,13 @@ Pure modules (D4, D9): nothing imports them until PR 11, so office behaviour doe
   headers; PowerShell `;` `|` `&&` `||`, newline, braces; cmd `&` `&&` `||` `|`. Quoting: bash single, double (backslash
   escapes) and $'..', line continuations, `#` comments; PowerShell doubled '' and backtick escapes, here-strings @'..'@ and
   @".."@; cmd double quotes and `^`. Heredoc bodies are data, including `"$(cat <<'EOF' ... EOF)"` in `git commit -m`.
-  `$(...)` or backticks inside an argument only set `dynamic[index] = true`.
-  Null for: `$(...)`, backticks or a variable in command position; eval, source, `.`, iex/Invoke-Expression,
+  A command substitution inside an argument (`$(...)` and backticks, also inside double quotes; bash `<(...)` and
+  `>(...)`; PowerShell `$(...)` in arguments and double-quoted strings) sets `dynamic[index] = true`, and its own commands
+  are split too and appended to the result, so every command the shell runs reaches the policy: `echo "$(touch x)"` gives
+  echo and touch. A substitution counts as one nesting level. The heredoc commit message gives git and cat, with the body
+  as data. `$((...))` arithmetic is not a command.
+  Null for: `$(...)`, backticks or a variable in command position; a substitution inside another one, inside `$((...))`
+  or inside a recursed `bash -c`/`cmd /c`/`pwsh -c` line; cmd `for /f` over a `('command')` set; eval, source, `.`, iex/Invoke-Expression,
   Start-Process; a shell fed a heredoc; env -S; nesting deeper than one level; unbalanced quotes; case and function
   definitions.
   Leading `NAME=value` goes to assigns; wrappers are stripped with their options: env (-u NAME to unsets), command (not
@@ -991,8 +1011,10 @@ Pure modules (D4, D9): nothing imports them until PR 11, so office behaviour doe
   Record output redirect targets (`>` `>>` `>|` `&>` `N>` `*>`); `2>&1` is not a file.
   Tests (a table per dialect, rows bound as `row`): separators and keywords; quotes; a heredoc commit message stays one
   command; `env -u GH_TOKEN git push` gives unsets ['GH_TOKEN']; `bash -lc "git push"`, `cmd /d /c "git push"`,
-  `pwsh -NoProfile -c ...` and an -EncodedCommand of `git push origin main` reach the inner git; every null case;
-  redirect targets.
+  `pwsh -NoProfile -c ...` and an -EncodedCommand of `git push origin main` reach the inner git; `echo "$(touch x)"`,
+  `` ls `rm -rf x` `` and `diff <(git show a:f) <(git show b:f)` give the outer command plus each inner one, the outer
+  argument marked dynamic; `git commit -m "$(cat <<'EOF' ... EOF)"` gives git and cat with the body as data; PowerShell
+  `Write-Output "$(Remove-Item x)"` gives both; every null case, `echo "$(echo "$(id)")"` included; redirect targets.
   Logging: none (pure).
 
 - [ ] Task 37: Policy API, kinds and paths. (depends on 36) (#17)
@@ -1058,8 +1080,9 @@ Pure modules (D4, D9): nothing imports them until PR 11, so office behaviour doe
   `officeRules.samples.ts` exports `OFFICE_RULE_SAMPLES: { command; shell; kind; allow; rule? }[]`, replayed by PRs 11, 15
   and 18 against their CLI adapters.
   Tests: replay every sample (deny rows also check the rule id); each D34 item; bash, cmd and PowerShell forms of one
-  push; tester `git merge origin/main` allowed, `git commit` denied; read-only denies `git config user.name Pat` and
-  `ls > out.txt`; ceo denies any shell.
+  push; tester `git merge origin/main` allowed, `git commit` denied; read-only denies `git config user.name Pat`,
+  `ls > out.txt` and `echo "$(touch x)"` (the inner touch); a builder's `echo "$(git push origin main)"` is R1 and its
+  heredoc `git commit -m "$(cat <<'EOF' ... EOF)"` is allowed; ceo denies any shell. The samples carry these rows.
   Logging: none (pure).
 
 - [ ] Task 39: Verify and open the PR. (depends on 38) (#17)
@@ -1609,7 +1632,7 @@ This is a hand port of francovp 625e1df + 7685466 (upstream #299) without the Op
   - Claude CEO: no Bash, Write or Edit; Grep and Glob available; `/mcp` lists only office; notes go through save_notes.
   - Record the versions (claude, codex-cli, Agent SDK) and the results in the PR body.
   PR body:
-  - Behaviour changes (D18): the CEO loads no MCP servers but the office's; a coding-agent switch starts a fresh session for every agent unless the CLI is live; the Claude CEO no longer edits files, and notes go through save_notes; a PATCH cli for the CEO now applies, and OpenCode gets a 400 until PR 17.
+  - Behaviour changes (D18): the Claude CEO loads no MCP servers but the office's (a Codex CEO still loads the manager's `~/.codex/config.toml` servers: see Residuals); a coding-agent switch starts a fresh session for every agent unless the CLI is live; the Claude CEO no longer edits files, and notes go through save_notes; a PATCH cli for the CEO now applies, and OpenCode gets a 400 until PR 17.
   - Unverified facts: Codex names office tools `mcp__office__*`; the installed Codex supports streamable-HTTP MCP via `url=`; `--allowedTools Glob Grep` is needed; `codex resume` accepts the CEO flags; the popup wording.
   - Residuals: a Codex CEO loads `~/.codex/config.toml` MCP servers; read_file shows .env files; a Codex CEO reports no cost or usage; a CEO task file is left behind after a crash.
   - Follow-ups (D31), each filed once with `gh issue create -R kingpeti/VisualFactory --label swarm:skip` and linked in the body: "Model-id guard for the CEO tools", "CEO reads secret-looking files (.env) in floor clones through read_file or Read", "Codex CEO: keep the manager's own Codex MCP servers out".
