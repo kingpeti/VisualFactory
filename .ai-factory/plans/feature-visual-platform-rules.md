@@ -262,7 +262,7 @@ PR: `fix(server): validate the merge method with zod in restInput.ts`. Refs #15.
 "Part of #15". The branch is the plan's own: its first
 commit is the plan file, `docs(aif): plan M2 platform rules`, and Tasks 1-3 follow it.
 
-- [ ] Task 1: Move parse() and messageBody into a new server/restInput.ts. (#15)
+- [x] Task 1: Move parse() and messageBody into a new server/restInput.ts. (#15)
   Files: `server/restInput.ts` (new), `server/restInput.test.ts` (new), `server/index.ts` (edit).
   Header comment: "REST request input (D-004): parse() and the zod schemas for the routes' bodies and queries.
   Server-only: zod in shared/ would ship to every browser, phones included." Imports only `zod`, `./httpError.ts`,
@@ -285,7 +285,7 @@ commit is the plan file, `docs(aif): plan M2 platform rules`, and Tasks 1-3 foll
   Logging: in parse(), `debugLog('rest', 'refused input', { fields })` and `debugLog('rest', 'dropped unknown fields',
   { fields })`, field paths only, never values.
 
-- [ ] Task 2: Validate the merge method. (depends on 1) (#15)
+- [x] Task 2: Validate the merge method. (depends on 1) (#15)
   Files: `server/restInput.ts` (edit), `server/restInput.test.ts` (edit), `server/index.ts` (edit).
   `export const mergeBody = z.object({ method: z.enum(['squash', 'merge', 'rebase']).default('squash') })`. Route
   POST /api/repos/:repo/pulls/:n/merge (index.ts:178): `swarm.mergePull(repoId(req), num(req.params.n),
@@ -296,7 +296,7 @@ commit is the plan file, `docs(aif): plan M2 platform rules`, and Tasks 1-3 foll
   'squash --admin', 5 and null are refused with 'method: Invalid option: expected one of "squash"|"merge"|"rebase"'.
   Logging: none beyond Task 1.
 
-- [ ] Task 3: Write the REST input convention down. (depends on 2) (#15)
+- [x] Task 3: Write the REST input convention down. (depends on 2) (#15)
   Files: `CLAUDE.md` (edit), `.ai-factory/rules/base.md` (edit), `.ai-factory/DESCRIPTION.md` (edit).
   CLAUDE.md Conventions :203-205: keep the REST errors sentence, drop the zod clause, and add a bullet: "REST input
   (D-004): a route with a JSON body parses it with `parse(schema, req.body)` from `server/restInput.ts`, which answers
@@ -311,7 +311,7 @@ commit is the plan file, `docs(aif): plan M2 platform rules`, and Tasks 1-3 foll
   append "; request bodies are parsed with zod through `parse()` in `server/restInput.ts` (400 `field: problem`)".
   DESCRIPTION.md :34: "zod 4 (CEO tools; REST routes through `server/restInput.ts`, D-004)".
 
-- [ ] Task 4: Verify and open the PR. (depends on 1-3)
+- [x] Task 4: Verify and open the PR. (depends on 1-3)
   Commit order: the plan file `.ai-factory/plans/feature-visual-platform-rules.md` is the branch's first commit, `docs(aif): plan M2
   platform rules` (no AI attribution); the code and doc commits of Tasks 1-3 follow it, one per task.
   Gates: `npm run typecheck`; `npx vitest run server/restInput.test.ts server/sendBack.test.ts shared/message.test.ts
