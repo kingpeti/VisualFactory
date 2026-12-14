@@ -114,6 +114,8 @@ Server (`server/`, Node + Express 5 + ws, run by tsx in development; esbuild bun
 - `qaShots.ts`: QA's screenshots of each PR's latest round, kept for the app viewer's QA panel.
 - `previewRunner.ts`: checks out, installs and runs a floor's app in its preview worktree; kills the process tree.
 - `httpError.ts`: `HttpError(status, message)`.
+- `restInput.ts`: REST input (D-004): `parse(schema, value)` (HttpError 400 `field: problem`) and the routes' zod
+  schemas; server-only.
 - `log.ts`: `debugLog(scope, message, data?)`, verbose logs printed only when `SWARM_DEBUG` turns the scope on (`1` or
   `*` for all, or a list like `merge,holds`).
 - `officeUpdate.ts`: the office's self-update: the drain decision, the launcher contract (IPC, `last-update.json`).
@@ -201,8 +203,16 @@ Client (`client/`, Vite root; React 19, R3F, drei, zustand):
   (`server/outbox.ts`). Add new state to `shared/types.ts`, the snapshot and an event, and handle it in `store.ts`'s
   `apply`. REST is for commands, not for polling state. A big company must fit `server/scale.test.ts`'s budgets.
 - REST errors: throw `HttpError(4xx, message)`; the handler in `index.ts` returns `{ error }` JSON, anything else
-  is a logged 500. Validate request bodies with zod schemas at the route (VisualFactory decision: new and touched routes
-  use zod; the remaining hand-validated routes migrate over time).
+  is a logged 500.
+- REST input (D-004): a route with a JSON body parses it with `parse(schema, req.body)` from `server/restInput.ts`,
+  which answers 400 `field: problem; ...` (`request: ...` for the body itself). Schemas live in `restInput.ts`
+  (server-only: zod in `shared/` would ship to phones) and check shape, types, enums and generous caps; user-facing
+  limits, state rules (404/409) and the tested sanitizers stay in Swarm, typed `z.unknown()` at the route. Complete
+  schemas use `z.object` (unknown keys dropped); pass `req.body ?? {}` only when every field is optional. Agent
+  callbacks (`/api/hooks`, `/api/mcp`) and raw bodies (`/api/voice/transcribe`) are outside this rule. Exception:
+  `server/sendBack.ts` keeps `requestChangesBody` and `parseSendBackNote`; there the note limits (1000 characters for
+  a send-back, 4000 for request changes) are checked in zod, with their tests in `sendBack.test.ts`. Routes #15 has
+  not reached yet still check their bodies by hand or with inline schemas.
 - CEO tools: zod input schemas, errors worded so the CEO can act on them, small outputs.
 - Windows first (the office runs on Windows):
   - build paths with `path.join` / `path.resolve`; paths may contain spaces, so pass args as arrays (`execFile`),

@@ -31,7 +31,7 @@ along the way. The existing issue -> PR -> QA -> merge loop must keep working fo
 - **Server:** Node + Express 5 + `ws`, run by `tsx` in development, bundled by esbuild into `dist-server/`
 - **Agent runtimes:** `@anthropic-ai/claude-agent-sdk`, `@lydell/node-pty`, `@xterm/headless`, `@modelcontextprotocol/sdk`, `@playwright/mcp`
 - **Client:** React 19, React Three Fiber 9, drei 10, three r186, Rapier physics, postprocessing/n8ao, zustand 5, xterm.js, Vite 8
-- **Validation:** zod 4 (CEO tools), hand validation at REST routes
+- **Validation:** zod 4 (CEO tools; REST routes through `server/restInput.ts`, D-004)
 - **Cloud agents:** `@upstash/box` (opt-in)
 - **External tooling:** `gh` CLI for all GitHub access, `git`, `npm`
 - **Database:** none; state is JSON files under `SWARM_HOME` (`state.json`, journal, secrets.json, push.json), written via temp file + rename

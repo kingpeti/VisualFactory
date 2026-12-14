@@ -25,7 +25,7 @@
 ## Error Handling
 
 - REST: throw `HttpError(status, message)`; the handler in `server/index.ts` returns `{ error }` JSON, anything else is a
-  logged 500
+  logged 500; request bodies are parsed with zod through `parse()` in `server/restInput.ts` (400 `field: problem`)
 - CLI calls go through `server/exec.ts` (`run`/`git`/`gh`): `execFile` without a shell, prompts disabled,
   `CommandError` carrying stderr and exit code
 - CEO tools: zod input schemas, errors worded so the CEO can act on them
