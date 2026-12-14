@@ -28,3 +28,6 @@ export function parse<T>(schema: z.ZodType<T>, value: unknown): T {
 
 /** A manager's message to an agent or the CEO. A generous cap here: Swarm refuses one over MESSAGE_MAX in its own words. */
 export const messageBody = z.object({ text: z.string().max(MESSAGE_MAX * 2) });
+
+/** A PR merge from the Kanban or the phone. Any other method would reach `gh pr merge` as a `--<method>` flag. */
+export const mergeBody = z.object({ method: z.enum(['squash', 'merge', 'rebase']).default('squash') });

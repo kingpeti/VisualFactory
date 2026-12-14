@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { MESSAGE_MAX } from '../shared/message.ts';
 import { HttpError } from './httpError.ts';
-import { droppedFields, messageBody, parse } from './restInput.ts';
+import { droppedFields, mergeBody, messageBody, parse } from './restInput.ts';
 
 /** The HttpError `run` throws, or a description of what happened instead. */
 const refusal = (run: () => unknown) => {
@@ -74,5 +74,20 @@ describe('messageBody', () => {
 
   it('refuses a body without text', () => {
     expect(refusal(() => parse(messageBody, {}))).toEqual({ status: 400, message: 'text: Invalid input: expected string, received undefined' });
+  });
+});
+
+describe('mergeBody', () => {
+  it('squashes by default', () => {
+    expect(parse(mergeBody, {})).toEqual({ method: 'squash' });
+  });
+
+  it.each(['squash', 'merge', 'rebase'])('passes %s', (method) => {
+    expect(parse(mergeBody, { method })).toEqual({ method });
+  });
+
+  // Each of these once reached `gh pr merge` as `--<method>`.
+  it.each(['admin', 'auto', 'disable-auto', 'body-file=x', 'squash --admin', 5, null])('refuses %j', (method) => {
+    expect(refusal(() => parse(mergeBody, { method }))).toEqual({ status: 400, message: 'method: Invalid option: expected one of "squash"|"merge"|"rebase"' });
   });
 });
