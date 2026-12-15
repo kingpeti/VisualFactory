@@ -89,6 +89,8 @@ Agents behave like the coding agents you run in your own terminal: they load you
 
 Nobody may be watching to answer a permission question, so the office approves every tool call (Claude Code through its PreToolUse hook, Codex with `--dangerously-bypass-approvals-and-sandbox`, OpenCode through its permission config). The office's workflow is in each agent's instructions, not enforced: push your own branch and open a PR, never push to the default branch, force-push or merge (the office merges after QA), and, when testing a PR, leave GitHub alone because the office posts the report. `AskUserQuestion` and plan mode stay off for Claude Code: agents decide and record their assumptions in the PR (you can still type into any agent's terminal).
 
+Other websites can't use the office through your browser. Every request and websocket must name it by an address it answers to (`localhost`, an IP address, this PC's name, a `.ts.net` name, **Office address for links** or `SWARM_ALLOWED_ORIGINS`), which stops DNS rebinding, and a browser request with another site's Origin, or Fetch Metadata saying it comes from another site, gets a 403 (following a link to a page still works). Requests with no Origin pass: agents' hooks, the CEO's office tools and scripts send none (`server/requestBoundary.ts`). It is not a sign-in: programs on this PC can still use the office, previews shown through `/preview/<port>/` share its address (#24), browsers send no Fetch Metadata over plain HTTP on a LAN (only the Origin check applies there), and another site can still show the office in a frame.
+
 Agents can do anything your own coding agent in a terminal can. Run the office where you'd run those.
 
 ## Where things live

@@ -49,4 +49,31 @@ describe('the service worker', () => {
     expect(handles('https://office.example/assets/index-abc123.js', { method: 'POST' })).toBe(false);
     expect(handles('https://fonts.googleapis.com/css2?family=Fredoka')).toBe(false);
   });
+
+  it("answers page loads with the navigation preload, so a link from another site stays a page load (the request boundary's rule)", async () => {
+    const handlers: Record<string, (e: unknown) => void> = {};
+    let preloadEnabled = false;
+    let fetched = 0;
+    const self = {
+      addEventListener: (type: string, fn: (e: unknown) => void) => (handlers[type] = fn),
+      location: { origin: 'https://office.example' },
+      registration: { navigationPreload: { enable: async () => (preloadEnabled = true) } },
+      clients: { claim: async () => undefined },
+    };
+    const caches = { keys: async () => [], open: async () => ({ match: async () => undefined }) };
+    vm.runInNewContext(serviceWorkerSource('v1'), { self, URL, caches, fetch: async () => (fetched++, 'from fetch'), Response: { error: () => null } });
+    const waits: unknown[] = [];
+    handlers.activate({ waitUntil: (work: unknown) => waits.push(work) });
+    await Promise.all(waits);
+    expect(preloadEnabled).toBe(true);
+    const navigate = (preloadResponse: unknown) => {
+      let answer: unknown;
+      handlers.fetch({ request: { url: 'https://office.example/', method: 'GET', mode: 'navigate' }, preloadResponse, respondWith: (response: unknown) => (answer = response), waitUntil: () => undefined });
+      return answer;
+    };
+    expect(await navigate(Promise.resolve('preloaded'))).toBe('preloaded');
+    expect(fetched).toBe(0);
+    expect(await navigate(Promise.resolve(undefined))).toBe('from fetch');
+    expect(fetched).toBe(1);
+  });
 });

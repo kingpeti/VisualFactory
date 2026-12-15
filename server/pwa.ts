@@ -22,9 +22,12 @@ self.addEventListener('install', (event) => {
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys()
-      .then((keys) => Promise.all(keys.filter((k) => k.startsWith('cubefarm-shell-') && k !== CACHE).map((k) => caches.delete(k))))
-      .then(() => self.clients.claim()),
+    Promise.all([
+      caches.keys().then((keys) => Promise.all(keys.filter((k) => k.startsWith('cubefarm-shell-') && k !== CACHE).map((k) => caches.delete(k)))),
+      // Page loads then reach the office as the browser's own navigation, which the request boundary lets in from other
+      // sites' links (a notification in a chat app); a fetch() from here would arrive as a cross-site non-page request.
+      self.registration.navigationPreload && self.registration.navigationPreload.enable(),
+    ]).then(() => self.clients.claim()),
   );
 });
 
@@ -44,8 +47,13 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin || url.pathname.startsWith('/api/') || url.pathname.startsWith('/ws')) return;
   if (req.mode === 'navigate') {
-    // The page: always the office's latest; this version's copy (cached when it installed) only while it can't be reached.
-    event.respondWith(fetch(req).catch(() => caches.open(CACHE).then((c) => c.match('/')).then((hit) => hit || Response.error())));
+    // The page: always the office's latest (the navigation preload, or a fetch without one); this version's copy (cached
+    // when it installed) only while it can't be reached.
+    event.respondWith(
+      Promise.resolve(event.preloadResponse)
+        .then((preloaded) => preloaded || fetch(req))
+        .catch(() => caches.open(CACHE).then((c) => c.match('/')).then((hit) => hit || Response.error())),
+    );
     return;
   }
   if (!isShell(url)) return;

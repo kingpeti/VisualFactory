@@ -161,6 +161,12 @@ describe('the notifier', () => {
     expect(quiet.posts).toEqual([]);
   });
 
+  it('reports the saved office address, empty by default', () => {
+    expect(notifier(tmpDir(), () => 200).n.officeUrl()).toBe('');
+    const saved = notifySettings(DEFAULT_NOTIFY, { officeUrl: 'https://office.example.ts.net' });
+    expect(notifier(tmpDir(), () => 200, saved).n.officeUrl()).toBe('https://office.example.ts.net/');
+  });
+
   it('pushes an encrypted note to each device and forgets one its push service says is gone', async () => {
     const dir = tmpDir();
     const { n, posts } = notifier(dir, (req) => (req.url.includes('gone') ? 410 : 201));

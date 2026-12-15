@@ -348,7 +348,7 @@ Manager gates (D15), both recorded in the PR body and both done before merge:
 1. Real CLI callbacks through the boundary. A real-mode office from a throwaway clone (own SWARM_HOME, own port, the private scratch repo `kingpeti/vf-gate-scratch`, created here once with `gh repo create kingpeti/vf-gate-scratch --private`, D15) started with `SWARM_DEBUG=boundary`: one Claude Code agent task and one CEO message that calls an office tool (`/api/mcp/:token`) log no `[boundary] refused` line (Codex notify and the OpenCode plugin too where installed). Versions and results go in the PR body.
 2. A real phone, checked by the owner (owner-only, D15) (#14's bullet "--host, phone access and previews through the gateway still work"; the curl simulation in Task 9 is not enough, because the reference implementations broke on exactly this case). A demo office (own SWARM_HOME and port, `SWARM_HOST=0.0.0.0`, `SWARM_DEBUG=boundary`) opened from a real phone through `tailscale serve --bg <port>` and through the LAN address: load the page, open a terminal tab (/ws/term), send one mutating action and open one preview through /preview/<port>/. The Host and Origin the server saw (the `[boundary] accepted` debug lines, Task 6) go in the PR body. The PR is not merged until this is recorded.
 
-- [ ] Task 5: Amend #14 and write the pure decision. (depends on PR 1) (#14)
+- [x] Task 5: Amend #14 and write the pure decision. (depends on PR 1) (#14)
   Files: `server/requestBoundary.ts` (new), `server/requestBoundary.test.ts` (new).
   D30 first: `gh issue edit 14 -R kingpeti/VisualFactory` records the scope taken (D23): Host checked on every request and upgrade (DNS
   rebinding reads /api/state, prompts and screens through GETs), originless requests allowed, Fetch Metadata cross-site/same-site refused
@@ -386,7 +386,7 @@ Manager gates (D15), both recorded in the PR body and both done before merge:
   and parseAllowedOrigins('https://a.example, http://b.lan:8080, bogus, https://c.example/path, ftp://d').
   Logging: none (pure).
 
-- [ ] Task 6: HTTP and upgrade adapters. (depends on 5) (#14)
+- [x] Task 6: HTTP and upgrade adapters. (depends on 5) (#14)
   Files: `server/requestBoundary.ts` (edit), `server/requestBoundary.test.ts` (edit).
   `requestFacts(req: http.IncomingMessage, upgrade: boolean): BoundaryRequest` reads Host, Origin and Sec-Fetch-Site/Mode/Dest from
   `req.rawHeaders` (Node keeps only the first Host in `req.headers`) and joins repeats with ', ', so a smuggled second Host or Origin fails
@@ -407,7 +407,7 @@ Manager gates (D15), both recorded in the PR body and both done before merge:
   { host, origin })` once per distinct host and origin pair (the same capped Set), so the phone gate can record what real clients send. Paths
   drop the query and show `/api/hooks/…` and `/api/mcp/…` without the token. No cookies or bodies.
 
-- [ ] Task 7: Wire the boundary into the office. (depends on 6) (#14)
+- [x] Task 7: Wire the boundary into the office. (depends on 6) (#14)
   Files: `server/index.ts` (edit), `server/notifier.ts` (edit), `server/config.ts` (edit), `vite.config.ts` (edit), `server/notifier.test.ts` (edit).
   notifier.ts: public `officeUrl(): string` returning `this.deps.settings().officeUrl`, with a `/** */`. config.ts: `export const
   ALLOWED_ORIGINS = parseAllowedOrigins(process.env.SWARM_ALLOWED_ORIGINS);`. index.ts (anchors at 100d7df): `node:os` import and
@@ -422,7 +422,7 @@ Manager gates (D15), both recorded in the PR body and both done before merge:
   Tests: notifier.test.ts: `officeUrl()` returns the saved notify officeUrl and '' by default. No index.ts harness (D28): Task 9 checks the wiring.
   Logging: the startup warn for invalid entries and the trust debugLog.
 
-- [ ] Task 8: Docs. (depends on 7) (#14)
+- [x] Task 8: Docs. (depends on 7) (#14)
   Files: `README.md`, `docs/pocket.md`, `docs/how-it-works.md`, `docs/fork.md`, `CLAUDE.md`.
   Own sentences only (D29). README.md "It's only open to your own computer" bullet (:155): other websites can't use the office through your
   browser; it answers to localhost, IP addresses, this computer's name and Tailscale `.ts.net` names, other names through "Office address

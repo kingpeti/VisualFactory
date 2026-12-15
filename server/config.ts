@@ -2,11 +2,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { FLOOR_SEATS } from '../shared/types.ts';
+import { parseAllowedOrigins } from './requestBoundary.ts';
 
 export const PORT = Number(process.env.SWARM_PORT ?? 4317);
 // The office can start agents that run commands on this machine, so it listens on loopback unless the manager asks for
 // another address (`npx cubefarm --host 0.0.0.0`, or SWARM_HOST): reachable from the network, with no sign-in.
 export const HOST = process.env.SWARM_HOST?.trim().replace(/^\[|\]$/g, '') || '127.0.0.1';
+// Origins the request boundary accepts besides the office's own: a tunnel or custom domain in front of the office.
+export const ALLOWED_ORIGINS = parseAllowedOrigins(process.env.SWARM_ALLOWED_ORIGINS);
 // package.json sits one folder up both from server/ and from the published dist-server/.
 export const VERSION: string = JSON.parse(fs.readFileSync(path.resolve(import.meta.dirname, '..', 'package.json'), 'utf8')).version;
 

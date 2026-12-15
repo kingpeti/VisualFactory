@@ -111,6 +111,9 @@ Server (`server/`, Node + Express 5 + ws, run by tsx in development; esbuild bun
   previews (`prTheatre.ts`: their slots, ports, eviction and idle stop, pure; `syncProxy.ts`: compare mode's synced scrolling).
   `previewGateway.ts`: previews through the office's own address at `/preview/<port>/` for other devices, with a
   service worker keeping the apps' root paths under it.
+- `requestBoundary.ts`: the request boundary (#14), in front of every request and websocket upgrade: refuses Hosts it
+  doesn't answer to (DNS rebinding) and other sites' Origins and Fetch Metadata (CSRF); trusts loopback, IP addresses,
+  this PC's name, `.ts.net`, "Office address for links" and `SWARM_ALLOWED_ORIGINS`; pure `checkRequest`, adapters.
 - `qaShots.ts`: QA's screenshots of each PR's latest round, kept for the app viewer's QA panel.
 - `previewRunner.ts`: checks out, installs and runs a floor's app in its preview worktree; kills the process tree.
 - `httpError.ts`: `HttpError(status, message)`.
@@ -202,6 +205,8 @@ Client (`client/`, Vite root; React 19, R3F, drei, zustand):
   batched as `agents` / `repos` patches and terminal lines as `logs` / `latest`, only for what the tab shows
   (`server/outbox.ts`). Add new state to `shared/types.ts`, the snapshot and an event, and handle it in `store.ts`'s
   `apply`. REST is for commands, not for polling state. A big company must fit `server/scale.test.ts`'s budgets.
+- Browser-facing routes sit behind the request boundary (`server/requestBoundary.ts`); callers that aren't browsers
+  (CLI hooks, MCP, notify scripts, curl) send no Origin and pass.
 - REST errors: throw `HttpError(4xx, message)`; the handler in `index.ts` returns `{ error }` JSON, anything else
   is a logged 500.
 - REST input (D-004): a route with a JSON body parses it with `parse(schema, req.body)` from `server/restInput.ts`,
