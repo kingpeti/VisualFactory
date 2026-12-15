@@ -191,11 +191,15 @@ are the planner's calls on the drafters' open points.
 - D25: #15: every batch in M2; exempt /api/hooks, /api/mcp and raw /api/voice/transcribe; `z.object` (strip unknown
   keys) once a schema is complete; behaviour change (silent drops become 400s) called out.
 - D26: Workflow zod schemas stay server-side; PR 8 notes it in ARCHITECTURE.md (:46, :96).
-- D27: #65: `wx` `<home>/office.lock` (pid, port, host, demo, app, token, version, startedAt); pidAlive treats EPERM as
-  alive; a lock older than this boot (startedAt before now minus os.uptime, passed in so the verdict stays pure) is
-  stale whatever the pid says; fail closed on a live pid and name the file to delete; the lock and the takeover guard are
-  published whole (fs.link, wx where links fail); stale takeover only while holding a guard that is judged like a lock, so
-  a live claimant keeps it however long it pauses (compare before rm; finally removes only our own guard); exit 1; demo offices too; no escape-hatch env flag; launcher and ptyHost exempt.
+- D27: #65: numbered epoch files in `<home>/office.lock/` (pid, port, host, demo, app, token, version, startedAt, uptime, machine,
+  released); the highest epoch is the lock; a claim publishes the next epoch whole and keeps it only when no higher epoch appears and
+  no lower one is held; a file is removed only by its creator or, below its epoch, by a holder that judged it after publishing its own;
+  release marks its file, so epochs never go back; pidAlive treats EPERM as alive; a lock claimed at a higher os.uptime than ours is from
+  an earlier boot and stale whatever the pid says (uptime, not the wall clock, so clock steps cannot age a live office; passed in so the
+  verdict stays pure); a lock from another machine (hostname and platform) is held until released; a file whose pid parses but whose
+  other fields do not (another version's format) is judged by its pid, never by age; fail closed on a live pid and name the folder to
+  delete; files published whole (fs.link, wx when a link fails with anything but EEXIST or ENOENT); exit 1; demo offices too; no
+  escape-hatch env flag; launcher and ptyHost exempt.
 - D28: No route-level harness for index.ts in M2; pure tests plus loopback adapter tests plus demo checks.
 - D29: Hot shared docs (README.md:153, docs/how-it-works.md Safety model, CLAUDE.md SAFETY and code map,
   docs/cloud.md:58, docs/fork.md ledger): each PR edits only its own sentence or appends its own ledger row; PR 11 owns
@@ -596,62 +600,91 @@ PR: `feat(office): allow one office per SWARM_HOME`. Closes #65. Branch `feature
 
 - [ ] Task 17: Pure office lock rules. (depends on PR 4) (#65)
   Files: `server/officeLock.ts` (new), `server/officeLock.test.ts` (new).
-  Header comment: one office per SWARM_HOME (#65); a file inside the home, so 8.3 names and junctions meet the same lock; a live pid fails
-  closed. `OfficeLock { pid: number; port: number; host: string; demo: boolean; version: string; app: string; startedAt: number; token: string }`
-  (D27's fields plus version and startedAt for the message); `OfficeInfo = Pick<OfficeLock, 'port' | 'host' | 'demo' | 'version' | 'app'>`.
-  `officeLockFile(home)` = `path.join(home, 'office.lock')`. `parseOfficeLock(text): OfficeLock | null` with a zod `z.object` (pid a
-  positive int, port an int 0-65535, startedAt a finite number, token non-empty; JSON or schema errors give null). `pidAlive(pid, kill = process.kill): boolean`:
+  Header comment: one office per SWARM_HOME (#65); a folder inside the home, so 8.3 names and junctions meet the same lock; numbered
+  epoch files, so no claimant ever removes a lock on a verdict alone; a live pid fails closed.
+  `OfficeLock { pid: number; port: number; host: string; demo: boolean; version: string; app: string; startedAt: number; uptime: number; machine: string; token: string; released?: boolean }`
+  (D27's fields; version and startedAt for the message, uptime for the boot rule, machine for homes on a share);
+  `OfficeInfo = Pick<OfficeLock, 'port' | 'host' | 'demo' | 'version' | 'app'>`. `officeMachine()` = `${os.hostname()} ${process.platform}`.
+  `officeLockDir(home)` = `path.join(home, 'office.lock')`. `lockEpochs(names: string[]): number[]`: the names that are positive
+  integers without leading zeros, highest first (temps and anything else ignored). `parseOfficeLock(text): OfficeLock | { pid: number } | null`
+  with a zod `z.object` (pid a positive int, port an int 0-65535, startedAt a finite number, uptime finite and >= 0, machine and token
+  non-empty, released an optional boolean); JSON whose pid is a positive int but whose other fields fail gives `{ pid }` (another
+  version's format, so a format change never makes a live office look unparsable); anything else gives null. `pidAlive(pid, kill = process.kill): boolean`:
   `kill(pid, 0)` returning means true, ESRCH false, EPERM and anything else true (fail closed; Windows throws EPERM for pid 4).
-  `lockVerdict(lock, { ageMs, selfPid, alive, graceMs, bootMs }): 'held' | 'starting' | 'stale'` (D27, boot-time rule): a parsed lock whose
-  `startedAt` is before `bootMs` (this boot's start, `now - os.uptime() * 1000`, passed in by the caller so the function stays pure) is
-  'stale' whatever the pid says, since Windows reuses pids quickly after a reboot or power loss; otherwise parsed, pid !== selfPid and
-  alive is 'held'; unparsable and younger than graceMs is 'starting' (an office between its wx create and its write); a dead pid, our own
-  pid (reused) or unparsable and old is 'stale'. The takeover guard (Task 18) is judged by lockVerdict too, never by age
-  alone. `refusalMessage(holder, home, files: string[])`: `Another office is
+  `lockVerdict(parsed, { ageMs, selfPid, alive, graceMs, uptime, machine }): 'held' | 'starting' | 'stale' | 'released'` (D27), first
+  match wins: null younger than graceMs is 'starting' (an office between its wx create and its write where links fail, or a holder
+  rewriting its file on release), null and old is 'stale'; `{ pid }` is 'held' while that pid is alive and not ours, else 'stale' (never
+  by age); `released` is 'released'; another `machine` is 'held' (its pid and uptime mean nothing here); `lock.uptime` above `uptime`
+  (ours, passed in by the caller so the function stays pure) is 'stale' whatever the pid says: claimed earlier in an earlier boot, and
+  Windows reuses pids quickly after a reboot or power loss; the tick count only grows within a boot and clock steps do not move it, so a
+  live office never meets this rule; then pid !== selfPid and alive is 'held', a dead pid or our own (reused) is 'stale'.
+  `refusalMessage(holder, home, dir)`: `Another office is
   using <path.resolve(home)>: http://<localAddress(host)>:<port> (pid N, started <ISO>, demo, from <app>). Stop it, or start this one
-  with its own SWARM_HOME. If no office is running there, delete <files joined with ' and '>.` No URL for port 0, no "demo" for a real
-  office; holder null gives "Another office is starting on <home>" with the same advice (the lock, plus the guard when one blocked us).
-  Tests: pidAlive with an injected kill (returns, ESRCH, EPERM, EINVAL); parse ('', '{', '{"pid":"x"}', no token or no startedAt give null; a
-  full lock parses); every verdict row, including pid alive but `startedAt` before `bootMs` gives 'stale', and `startedAt` after it with
-  a live pid still 'held'; the message carries the URL (0.0.0.0 becomes 127.0.0.1, IPv6 bracketed),
-  pid, demo, app and the resolved lock path, and no URL for port 0.
+  with its own SWARM_HOME. If no office is running there, delete the folder <dir>.` No URL for port 0, no "demo" for a real office;
+  "on <machine>" after the pid when it is another machine; `{ pid }` gives "Another office (pid N) is using <home>"; holder null gives
+  "Another office is starting on <home>"; both with the same advice.
+  Tests: pidAlive with an injected kill (returns, ESRCH, EPERM, EINVAL); parse ('', '{', '{"pid":"x"}' and '{"pid":0}' give null;
+  '{"pid":7}' and a lock missing uptime give `{ pid }`; a full lock parses, with and without released); lockEpochs (['3', '10',
+  '1.abc.tmp', '01', '0', '.DS_Store'] gives [10, 3]); every verdict row, including released over a live pid; another machine with a
+  dead pid gives 'held'; `{ pid }` alive and old gives 'held', dead gives 'stale'; lock.uptime above ours with a live pid gives 'stale';
+  lock.uptime below ours with a live pid and startedAt an hour before now minus uptime (a forward clock step) stays 'held'; the message
+  carries the URL (0.0.0.0 becomes 127.0.0.1, IPv6 bracketed), pid, demo, app, another machine and the resolved lock folder, and no URL
+  for port 0.
   Logging: none (pure).
 
 - [ ] Task 18: Claim, take over and release. (depends on 17) (#65)
   Files: `server/officeLock.ts` (edit), `server/officeLock.test.ts` (edit).
   `claimOffice(home, info, deps?: Partial<ClaimDeps>)` resolves to `{ ok: true; release: () => void; tookOver: OfficeLock | null }` or
-  `{ ok: false; holder: OfficeLock | null; message: string }`; `ClaimDeps { pid; alive; now; uptime; token; sleep; link; onStaleCheck; graceMs; boundMs; stepMs }`
-  default to process.pid, pidAlive, Date.now, os.uptime (seconds; each loop pass passes `bootMs: now() - uptime() * 1000` to lockVerdict), crypto.randomUUID, a setTimeout sleep, fs.promises.link, a no-op (a test hook run between the final byte check and the rm), 10_000, 15_000 and 150. A loop bounded by boundMs:
-  1) mkdir home recursive; write our JSON (startedAt, our token) to `office.lock.<token>.tmp` and `link` it to the lock, so the lock
-  never exists half-written (rm the temp in finally); where links fail (EPERM, ENOTSUP, EXDEV: FAT, some SMB shares) fall back to
-  `fs.writeFile(lock, json, { flag: 'wx' })`. Success claims; EEXIST goes to 2; EPERM/EBUSY on the wx fallback (antivirus,
-  delete-pending on FAT/SMB) sleeps and retries; any other error throws (the office must not start).
-  2) Read the text and mtime (ENOENT: back to 1); 'held' is refused with the holder; 'starting' sleeps, refused with holder null at the bound.
-  3) 'stale': create the guard `office.lock.takeover` the same way as the lock (our JSON, link with the wx fallback). EEXIST: read the
-  guard and judge it with lockVerdict like a lock (same bootMs, alive and graceMs): rm it only when 'stale' (its claimant died or
-  predates this boot, or it is unparsable and old); 'held' or 'starting' sleeps; then back to 1. A claimant that is alive keeps its
-  guard however long it pauses, and only a guard holder removes a lock, so nothing can replace the lock between our final check and
-  our rm. Holding our guard, re-read the lock, run `onStaleCheck`, and rm the lock (`maxRetries: 3`) only when its text is
-  byte-identical to the text judged stale. finally: re-read the guard and rm it only when it parses with our token. Back to 1, where the
-  link (or wx) create picks the one winner. At the bound a guard still held refuses with holder null, and the message names the guard
-  file as well. Never rewrite the lock by rename (EPERM on Windows while a reader holds it open).
-  `release()` is synchronous and idempotent: readFileSync, parse, and only when the token is ours `rmSync(lock, { force: true, maxRetries: 3 })`;
-  otherwise leave it (someone took over). A failed rm is a console.warn.
+  `{ ok: false; holder: OfficeLock | { pid: number } | null; message: string }`; `ClaimDeps { pid; alive; now; elapsed; uptime; machine; token; sleep; link; checkpoint; graceMs; boundMs; stepMs }`
+  default to process.pid, pidAlive, Date.now (file ages and startedAt), performance.now (the bound, so a clock step neither stretches
+  nor cuts the wait), os.uptime (seconds; each verdict gets `uptime()` and our JSON carries it), officeMachine, crypto.randomUUID, a
+  setTimeout sleep, fs.promises.link, a no-op (a test hook awaited before steps 3 and 4 with the step and the epoch), 10_000, 15_000 and
+  150. A loop bounded by boundMs of `elapsed`:
+  1) mkdir `officeLockDir(home)` recursive and list it; `lockEpochs` gives the highest epoch E (none: E = 0).
+  2) E > 0: read file `<E>` and its mtime (ENOENT: back to 1). 'held' is refused with the holder; 'starting' sleeps and goes back to 1,
+  refused with holder null at the bound; 'stale' and 'released' go on with target E + 1. E = 0: target 1.
+  3) Publish ours at `<target>` whole: our JSON (startedAt, uptime, machine, our token) to `<target>.<token>.tmp`, then `link` it to
+  `<target>` (rm the temp in finally), so a lock never appears half-written. EEXIST: back to 1. ENOENT (a holder removed our temp as
+  old while we paused): back to 1. Any other link error (EPERM, ENOTSUP, EXDEV; FAT32 and exFAT give EISDIR) falls back to
+  `fs.writeFile(<target>, json, { flag: 'wx' })`, whose EPERM/EBUSY (antivirus, delete-pending) sleeps and retries and whose EEXIST goes
+  back to 1; any other wx error throws (the office must not start).
+  4) Verify: list again. When an epoch above ours exists, our judgement of E was out of date: rm our own `<target>` and go back to 1.
+  Otherwise read and judge every epoch below ours (as in 2): when one is 'held', a verdict we passed was wrong (an unparsable file whose
+  wx writer was only slow, or a folder deleted by hand while we paused), so rm our own `<target>` and go back to 1, where that holder
+  refuses us. Otherwise we hold the home: rm every epoch below ours and every temp older than graceMs, and resolve ok, with `tookOver`
+  set when the lock we went past was 'stale' (not 'released').
+  Why it holds: a file is removed only by the claimant that created it or, below its epoch, by a holder that published its own epoch,
+  found nothing above it and then judged that file not held. A claimant that judged an old maximum and paused finds a higher epoch when
+  it verifies (epochs never go back: release marks its file, it does not delete it). A wrong verdict is caught by the lower check: a
+  claimant we passed that verifies before our epoch appears has written its file by then, so we read it as held and back off, and one
+  that verifies later finds ours above and backs off. Live offices are never judged gone by time: the boot rule uses uptime, which clock
+  steps do not move, and a file whose pid parses is judged by that pid. Never write to another office's file, and never rename onto a
+  lock (EPERM on Windows while a reader holds it open).
+  `release()` is synchronous and idempotent: readFileSync our epoch's file, and only when it parses with our token and is not yet
+  released, `writeFileSync` it with `released: true` (a reader in between sees a young unparsable file and waits); otherwise leave it. A
+  failed read (the folder deleted by hand) or write is a console.warn, never a throw inside the 'exit' listener.
   Tests (real fs in `fs.mkdtemp(path.join(os.tmpdir(), 'officelock-'))`, removed with maxRetries; sleep via setImmediate, small grace and
-  bound): empty home gives a lock with our pid and token, release removes it, a release after the token changed leaves it, a second release
-  is a no-op; a live holder is refused with holder.port and the file untouched; an unparsable lock waits while young and is taken over once
-  old; a lock with a live pid but `startedAt` before the injected boot time (`uptime` large) is taken over (the other fixtures inject a boot
-  earlier than their `startedAt`); a bound below the grace refuses as starting; the lock is complete when it appears and no temp file is
-  left; with `link` failing EPERM the wx fallback claims; a guard naming a dead pid is removed and the claim succeeds; a guard naming a
-  live pid is left alone even when aged 11 s with `fs.utimes`, and the claim refuses at the bound naming the guard; an unparsable guard
-  aged 11 s is removed; a guard whose token is not ours survives our finally; the paused-takeover schedule: claimant A holds the guard
-  and pauses in `onStaleCheck` while claimant B (alive to A) runs to its bound, and B removes neither the guard nor the lock; A then
-  resumes, removes the stale lock and claims; two concurrent
-  claims (pids 1001 and 1002, alive to each other) on a stale lock give exactly one ok, the other naming the winner. Acceptance with a real
+  bound): empty home gives `office.lock/1` with our pid and token; release marks it released, a second release is a no-op, a release
+  after the token changed leaves the file; the next claim after a release takes epoch 2 with no took-over line and removes 1; a live
+  holder is refused with holder.port and its file untouched; an unparsable lock waits while young and is passed once old; a lock with a
+  live pid and an `uptime` above the injected one is passed; a bound below the grace refuses as starting, and with `now` jumping an hour
+  between passes a young unparsable lock still waits until `elapsed` reaches the bound; the lock is complete when it appears and no temp
+  is left; with `link` failing EPERM, and again EISDIR, the wx fallback claims; a link ENOENT goes back to 1 and claims; release after
+  the folder was deleted warns and does not throw; names that are not epochs are ignored and left. Schedules, driven by `checkpoint`: (a) claimants B and C
+  both judge a dead epoch 1 stale; B creates 2 and pauses before its verify; C's create of 2 fails, C judges 2 held and is refused naming
+  B; B resumes and claims, and nothing of B's was removed; (b) P judges epoch 1 stale and pauses before creating 2; R claims 2 and
+  releases; S claims 3 (removing 2); P resumes, creates 2, finds 3 above it, removes only its own 2, and is refused naming S; S's file is
+  byte-identical throughout; (c) two concurrent claims (pids 1001 and 1002, alive to each other) on a stale lock give exactly one ok, the
+  other naming the winner; (d) a slow wx writer: an empty `1` aged past grace (created, not yet written); P judges it stale and pauses
+  before publishing; the test writes a live holder's lock into `1` (its writer finished and verified); P publishes 2, finds 1 held
+  below, removes only its own 2 and is refused naming that holder, and `1` is byte-identical; (e) a folder deleted by hand: P judges a
+  dead epoch 1 stale and pauses before publishing; the test deletes `office.lock`; Q claims 1; P publishes 2, finds Q's 1 held below,
+  removes only its own 2 and is refused naming Q, and Q's file is byte-identical. Acceptance with a real
   process: spawn `process.execPath` with `-e` and an idle timer (`windowsHide: true`), write a lock naming its pid, kill the tree
   (`taskkill /PID <pid> /T /F` on win32, SIGKILL elsewhere), await 'exit': the next claim takes over and `tookOver.pid` is that pid.
   Logging: `console.warn('  took over <file>: the office that held it (pid N, port P) is gone')`; `debugLog('officelock', ...)` for claimed
-  `{ file, pid, port, demo }`, refused `{ holderPid, holderPort }`, waiting `{ verdict }`, guard removed and released. Never the token.
+  `{ file, epoch, pid, port, demo }`, refused `{ holderPid, holderPort }`, waiting `{ verdict }`, lost to a higher epoch `{ epoch, higher }`,
+  backed off from a held lower epoch `{ epoch, lower }`, wx fallback `{ code }`, old epochs removed `{ count }` and released. Never the token.
 
 - [ ] Task 19: Claim the home at startup, and docs. (depends on 18, 16, PR 2) (#65)
   Files: `server/index.ts` (edit), `docs/how-it-works.md` (edit), `README.md` (edit), `CLAUDE.md` (edit).
@@ -663,7 +696,7 @@ PR: `feat(office): allow one office per SWARM_HOME`. Closes #65. Branch `feature
   leave a dead pid for the next takeover. Not in Swarm (13 test files construct it) nor bin/cubefarm.js (dev, e2e and bench boot index.ts
   directly). No change to scripts/office.mjs (restart, update and rollback await the old office's exit) or ptyHost.ts (never claims; the
   lock now stops a second office from stealing the keeper, ptyHost.ts:184).
-  Docs (D29, own sentences): how-it-works "Where things live" (:94-103): `~/.cubefarm/office.lock`, the running office's pid and port; a
+  Docs (D29, own sentences): how-it-works "Where things live" (:94-103): `~/.cubefarm/office.lock/`, a numbered file with the running office's pid and port; a
   second office on the folder refuses to start; a killed office's lock is taken over. README.md :154 bullet: one office per folder, give
   another its own `SWARM_HOME`. CLAUDE.md SAFETY: a demo on a SWARM_HOME another office uses refuses to start; code map: an
   `officeLock.ts` line under Server. Then `gh issue edit 23 -R kingpeti/VisualFactory` adds "Depends on #65" (D31: the JSONL store's
@@ -676,19 +709,21 @@ PR: `feat(office): allow one office per SWARM_HOME`. Closes #65. Branch `feature
   (the Swarm-constructing files take no lock); `npm run build`; `node scripts/smoke-package.mjs` (no package change, but the bundled demo now
   claims its temp home and resolves `app` from dist-server).
   Demo (isolated homes, port 4391 or 0, never 4317/5317 or ~/.cubefarm): (1) A: `SWARM_HOME="$PWD/.swarm-home-a" SWARM_PORT=4391 node --import
-  tsx server/index.ts --demo`: banner DEMO MODE, `.swarm-home-a/office.lock` holds A's pid and port. (2) B on the same home with
-  `SWARM_PORT=0` exits 1 naming http://127.0.0.1:4391 (localAddress of the first office's host), A's pid and the lock path. (3) B on `.swarm-home-b` starts. (4) `taskkill /PID <A>
-  /T /F`, then B on `.swarm-home-a`: one took-over line, it starts. (4b) Boot-time rule: while A runs again, edit its lock's `startedAt` to 0 (a lock older than this boot) and start B on
-  that home: one took-over line although A's pid is alive; stop both. (5) Ctrl+C in an interactive terminal: the lock is gone (Windows has
+  tsx server/index.ts --demo`: banner DEMO MODE, `.swarm-home-a/office.lock/1` holds A's pid and port. (2) B on the same home with
+  `SWARM_PORT=0` exits 1 naming http://127.0.0.1:4391 (localAddress of the first office's host), A's pid and the lock folder. (3) B on `.swarm-home-b` starts. (4) `taskkill /PID <A>
+  /T /F`, then B on `.swarm-home-a`: one took-over line, it starts. (4b) Boot rule: while A runs again, edit its lock's `uptime` to 1e9 (a lock from an earlier boot) and start B on
+  that home: one took-over line although A's pid is alive; stop both. (5) Ctrl+C in an interactive terminal: the lock is marked released (Windows has
   no graceful signal from another process). (6) In a throwaway clone outside the live office, `node scripts/office.mjs --dev --demo` with
   its own SWARM_HOME, `SWARM_PORT=4391` and a free SWARM_CLIENT_PORT (not 5317); touch a server file: the office restarts with no refusal
   and no took-over line (release worked) and the lock's pid changes. Stop everything; don't commit `.swarm-home-*`. No screenshots (no UI).
   PR body: behaviour changes (a second office on a home, demo included, exits 1; `npm run demo` without its own SWARM_HOME beside a
-  lock-aware office refuses; Box leftover saves now prune leftovers/ like local ones); assumptions and risks (a lock older than this boot is stale whatever its pid says (D27), so a pid reused after a reboot or power loss
-  does not block; a pid reused within one boot fails closed until office.lock is deleted, and the message names it; os.uptime may not reset
-  across a Windows Fast Startup shutdown, which only leaves that fail-closed case; offices on older code take no lock, so the live office is covered only after it updates;
-  a crash between create and write delays the next start up to 10 s); #23 edited. After merge, the manager confirms
-  `~/.cubefarm/office.lock` appears once the live office has updated (not an agent action). No AI attribution (D37). Tick Tasks 16-20 in the plan file.
+  lock-aware office refuses; Box leftover saves now prune leftovers/ like local ones); assumptions and risks (a lock claimed at a higher os.uptime than ours is from an earlier boot and stale whatever its pid says (D27),
+  so a pid reused after a reboot or power loss does not block; a reboot goes unnoticed when the new start comes later in its boot than
+  the old claim did, and os.uptime may not reset across a Windows Fast Startup shutdown: then the pid decides, and a reused pid fails
+  closed until office.lock is deleted, and the message names it; a crashed office's lock from another machine (a home on a share) is
+  never taken over; offices on older code take no lock, so the live office is covered only after it updates;
+  a crash between create and write, only where links fail, delays the next start up to 10 s); #23 edited. After merge, the manager confirms
+  `~/.cubefarm/office.lock/` appears once the live office has updated (not an agent action). No AI attribution (D37). Tick Tasks 16-20 in the plan file.
 
 ### Phase 6: zod for agent, team-change, settings and setup bodies (M2, PR 6)
 PR: `fix(server): validate agent, settings and setup bodies with zod`. Refs #15. Branch
