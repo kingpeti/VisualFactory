@@ -2,7 +2,7 @@ import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { boxVersions, CODEX_HOOK_EVENTS, codexHookCommand, CROSS_TURN_TOOLS, hookReviewKey, interruptions, launchArgs, localUrl, oneAtATime, signedOutScreen, startupKey, trustKey, unwrapCmdShim, type LaunchContext } from './clis.ts';
+import { boxVersions, CODEX_HOOK_EVENTS, codexHookCommand, CROSS_TURN_TOOLS, hookReviewKey, interruptions, launchArgs, localUrl, managerQuestion, oneAtATime, screenSince, signedOutScreen, startupKey, trustKey, unwrapCmdShim, type LaunchContext } from './clis.ts';
 import { LOCAL_PROVIDERS } from '../shared/models.ts';
 import { describeOfficeTool, describeTool, newScreenshots, screenshotFile, summariseResult } from './agentRunner.ts';
 
@@ -78,6 +78,20 @@ describe('trustKey', () => {
   });
 });
 
+describe('managerQuestion', () => {
+  it("names the questions about a resumed session that are the manager's to answer", () => {
+    const idle = [
+      'Resume this conversation?',
+      'This conversation has been inactive for 2 hours and is 180k tokens long.',
+      'Resuming it will use about 12% of your 5-hour usage limit.',
+      'Your unsent message will still be there after you answer.',
+    ].join('\n');
+    expect(managerQuestion(idle)).toBe('idle resume');
+    expect(managerQuestion('This session belongs to another account, so nothing was sent. Send a message to choose which account to use.')).toBe('other account');
+    expect(managerQuestion('❯ Fix the failing test')).toBeNull();
+  });
+});
+
 describe('hookReviewKey', () => {
   const review = (selected: 1 | 3) =>
     ['  Hooks need review', '  5 hooks are new or changed.', `${selected === 1 ? '›' : ' '} 1. Review hooks`, '  2. Trust all and continue', `${selected === 3 ? '›' : ' '} 3. Continue without trusting (hooks won't run)`].join('\n');
@@ -123,6 +137,75 @@ describe('startupKey', () => {
   it('answers a trust question when there is no hooks review', () => {
     expect(startupKey(['Quick safety check: Is this a project you created or one you trust?', '❯ No, exit', '  Yes, I trust this folder'].join('\n'))).toBe('down');
     expect(startupKey('❯ Try "refactor <filepath>"')).toBeNull();
+  });
+
+  describe("Claude Code's question about a folder it was started with (2.1.326 and later)", () => {
+    const floor = 'C:\\Users\\me\\My Projects\\a-rather-long-repository\\main';
+    /** Text in rows of at most `width` (a terminal's columns less the question's border), broken at spaces, long words cut. */
+    const inRows = (text: string, width: number) => {
+      const rows: string[] = [];
+      let row = '';
+      for (const word of text.split(' ')) {
+        for (const part of word.match(new RegExp(`.{1,${width}}`, 'g')) ?? []) {
+          if (row && row.length + 1 + part.length > width) {
+            rows.push(row);
+            row = part;
+          } else row = row ? `${row} ${part}` : part;
+        }
+      }
+      return [...rows, row];
+    };
+    // As 2.1.345 draws it: the title, the folder as given, a note when the folder is inside a repository, the question,
+    // each wrapped to the terminal's width.
+    const question = (selected: 'no' | 'yes', { folder = floor, title = 'Adding a new directory:', note = '', width = 118 } = {}) =>
+      [
+        ...[title, folder, note, "This session hasn't worked here before. Is this a directory you created or one you trust?", "Claude Code'll be able to read, edit, and execute files here. Your answer holds for this session.", 'Security guide']
+          .filter(Boolean)
+          .flatMap((line) => inRows(line, width)),
+        selected === 'no' ? '❯ No, exit' : '  No, exit',
+        selected === 'yes' ? '❯ Yes, add it' : '  Yes, add it',
+        ...inRows('enter to confirm · esc to exit', width),
+      ].join('\n');
+    const note = 'This directory is part of the repository at C:\\Users\\me\\My Projects. Trusting it trusts that whole repository, including its other worktrees and subdirectories.';
+
+    it("adds the office's own folder", () => {
+      expect(startupKey(question('no'), [floor])).toBe('down');
+      expect(startupKey(question('yes'), [floor])).toBe('enter');
+      expect(startupKey(question('yes', { note }), [floor])).toBe('enter');
+      expect(trustKey(question('no'))).toBeNull();
+    });
+
+    it('finds the question in the rows a narrow terminal breaks it into, down to the 20 columns a viewer can set', () => {
+      for (const width of [38, 22, 18]) {
+        expect(question('no', { width }).split('\n').length).toBeGreaterThan(question('no').split('\n').length);
+        expect(startupKey(question('no', { width }), [floor])).toBe('down');
+        expect(startupKey(question('yes', { width, note }), [floor])).toBe('enter');
+        expect(startupKey(question('no', { width, folder: 'C:\\Users\\me\\.ssh' }), [floor])).toBeNull();
+      }
+    });
+
+    it('leaves any other folder, and the same question about moving the session or using a worktree, to the manager', () => {
+      expect(startupKey(question('no'))).toBeNull();
+      expect(startupKey(question('no', { folder: 'C:\\Users\\me\\.ssh' }), [floor])).toBeNull();
+      expect(startupKey(question('no', { folder: `${floor}\\..\\..` }), [floor])).toBeNull();
+      expect(startupKey(question('no', { title: 'Moving to a new directory:' }), [floor])).toBeNull();
+      expect(startupKey(question('no', { title: 'Claude Code wants to use a worktree of:' }), [floor])).toBeNull();
+      // Not through a trust question still on screen above it either.
+      const trust = ['Quick safety check: Is this a project you created or one you trust?', '❯ No, exit', '  Yes, I trust this folder'];
+      expect(startupKey([...trust, question('no', { folder: 'C:\\Users\\me\\.ssh' })].join('\n'), [floor])).toBeNull();
+    });
+
+    it("answers only below the office's note for this session, also when a narrow terminal breaks the note into rows", () => {
+      const header = '── Claude Code · Morgan · Reviewing the company ──';
+      const stale = [question('no'), '── Claude Code session ended ──'].join('\n');
+      expect(startupKey(screenSince([stale, header, '(starting)'].join('\n'), header), [floor])).toBeNull();
+      expect(startupKey(screenSince([stale, header, question('yes')].join('\n'), header), [floor])).toBe('enter');
+      // In rows, without the space at the end of one.
+      const rows = ['── Claude Code · Morgan ·', 'Reviewing the comp', 'any ──'];
+      expect(startupKey(screenSince([stale, ...rows, '(starting)'].join('\n'), header), [floor])).toBeNull();
+      // Once the note has scrolled away, so has everything above it.
+      expect(startupKey(screenSince(question('no'), header), [floor])).toBe('down');
+    });
   });
 });
 

@@ -351,13 +351,43 @@ const TRUST_PROMPT = /Quick safety check|Do you trust the (files|contents) (in|o
  */
 export function trustKey(screen: string): 'enter' | 'down' | null {
   const at = screen.search(TRUST_PROMPT);
-  if (at < 0) return null;
   // The live menu is the last selection on screen: above it can be a previous session's prompt (Codex's "› …") or
   // the same question as it stood before the office restarted.
-  const selected = [...screen.slice(at).matchAll(/^\s*[❯›]\s*(?:\d+\.\s*)?(.+)$/gm)].at(-1)?.[1] ?? '';
-  if (/^(yes|trust|continue|proceed)\b/i.test(selected.trim())) return 'enter';
-  if (/^(no|exit|quit|cancel)\b/i.test(selected.trim())) return 'down';
+  return at < 0 ? null : menuKey(screen.slice(at));
+}
+
+/** Enter when a menu's selected option (its last on screen) says yes, Down when it says no. */
+function menuKey(menu: string): 'enter' | 'down' | null {
+  const selected = ([...menu.matchAll(/^\s*[❯›]\s*(?:\d+\.\s*)?(.+)$/gm)].at(-1)?.[1] ?? '').trim();
+  if (/^(yes|trust|continue|proceed)\b/i.test(selected)) return 'enter';
+  if (/^(no|exit|quit|cancel)\b/i.test(selected)) return 'down';
   return null;
+}
+
+/** A pattern for `text` wherever a narrow terminal breaks it into rows: whitespace doesn't count. */
+function inRows(text: string): string {
+  return [...text.replace(/\s+/g, '')].map((char) => char.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s*');
+}
+
+/**
+ * Claude Code's question (2.1.326 and later, asked again in every session) about a folder it was started with
+ * (`--add-dir`): this title, the folder as given, a note when it's inside a repository, then the question. Its
+ * questions about moving the session to a folder or using a worktree ask the same under titles of their own.
+ */
+export const ADD_DIR_TITLE = new RegExp(inRows('Adding a new directory:'), 'i');
+const ADD_DIR_END = new RegExp(`${inRows('This directory is part of the repository')}|${inRows("This session hasn't worked here before")}`, 'i');
+
+/**
+ * The key for Claude Code's question about a folder it was started with, only when the folder is one of `addDirs`
+ * (the office's own floors' folders): any other folder is the manager's to add. Claude Code wraps the question to the
+ * terminal's width, breaking a long folder at its spaces and hyphens, so whitespace doesn't count.
+ */
+function addDirKey(screen: string, addDirs: readonly string[]): 'enter' | 'down' | null {
+  const question = screen.slice(lastAt(screen, ADD_DIR_TITLE)).replace(ADD_DIR_TITLE, '');
+  const end = question.search(ADD_DIR_END);
+  const folder = question.slice(0, end).replace(/\s+/g, '');
+  if (end < 0 || !addDirs.some((dir) => dir.replace(/\s+/g, '') === folder)) return null;
+  return menuKey(question.slice(end));
 }
 
 /**
@@ -381,15 +411,39 @@ function lastAt(screen: string, pattern: RegExp): number {
 /**
  * The key for a CLI's start-up menu: the hooks review first, then the folder-trust question. Never the other way
  * round: a trust question still on screen above the review would let trustKey take its "Trust all" option for a yes.
+ * Claude Code's question about a folder it was started with, when it's the last question on screen, is answered for
+ * `addDirs` only.
  */
-export function startupKey(screen: string): 'enter' | 'down' | null {
+export function startupKey(screen: string, addDirs: readonly string[] = []): 'enter' | 'down' | null {
+  if (lastAt(screen, ADD_DIR_TITLE) > lastAt(screen, TRUST_PROMPT)) return addDirKey(screen, addDirs);
   return hookReviewKey(screen) ?? trustKey(screen);
 }
 
 /**
+ * The screen below the last `marker` (the office's note as a session starts), or all of it once the note scrolled
+ * away. A narrow terminal breaks the note into rows, so whitespace doesn't count.
+ */
+export function screenSince(screen: string, marker: string): string {
+  const note = [...screen.matchAll(new RegExp(inRows(marker), 'g'))].at(-1);
+  return note?.index === undefined ? screen : screen.slice(note.index + note[0].length);
+}
+
+/**
+ * Claude Code holding a resumed session's prompt for an answer only the manager should give: whether to resend a
+ * conversation whose prompt cache expired, which uses part of their usage limit (2.1.304 and later), or which account
+ * to go on with, when the conversation began on another one (2.1.339 and later). The office presses nothing.
+ */
+export function managerQuestion(screen: string): 'idle resume' | 'other account' | null {
+  if (/Resume this conversation\?/i.test(screen)) return 'idle resume';
+  if (/This session belongs to another account/i.test(screen)) return 'other account';
+  return null;
+}
+
+/**
  * Lines on screen where a CLI says it interrupted a turn (Claude Code: "Interrupted · What should Claude do
- * instead?", Codex: "Conversation interrupted"). Esc fires no hook in Claude Code, so a new one is how the office
- * knows the manager stopped the turn from the terminal.
+ * instead?", Codex: "Conversation interrupted"). The office takes no Interrupt hook from Claude Code (2.1.335 and later
+ * fire it for stops by the system or another session too), so a new one is how the office knows the manager stopped
+ * the turn from the terminal.
  */
 export function interruptions(screen: string): number {
   return screen.split('\n').filter((l) => /\binterrupted\b/i.test(l)).length;
