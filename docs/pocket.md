@@ -111,10 +111,12 @@ phone, put something that authenticates you in front of it:
 
 The office only answers to addresses it knows, so another website can't reach it through your browser: `localhost`,
 IP addresses, this PC's name (and `<name>.local`) and Tailscale's `.ts.net` names, so Tailscale Serve works as is.
-Behind a tunnel, a custom domain or a router name (`office-pc.lan`), put that address in **Office address for links**,
-or start the office with `SWARM_ALLOWED_ORIGINS=https://a.example,http://b.lan:8080`. Until then the page says
-"This office doesn't answer to ..." (HTTP 403) and names the setting. Previews through `/preview/<port>/` share the
-office's address, so a preview's own pages count as the office's (#24).
+Behind a tunnel, a custom domain or a router name, put its full address (`http://office-pc.lan:4317`) in **Office
+address for links**, or start the office with `SWARM_ALLOWED_ORIGINS=https://a.example,http://b.lan:8080`. Until then
+the page says "This office doesn't answer to ..." (HTTP 403) and names the setting. Previews through
+`/preview/<port>/` share the office's address, so a preview's own pages count as the office's (#24). Over plain HTTP
+on the LAN browsers send no Fetch Metadata, so another site can still send the office GETs there, without seeing the
+answers (#75).
 
 Floors' apps (the app monitor, the PR theatre, **Open in new tab**) run on the office PC's own ports, which your phone
 can't reach. Away from that PC, the office shows them through its own address at `/preview/<port>/` instead, for
