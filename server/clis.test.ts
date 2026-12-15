@@ -325,9 +325,21 @@ describe('newScreenshots', () => {
 
 describe('boxVersions', () => {
   it("pins cloud agents' Claude Code and Playwright MCP to the office's own versions", () => {
-    const v = boxVersions();
-    expect(v.claude).toMatch(/^\d+\.\d+\.\d+/);
-    expect(v.playwrightMcp).toMatch(/^\d+\.\d+\.\d+/);
-    expect(v.codex).toMatch(/^\d+\.\d+\.\d+/);
+    const versions = boxVersions();
+    expect(versions.claude).toMatch(/^\d+\.\d+\.\d+/);
+    expect(versions.playwrightMcp).toMatch(/^\d+\.\d+\.\d+/);
+    expect(versions.codex).toMatch(/^\d+\.\d+\.\d+/);
+  });
+
+  it('pins the Agent SDK exactly, to a Claude Code with fail-closed hooks (2.1.319 or later)', () => {
+    const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { dependencies: Record<string, string> };
+    expect(pkg.dependencies['@anthropic-ai/claude-agent-sdk']).toMatch(/^\d+\.\d+\.\d+$/);
+    const atLeast = (version: string, floor: string): boolean => {
+      const parts = version.split('.').map(Number);
+      const floorParts = floor.split('.').map(Number);
+      const differs = parts.findIndex((part, index) => part !== floorParts[index]);
+      return differs === -1 || parts[differs] > floorParts[differs];
+    };
+    expect(atLeast(boxVersions().claude, '2.1.319')).toBe(true);
   });
 });
