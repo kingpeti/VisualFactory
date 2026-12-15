@@ -9,7 +9,7 @@ import { HOME_DIR } from './config.ts';
 import { BOX_CDP, BoxPty, boxHooksReady, finishedTurn, lookAtBoxCli, readFrom, type BoxCliRecord } from './boxCli.ts';
 import { BOX_BIN, BOX_CLI_BIN, BOX_HOME, boxSessionDir, signInCommand, tmuxKill } from './boxScripts.ts';
 import { BOX_ENV } from './cloud.ts';
-import { cliLabel, CLIS, CODEX_HOOK_SOURCE, codexThread, commandFor, hookReviewKey, interruptions, isCli, launchArgs, NOTIFY_SOURCE, OPENCODE_PLUGIN_SOURCE, signedOutScreen, startupKey, STATUSLINE_SOURCE, trustKey } from './clis.ts';
+import { ADD_DIR_TITLE, cliLabel, CLIS, CODEX_HOOK_SOURCE, codexThread, commandFor, hookReviewKey, interruptions, isCli, launchArgs, managerQuestion, NOTIFY_SOURCE, OPENCODE_PLUGIN_SOURCE, screenSince, signedOutScreen, startupKey, STATUSLINE_SOURCE, trustKey } from './clis.ts';
 import { adoptPty, discardPty, hooksReady as keeperHooksReady, keeperHookUrl, keeperPid, leaveKeeper, spawnPty, startKeeper, terminalsAvailable, type Pty } from './ptyClient.ts';
 import type { BoxApi } from './box.ts';
 import {
@@ -36,9 +36,10 @@ import type { AgentCli } from '../shared/types.ts';
 // current tool, the final text, finished), so the rest of the office doesn't care which runtime an agent uses.
 //
 // Claude Code reports through HTTP hooks passed with --settings: every tool call (PreToolUse also approves it, so the
-// CLI never stops to ask), each finished turn (Stop, with the final text), failures (StopFailure) and, through its
-// status line, cost and usage limits. Codex says when a turn ends (notify) and, once the manager trusts the office's
-// hooks in its /hooks, reports its steps through them too. OpenCode's plugin only says when a turn ends.
+// CLI stops to ask only where Claude Code's own checks overrule a hook), each finished turn (Stop, with the final
+// text), failures (StopFailure) and, through its status line, cost and usage limits. Codex says when a turn ends
+// (notify) and, once the manager trusts the office's hooks in its /hooks, reports its steps through them too.
+// OpenCode's plugin only says when a turn ends.
 //
 // The CLIs run in the office's terminal keeper (ptyClient.ts) and call their hooks there, so an office restart doesn't
 // stop them: the office picks them up again when it's back (reconnectClis). A cloud agent's CLI runs in their Upstash
@@ -900,18 +901,25 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
   }
 
   if (cli === 'claude' && opts.resumeSessionId) cb.sessionId(sessionId);
-  term.note(`── ${label}${opts.label ? ` · ${opts.label}` : ''}${box ? ' · ☁ cloud machine' : ''} ──`);
+  const header = `── ${label}${opts.label ? ` · ${opts.label}` : ''}${box ? ' · ☁ cloud machine' : ''} ──`;
+  term.note(header);
   const resumeId = cli === 'claude' ? sessionId : (opts.resumeSessionId ?? null);
   const l: LiveCli = { agentId: opts.agentId ?? '', cli, term, proc: null, token, dir, resumeId, statusLine, shots: new Set(), session: { hook, exited }, ...(box ? { box: { api: box.api, boxId: box.boxId } } : {}) };
 
   // Starting up: answer the folder-trust question for the office's own worktrees (the answer that trusts it), and say
-  // so when a CLI is waiting on something only the manager can do (signing in).
+  // so when a CLI is waiting on something only the manager can do (signing in). Each --add-dir folder can add one more
+  // question (Down, then Enter a few seconds later), so each adds to the keys, the time allowed and the wait before
+  // saying it hasn't started.
+  const addDirs = opts.additionalDirectories.length;
   const watchBoot = (pty: Pty) => {
     screenTimer = setInterval(() => {
-      if (done || Date.now() - started > BOOT_MS * 2) return clearInterval(screenTimer);
-      const screen = term.screen();
+      if (done || Date.now() - started > BOOT_MS * 2 + 5000 * addDirs) return clearInterval(screenTimer);
+      // Only what this session drew: an earlier one's question can still be on screen above the office's note.
+      const screen = screenSince(term.screen(), header);
       const review = hookReviewKey(screen);
-      const key = trustKeys < 12 && Date.now() - trustedAt > 3000 ? startupKey(screen) : null;
+      // Only until the CLI takes its prompt: after that, what's on screen can be the model's own output, drawn to look
+      // like a question (and the last selection, a real one only the manager should answer).
+      const key = !begun && trustKeys < 12 + 2 * addDirs && Date.now() - trustedAt > 3000 ? startupKey(screen, opts.additionalDirectories) : null;
       if (key) debugLog('trust', 'answered trust prompt', { cli, key });
       if (key === 'down') {
         trustKeys += 1;
@@ -919,7 +927,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
       } else if (key === 'enter') {
         trustKeys += 1;
         trustedAt = Date.now(); // the question takes a moment to go: don't answer it twice
-        if (!review) log([{ kind: 'system', text: `✓ Trusted the worktree for ${label}.` }]);
+        if (!review) log([{ kind: 'system', text: `✓ Trusted ${ADD_DIR_TITLE.test(screen) ? "a floor's folder" : 'the worktree'} for ${label}.` }]);
         else if (!hooksHinted) {
           hooksHinted = true;
           log([{ kind: 'system', text: `ℹ To see ${label}'s steps here, trust the office's hooks once: in this terminal, type /hooks and press t. Until then the office shows its task.` }]);
@@ -935,11 +943,17 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
         // First-run screens only the manager should answer: the CLI waits for them in the terminal.
         nudged.add('setup');
         log([{ kind: 'error', text: `⚠ ${label} is waiting on a setup screen: open the terminal to answer it.` }]);
+      } else {
+        const question = managerQuestion(screen);
+        if (question && !nudged.has(question)) {
+          nudged.add(question);
+          log([{ kind: 'error', text: question === 'idle resume' ? `⚠ ${label} is asking whether to resume an idle conversation, which uses part of your usage limit: open the terminal to answer it.` : `⚠ ${label}'s conversation began on another Claude account, so their task wasn't sent: open the terminal to choose an account.` }]);
+        }
       }
     }, 1000);
     bootTimer = setTimeout(() => {
       if (!done && !begun && cli === 'claude') log([{ kind: 'error', text: `⚠ ${label} hasn't started on the task yet. Open the terminal to see what it's waiting for.` }]);
-    }, BOOT_MS);
+    }, BOOT_MS + 5000 * addDirs);
   };
 
   const begin = () => {
