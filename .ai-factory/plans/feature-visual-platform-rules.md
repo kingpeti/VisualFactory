@@ -83,7 +83,7 @@ complete; never `strictObject` (tabs left open across a self-update would break)
 4. The implementing agent runs the real-CLI gates itself within D15's limits.
 
 Planner defaults the owner accepted with the plan: the CEO writes notes through an office `save_notes` tool (D2); the
-SDK pinned exactly to 0.3.332 and the OpenCode floor 2.4.4 (D5, D14); PRs 14 and 15 land before OpenCode 2's
+SDK pinned exactly to 0.3.345 and the OpenCode floor 2.4.4 (D5, D14); PRs 14 and 15 land before OpenCode 2's
 integration so the OpenCode gate holds back only PRs 16-18; Box agents get credential withholding and the guard in M2,
 their tool-call checks are a follow-up (D13); issue texts are amended and follow-up issues filed with `gh` by the PR
 that needs them (D30, D31); PR 4 files its own issue and raises the direct dependency floors (D40).
@@ -91,7 +91,7 @@ that needs them (D30, D31); PR 4 files its own issue and raises the direct depen
 ## Commit Plan
 - PR 1: "docs(aif): plan M2 platform rules", then "fix(server): validate the merge method with zod in restInput.ts"
 - PR 2: "fix(server): refuse cross-site requests and websocket upgrades"
-- PR 3: "chore(deps): pin the Agent SDK to 0.3.332 for fail-closed hooks"
+- PR 3: "chore(deps): pin the Agent SDK to 0.3.345 for fail-closed hooks"
 - PR 4: "chore(deps): apply npm audit fixes to production dependencies"
 - PR 5: "fix(workspace): publish cloud leftovers through publishPatch", then "feat(office): allow one office per SWARM_HOME"
 - PR 6: "fix(server): validate agent, settings and setup bodies with zod"
@@ -132,7 +132,9 @@ are the planner's calls on the drafters' open points.
   `parseVersion` and `versionAtLeast(text: string | null, floor: string): boolean` (false for null; parses
   'codex-cli x.y.z', 'opencode vx.y.z', 'git version x.y.z.windows.n', and the demo values 'demo' and
   'opencode v2.5.1 (demo)'). PR 12 replaces PR 3's inline test helper with it; PR 13 only adds tests.
-- D5: SDK exact pin 0.3.332 (verified: bundles Claude Code 2.1.332). File an MCP SDK v2 migration follow-up issue.
+- D5: SDK exact pin 0.3.345 (verified: bundles Claude Code 2.1.345). File an MCP SDK v2 migration follow-up issue.
+  Owner, 2026-12-15: 0.3.345 instead of the planned 0.3.332, because npm `stable` had moved to 2.1.345 (it includes
+  2.1.340's fix for HTTP hooks at `localhost` being refused).
 - D6: PreToolUse without a decision: `permissions.denyInsteadOfPrompting` in `--settings`; handleHook denies
   PreToolUse on an unknown token or an exception. A keeper explicit deny on timeout is a follow-up issue.
 - D7: `blockWritesOutsideWorkingDirectories` on; `--add-dir <machine temp>` for builder/tester; Edit denies on linked
@@ -462,23 +464,23 @@ Manager gates (D15), both recorded in the PR body and both done before merge:
   in the plan file.
 
 ### Phase 3: Pin the Claude Agent SDK (M2, PR 3)
-PR: `chore(deps): pin the Agent SDK to 0.3.332 for fail-closed hooks`. Closes #16. Branch `feature/visual-sdk-pin`. Depends on PR 2.
-Manager gate: real Claude Code 2.1.332 sessions in both runtimes before merge (Task 12).
+PR: `chore(deps): pin the Agent SDK to 0.3.345 for fail-closed hooks`. Closes #16. Branch `feature/visual-sdk-pin`. Depends on PR 2.
+Manager gate: real Claude Code 2.1.345 sessions in both runtimes before merge (Task 12).
 
-- [ ] Task 10: Pin @anthropic-ai/claude-agent-sdk to exactly 0.3.332. (depends on PR 2) (#16)
+- [ ] Task 10: Pin @anthropic-ai/claude-agent-sdk to exactly 0.3.345. (depends on PR 2) (#16)
   Files: `package.json` (edit), `package-lock.json` (edit), `server/clis.test.ts` (edit).
-  Why: 0.3.332 bundles Claude Code 2.1.332 (npm `stable`), which has what PR 11 needs: `onFailure: 'block'` on settings
+  Why: 0.3.345 bundles Claude Code 2.1.345 (npm `stable`), which has what PR 11 needs: `onFailure: 'block'` on settings
   hook handlers (2.1.295) and on SDK hook matchers (2.1.317), and `permissions.denyInsteadOfPrompting` (2.1.319).
   `commandFor()` (`server/clis.ts:106-108`) runs the SDK's bundled binary, so the pin decides every local agent's Claude
   Code; `boxVersions()` (:181-188) installs the same version in Boxes. Today `package.json:50` is `^0.3.283`.
   Windows: stop any demo office and anything running `node_modules/@anthropic-ai/claude-agent-sdk-win32-x64/claude.exe`
-  first, or npm fails with EBUSY. Run `npm install --save-exact @anthropic-ai/claude-agent-sdk@0.3.332`.
-  Expected diff: `package.json:50` becomes `"0.3.332"`; in the lock only the root entry, `node_modules/@anthropic-ai/
+  first, or npm fails with EBUSY. Run `npm install --save-exact @anthropic-ai/claude-agent-sdk@0.3.345`.
+  Expected diff: `package.json:50` becomes `"0.3.345"`; in the lock only the root entry, `node_modules/@anthropic-ai/
   claude-agent-sdk` (:62) and its 8 platform optionals (:86-189). Its peers are unchanged (zod ^4.0.0,
   @anthropic-ai/sdk >=0.93.0, @modelcontextprotocol/sdk ^1.29.0): if any other package moves, restore both files
   (`git checkout -- package.json package-lock.json`) and report instead of committing.
-  Check `npm ls @anthropic-ai/claude-agent-sdk` (one 0.3.332, nothing invalid) and that the installed package.json's
-  `claudeCodeVersion` is `2.1.332`. No source change is expected: if `npm run typecheck` fails on SDK type changes, stop
+  Check `npm ls @anthropic-ai/claude-agent-sdk` (one 0.3.345, nothing invalid) and that the installed package.json's
+  `claudeCodeVersion` is `2.1.345`. No source change is expected: if `npm run typecheck` fails on SDK type changes, stop
   and report them (no casts, no `@ts-ignore`).
   Tests: `server/clis.test.ts` describe('boxVersions') (:326-333; rename `v` to `versions` on touched lines): (1) the root
   package.json dependency matches `/^\d+\.\d+\.\d+$/` (read with `fs.readFileSync(new URL('../package.json',
@@ -488,11 +490,11 @@ Manager gate: real Claude Code 2.1.332 sessions in both runtimes before merge (T
 
 - [ ] Task 11: Document the pin and "quit the office, then update". (depends on 10) (#16)
   Files: `docs/how-it-works.md` (edit), `docs/fork.md` (edit).
-  how-it-works.md:79 (Claude Code bullet), one sentence: the office pins the Agent SDK exactly (0.3.332, Claude Code
-  2.1.332) because its hooks must fail closed; cloud Boxes reinstall Claude Code once when that version changes.
+  how-it-works.md:79 (Claude Code bullet), one sentence: the office pins the Agent SDK exactly (0.3.345, Claude Code
+  2.1.345) because its hooks must fail closed; cloud Boxes reinstall Claude Code once when that version changes.
   "Updating the office" (:205-218), after step 4 (:214), D10: on Windows quit the office before an update that changes the
   Agent SDK (quitting also stops the agents' CLIs); running CLIs lock claude.exe and the install fails with EBUSY. To pick up new
-  enforcement on running agents, quit the office (`q`, which sends `restart: false` so the CLIs stop), then start it again; the
+  enforcement on running agents, quit the office (Ctrl+C in the launcher, which sends `restart: false` so the CLIs stop; it reads no `q`), then start it again; the
   launcher's `u` alone keeps the old CLIs running. The PR body says the same.
   fork.md "Syncing with upstream" (:40-60), step 3's conflict hotspots: package.json pins the Agent SDK exactly (#16);
   keep the fork's pin when upstream moves its range, and regenerate package-lock.json with Node 24's npm.
@@ -512,9 +514,9 @@ Manager gate: real Claude Code 2.1.332 sessions in both runtimes before merge (T
   Follow-up issue (D5, D31): `gh issue create -R kingpeti/VisualFactory --label swarm:skip` "Move the office's MCP
   endpoints to MCP SDK v2" (cliRunner.ts:6 StreamableHTTPServerTransport, ceo.ts createSdkMcpServer, ceo.test.ts's v1
   Client and InMemoryTransport; waits until the Agent SDK's peer range allows v2).
-  PR body: assumptions (lock regenerated with Node 24; 2.1.332 changes nothing else the office relies on), unverified
-  facts (clis.ts:345 TRUST_PROMPT against the 2.1.329 trust dialog's hooks warning; 2.1.340's localhost hook fix is not
-  in 2.1.332), behaviour changes (agents run Claude Code 2.1.332 instead of 2.1.283; Boxes re-run setup once; quit the
+  PR body: assumptions (lock regenerated with Node 24; 2.1.345 changes nothing else the office relies on), unverified
+  facts (clis.ts:345 TRUST_PROMPT against the 2.1.329 trust dialog's hooks warning),
+  behaviour changes (agents run Claude Code 2.1.345 instead of 2.1.283; Boxes re-run setup once; quit the
   office before updating on Windows), the manager gate result, the follow-up issue number. No AI attribution (D37). Tick
   Tasks 10-12 in the plan file.
 
@@ -1330,7 +1332,7 @@ Manager gate: real Claude Code sessions refuse forbidden calls in both runtimes 
   Follow-up issues (D6, D31), each filed once with `gh issue create -R kingpeti/VisualFactory --label swarm:skip`: "Keeper: deny PreToolUse on hook timeout instead of answering {}"
   (ptyHost.ts:171, HOOK_WAIT_MS :20; no PTY_PROTOCOL bump); "Protect the default branch with a GitHub ruleset".
   PR body: assumptions (Box temp is /tmp; read-only has no session yet, D32), unverified facts (TUI wording of a denial;
-  whether PostToolUseFailure follows a hook deny; 2.1.340's localhost hook fix is not in 2.1.332), behaviour changes
+  whether PostToolUseFailure follows a hook deny), behaviour changes
   (denyInsteadOfPrompting turns the manager's own "ask" rules into denials for Claude agents; blockWrites refuses edits
   to .claude settings files and drops the worktree tools; idle pre-update CLIs refuse calls until restarted; a keeper
   wait over 110 s ends in a denial; Codex, OpenCode and Box agents are still prompt-only), manager gate results,
