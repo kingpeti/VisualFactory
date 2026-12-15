@@ -438,7 +438,7 @@ Manager gates (D15), both recorded in the PR body and both done before merge:
   beside `previewGateway.ts` (:112); one Conventions sentence (browser-facing routes sit behind the boundary; non-browser callers send no
   Origin). bin/cubefarm.js unchanged (an env var, not a flag).
 
-- [ ] Task 9: Verify and open the PR. (depends on 5, 6, 7, 8) (#14)
+- [x] Task 9: Verify and open the PR. (depends on 5, 6, 7, 8) (#14)
   Gates: `npm run typecheck`; `npx vitest run server/requestBoundary.test.ts server/notifier.test.ts server/config.test.ts
   server/previewGateway.test.ts server/pwa.test.ts`; full `npm test`; `npm run build`. No smoke-package (no package change).
   Demo after the build (`SWARM_HOME="$PWD/.swarm-home" SWARM_PORT=4391 node --import tsx server/index.ts --demo`): with the Playwright tools,
