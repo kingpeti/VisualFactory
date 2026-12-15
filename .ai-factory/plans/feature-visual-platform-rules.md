@@ -193,7 +193,8 @@ are the planner's calls on the drafters' open points.
 - D26: Workflow zod schemas stay server-side; PR 8 notes it in ARCHITECTURE.md (:46, :96).
 - D27: #65: numbered epoch files in `<home>/office.lock/` (pid, port, host, demo, app, token, version, startedAt, uptime, machine,
   released); the highest epoch is the lock; a claim judges every epoch, publishes the next one whole and keeps it only when no higher
-  epoch appears, no lower one is held and, read last, its own file is still at its number; a claimant touches its own file only
+  epoch appears, no lower one is held and, read last, its own file is still at its number (read again before each cleanup removal
+  and before the claim resolves); a claimant touches its own file only
   through the handle it created it with (back-off and release mark it released, never by path), so a number reused after the folder
   was deleted by hand is safe; another file is removed only, below its epoch, by a holder that judged it after publishing its own;
   epochs never go back while the folder stays; pidAlive treats EPERM as alive; a lock claimed at an os.uptime more than 2 s above ours
@@ -652,7 +653,7 @@ PR: `feat(office): allow one office per SWARM_HOME`. Closes #65. Branch `feature
   default to process.pid, pidAlive, Date.now (file ages and startedAt), performance.now (the bound, so a clock step neither stretches
   nor cuts the wait), os.uptime (seconds; each verdict gets `uptime()` and our JSON carries it), readMachine, crypto.randomUUID, a
   setTimeout sleep, fs.promises.link, readFile and rm, a no-op (a test hook awaited before steps 3 and 4, before verify's read of our
-  own file and between a wx create and its write, with the step and the epoch), 10_000, 15_000 and 150.
+  own file, before each cleanup guard read (the read that precedes each cleanup rm), before the read that precedes resolving and between a wx create and its write, with the step and the epoch), 10_000, 15_000 and 150.
   `readMachine(): Promise<string | null>` gives `<os.hostname()> <process.platform> <id>` with the OS machine id: win32 `reg query
   HKLM\SOFTWARE\Microsoft\Cryptography /v MachineGuid /reg:64` through `run` (exec.ts); linux `/etc/machine-id` then
   `/var/lib/dbus/machine-id` (trimmed; systemd's first-boot `uninitialized` counts as none), followed by the pid namespace from
@@ -680,19 +681,25 @@ PR: `feat(office): allow one office per SWARM_HOME`. Closes #65. Branch `feature
   folder was deleted by hand while we paused, and our number may now be another office's). A list ENOENT, or a read failing with
   EPERM, EACCES or EBUSY, counts as lost. Lost, or a held lower epoch: back off: truncate and write our JSON with `released: true` at
   position 0 through our handle (never by path), close it and go back to 1 (step 2 then refuses us naming the office that beat us, or
-  waits for it). Otherwise we hold the home: rm every epoch below ours and every temp older than graceMs, best effort (`force`,
-  `maxRetries: 3`; a failure is a debugLog line and a later holder removes the leftover), and resolve ok.
+  waits for it). Otherwise we hold the home: rm every epoch below ours in verify's list (the ones it judged) and every temp in it older
+  than graceMs, best effort (`force` and no `maxRetries`: rm's retry sleeps would unlink a file up to 600 ms after its guard read; a
+  failure is a debugLog line and a later holder removes the leftover), each rm right after a read of `<target>`
+  that still finds our token; read it once more, then resolve ok. A guard read that does not find our token (the folder was deleted
+  after our last read, maybe replaced by another office's) stops the cleanup, backs off as above and goes back to 1.
   Why it holds: a claimant writes its own file only through the handle it created it with, so it never touches a number reused after
   the folder was deleted, and it holds only when its last read finds its own token at its number: its file cannot reappear once the
   folder is gone, so that read proves its list and its lower reads saw the folder it published into. Any other file is removed only
-  by a holder that published its own epoch, found nothing above it, and judged that file not held. While the folder stays, epochs
+  by a holder that published its own epoch, found nothing above it, judged that file not held and has just read its own token in
+  place, and a claim reads its token once more before it resolves, so a folder deleted during cleanup makes the claim back off
+  instead of succeeding. While the folder stays, epochs
   never go back (back-offs and release mark their file; only a holder's cleanup removes files, all below it), so a claimant that
   judged an old maximum and paused finds a higher epoch when it verifies. A wrong verdict is caught by the lower check: a claimant we
   passed that verifies before our epoch appears has written its file by then, so we read it as held and back off, and one that
   verifies later finds ours above and backs off. Step 2 and verify judge every epoch, so a dead or backed-off file above a live holder
   never hides it. Live offices are never judged gone by time: the boot rule uses uptime, which clock steps do not move, a file whose
   pid parses is judged by that pid, and a lock from a machine or pid namespace we cannot tell apart from ours is held. Out of scope:
-  deleting the folder while an office runs (the message says to delete it only when no office is running there). Never write to
+  deleting the folder once a claim has resolved (an office runs), or in a pause between a guard read and its rm (that rm can then
+  remove a replacement folder's file; it makes one unlink attempt, so the window is one fs call); the message says to delete it only when no office is running there. Never write to
   another office's file, and never rename onto a lock (EPERM on Windows while a reader holds it open).
   `release()` is synchronous and idempotent: truncate our handle and write our JSON with `released: true` through it at position 0 (a
   write at the handle's position would append), then close it (a reader in between sees a young unparsable file and waits). It never
@@ -709,7 +716,7 @@ PR: `feat(office): allow one office per SWARM_HOME`. Closes #65. Branch `feature
   is left; with `link` failing EPERM, and again EISDIR, the wx fallback claims; a link ENOENT goes back to 1 and claims; `office.lock` deleted at
   the checkpoint before step 3 fails the temp open with ENOENT, and the claim goes back to 1 and takes epoch 1; a lower epoch whose
   read fails EPERM twice and then succeeds is still judged and the claim succeeds; a cleanup rm failing EBUSY still resolves ok and
-  leaves that file; a back-off and a release both leave JSON that parses; names that are not epochs are ignored and left. Schedules, driven by `checkpoint`: (a) claimants B and C
+  leaves that file, with `rm` called once and no `maxRetries` in its options; a back-off and a release both leave JSON that parses; names that are not epochs are ignored and left. Schedules, driven by `checkpoint`: (a) claimants B and C
   both judge a dead epoch 1 stale; B creates 2 and pauses before its verify; C's create of 2 fails, C judges 2 held and is refused naming
   B; B resumes and claims, and nothing of B's was removed; (b) P judges epoch 1 stale and pauses before creating 2; R claims 2 and
   releases; S claims 3 (removing 2); P resumes, creates 2, finds 3 above it, marks its own 2 released, and is refused naming S; S's file
@@ -729,12 +736,16 @@ PR: `feat(office): allow one office per SWARM_HOME`. Closes #65. Branch `feature
   judges 1; at the checkpoint before P reads its own file the test deletes `office.lock`, and Q (links failing) wx-creates 1 and
   pauses before writing; P finds its 2 gone, marks its own file released and goes back to 1, where it waits on Q's young 1; Q
   writes, verifies and holds, and P is refused naming Q; (h) a dead file above a live holder: Q holds 1 and a dead pid's unreleased
-  lock sits at 2; R is refused naming Q on its first pass, creates no epoch file, and Q's file is byte-identical. Acceptance with a
+  lock sits at 2; R is refused naming Q on its first pass, creates no epoch file, and Q's file is byte-identical; (i) a folder deleted during cleanup: A verifies 2 over a dead 1
+  and pauses at the checkpoint before its cleanup guard read; the test deletes `office.lock`, and B claims 1 and holds; A resumes, its guard
+  read finds 2 gone, so it removes nothing, backs off and is refused naming B, and B's file is byte-identical; the same with an empty
+  home and the deletion at the checkpoint before the final read: B takes 1 in the new folder, A's final read finds B's token there,
+  and A is refused naming B with B's file untouched. Acceptance with a
   real process: spawn `process.execPath` with `-e` and an idle timer (`windowsHide: true`), write a lock naming its pid, kill the tree
   (`taskkill /PID <pid> /T /F` on win32, SIGKILL elsewhere), await 'exit': the next claim takes over and `tookOver.pid` is that pid.
   Logging: `console.warn('  took over <file>: the office that held it (pid N, port P) is gone')`; `debugLog('officelock', ...)` for claimed
   `{ file, epoch, pid, port, demo }`, refused `{ holderPid, holderPort }`, waiting `{ verdict }`, lost to a higher epoch `{ epoch, higher }`,
-  lost our number `{ epoch }`, backed off from a held lower epoch `{ epoch, lower }`, wx fallback `{ code }`, machine id unreadable,
+  lost our number in verify or cleanup `{ epoch, step }`, backed off from a held lower epoch `{ epoch, lower }`, wx fallback `{ code }`, machine id unreadable,
   a read retried `{ file, code }`, old epochs removed `{ count }`, a leftover it could not remove `{ file, code }` and released. Never the token or the machine id.
 
 - [ ] Task 19: Claim the home at startup, and docs. (depends on 18, 16, PR 2) (#65)
@@ -778,7 +789,7 @@ PR: `feat(office): allow one office per SWARM_HOME`. Closes #65. Branch `feature
   network, a recreated container) and a crashed office in another pid namespace (a restarted container, a WSL2 distro after its VM
   restarts) count as another machine: never taken over, and the message says so and names the folder; where deletes are not POSIX
   (FAT32, exFAT, SMB) a name being deleted is retried until the bound, then refused naming the folder; deleting office.lock
-  while an office runs is not guarded; offices on older code take no lock, so the live office is covered only after it updates;
+  once a claim has resolved (an office runs), or in a pause between a cleanup guard read and its rm, is not guarded; offices on older code take no lock, so the live office is covered only after it updates;
   a crash between create and write, only where links fail, delays the next start up to 10 s); #23 edited. After merge, the manager confirms
   `~/.cubefarm/office.lock/` appears once the live office has updated (not an agent action). No AI attribution (D37). Tick Tasks 16-20 in the plan file.
 
