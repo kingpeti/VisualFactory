@@ -7,7 +7,6 @@ import { WebSocketServer } from 'ws';
 import { z } from 'zod';
 import { CLIP_MAX_BYTES, CLIP_TOO_BIG } from '../shared/clipLimits.ts';
 import { MAX_HOLD_PATH_LENGTH, MAX_HOLD_PATHS } from '../shared/holds.ts';
-import { MESSAGE_MAX } from '../shared/message.ts';
 import { DAY_PARTS } from '../shared/speech.ts';
 import { DEMO, DEMO_SCALE, HOST, PORT, STATE_FILE, VERSION, WORKSPACE_ROOT, isLoopback, localAddress, networkUrls } from './config.ts';
 import { MACHINES_DIR } from './workspace.ts';
@@ -17,6 +16,7 @@ import { createDemoBackend } from './demo.ts';
 import { parseRange } from './journal.ts';
 import { underLauncher } from './officeUpdate.ts';
 import { serviceWorkerSource, swVersion } from './pwa.ts';
+import { mergeBody, messageBody, parse } from './restInput.ts';
 import { screenStatus } from './screenReply.ts';
 import { parseSendBackNote, requestChangesBody } from './sendBack.ts';
 import { handleGateway, upgradeGateway } from './previewGateway.ts';
@@ -175,7 +175,7 @@ app.get('/api/repos/:repo/pulls/:n/qa-shots/:i', async (req, res, next) => {
     next(err);
   }
 });
-app.post('/api/repos/:repo/pulls/:n/merge', route((req) => swarm.mergePull(repoId(req), num(req.params.n), req.body?.method ?? 'squash')));
+app.post('/api/repos/:repo/pulls/:n/merge', route((req) => swarm.mergePull(repoId(req), num(req.params.n), parse(mergeBody, req.body ?? {}).method)));
 app.post('/api/repos/:repo/pulls/:n/close', route((req) => swarm.closePull(repoId(req), num(req.params.n))));
 app.post('/api/repos/:repo/pulls/:n/qa', route((req) => swarm.sendToQa(repoId(req), num(req.params.n), str(req.body?.agentId) || undefined)));
 app.post('/api/repos/:repo/pulls/:n/fix', route((req) => swarm.sendBackToDev(repoId(req), num(req.params.n), parseSendBackNote(req.body))));
@@ -216,13 +216,6 @@ const settingsBody = z.looseObject({ upstreamCheck: z.boolean().optional() });
 app.patch('/api/settings', route((req) => swarm.updateSettings(parse(settingsBody, req.body ?? {}))));
 
 // Phone messages read aloud (docs/voice.md). The key goes in and never comes back out.
-const parse = <T>(schema: z.ZodType<T>, value: unknown): T => {
-  const r = schema.safeParse(value);
-  if (!r.success) throw new HttpError(400, r.error.issues.map((i) => `${i.path.join('.') || 'request'}: ${i.message}`).join('; '));
-  return r.data;
-};
-// A manager's message to an agent or the CEO. A generous cap here: Swarm refuses one over MESSAGE_MAX in its own words.
-const messageBody = z.object({ text: z.string().max(MESSAGE_MAX * 2) });
 const sendAudio = (res: Response, audio: Buffer, cache = 'private, max-age=3600') => {
   // Real clips are mp3; the demo's chime is a WAV.
   res.setHeader('Content-Type', audio.subarray(0, 4).toString('latin1') === 'RIFF' ? 'audio/wav' : 'audio/mpeg');
