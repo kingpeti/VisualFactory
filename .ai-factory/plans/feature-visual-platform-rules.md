@@ -143,8 +143,10 @@ are the planner's calls on the drafters' open points.
   dispatches and tag pushes; GitHub MCP write tools are denied by name pattern; rules also apply when the manager types
   into an agent's CLI. Each list is narrow and table-tested.
 - D9: #17 is two PRs (10 core, 11 adapter).
-- D10: Live office across the SDK bump: document "quit the office (q), then update" in the PR body and the docs; the
-  launcher's `u` alone keeps the old CLIs running.
+- D10: Live office across the SDK bump: document "quit the office (Ctrl+C), start it again, update" in the PR body and
+  the docs; the launcher's `u` alone keeps the old CLIs running. Corrected in PR 3 by a probe (npm 11.19.1): on Windows
+  npm moves a running package's folder aside, so the first SDK change goes through and only the next one fails (EBUSY)
+  while a CLI still runs from the old copy.
 - D11: #18 mechanism: an env-only config hook (`hook.cubefarm-guard` through `GIT_CONFIG_COUNT` pairs, git >= 2.54; the
   office PC has git 2.56.1) with a visible warning on older git; it writes nothing into clones. Amend the issue text.
 - D12: Credentials: tester, ceo and read-only sessions lose GitHub and git credentials (GH_TOKEN, GITHUB_TOKEN,
@@ -467,7 +469,7 @@ Manager gates (D15), both recorded in the PR body and both done before merge:
 PR: `chore(deps): pin the Agent SDK to 0.3.345 for fail-closed hooks`. Closes #16. Branch `feature/visual-sdk-pin`. Depends on PR 2.
 Manager gate: real Claude Code 2.1.345 sessions in both runtimes before merge (Task 12).
 
-- [ ] Task 10: Pin @anthropic-ai/claude-agent-sdk to exactly 0.3.345. (depends on PR 2) (#16)
+- [x] Task 10: Pin @anthropic-ai/claude-agent-sdk to exactly 0.3.345. (depends on PR 2) (#16)
   Files: `package.json` (edit), `package-lock.json` (edit), `server/clis.test.ts` (edit).
   Why: 0.3.345 bundles Claude Code 2.1.345 (npm `stable`), which has what PR 11 needs: `onFailure: 'block'` on settings
   hook handlers (2.1.295) and on SDK hook matchers (2.1.317), and `permissions.denyInsteadOfPrompting` (2.1.319).
@@ -488,19 +490,19 @@ Manager gate: real Claude Code 2.1.345 sessions in both runtimes before merge (T
   inline `atLeast(version, floor)`, never as strings. Both fail on `^0.3.283` (Claude Code 2.1.283).
   Logging: none (dependency change only).
 
-- [ ] Task 11: Document the pin and "quit the office, then update". (depends on 10) (#16)
+- [x] Task 11: Document the pin and "quit the office, then update". (depends on 10) (#16)
   Files: `docs/how-it-works.md` (edit), `docs/fork.md` (edit).
   how-it-works.md:79 (Claude Code bullet), one sentence: the office pins the Agent SDK exactly (0.3.345, Claude Code
   2.1.345) because its hooks must fail closed; cloud Boxes reinstall Claude Code once when that version changes.
-  "Updating the office" (:205-218), after step 4 (:214), D10: on Windows quit the office before an update that changes the
-  Agent SDK (quitting also stops the agents' CLIs); running CLIs lock claude.exe and the install fails with EBUSY. To pick up new
-  enforcement on running agents, quit the office (Ctrl+C in the launcher, which sends `restart: false` so the CLIs stop; it reads no `q`), then start it again; the
+  "Updating the office" (:205-218), after step 4 (:214), D10: on Windows npm moves a running `claude.exe`'s package aside,
+  so an update that changes the Agent SDK goes through and only the next one fails with EBUSY while a CLI still runs from
+  the old copy (corrected in PR 3 by a probe). To pick up new enforcement on running agents, quit the office (Ctrl+C in the launcher, which sends `restart: false` so the CLIs stop; it reads no `q`), then start it again; the
   launcher's `u` alone keeps the old CLIs running. The PR body says the same.
   fork.md "Syncing with upstream" (:40-60), step 3's conflict hotspots: package.json pins the Agent SDK exactly (#16);
   keep the fork's pin when upstream moves its range, and regenerate package-lock.json with Node 24's npm.
   Logging: none.
 
-- [ ] Task 12: Verify and open the PR. (depends on 11) (#16)
+- [x] Task 12: Verify and open the PR. (depends on 11) (#16)
   Gates: `npm run typecheck`, `npx vitest run server/clis.test.ts`, full `npm test`, `npm run build`,
   `node scripts/smoke-package.mjs` (package files changed).
   Demo (port 4391): manager's console, Settings, "How agents run", pick "Real terminals"; let an agent take an issue
