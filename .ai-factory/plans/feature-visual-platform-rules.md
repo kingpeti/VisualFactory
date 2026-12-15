@@ -698,8 +698,9 @@ PR: `feat(office): allow one office per SWARM_HOME`. Closes #65. Branch `feature
   verifies later finds ours above and backs off. Step 2 and verify judge every epoch, so a dead or backed-off file above a live holder
   never hides it. Live offices are never judged gone by time: the boot rule uses uptime, which clock steps do not move, a file whose
   pid parses is judged by that pid, and a lock from a machine or pid namespace we cannot tell apart from ours is held. Out of scope:
-  deleting the folder once a claim has resolved (an office runs), or in a pause between a guard read and its rm (that rm can then
-  remove a replacement folder's file; it makes one unlink attempt, so the window is one fs call); the message says to delete it only when no office is running there. Never write to
+  deleting the folder after a claim's final read (from there it resolves ok and its office runs, so another claim in a new folder
+  also succeeds), or in a pause between a guard read and its rm (that rm can then remove a replacement folder's file; it makes one
+  unlink attempt, so the window is one fs call, and Node deletes only by path, with no delete by handle or directory handle); the message says to delete it only when no office is running there. Never write to
   another office's file, and never rename onto a lock (EPERM on Windows while a reader holds it open).
   `release()` is synchronous and idempotent: truncate our handle and write our JSON with `released: true` through it at position 0 (a
   write at the handle's position would append), then close it (a reader in between sees a young unparsable file and waits). It never
@@ -789,7 +790,7 @@ PR: `feat(office): allow one office per SWARM_HOME`. Closes #65. Branch `feature
   network, a recreated container) and a crashed office in another pid namespace (a restarted container, a WSL2 distro after its VM
   restarts) count as another machine: never taken over, and the message says so and names the folder; where deletes are not POSIX
   (FAT32, exFAT, SMB) a name being deleted is retried until the bound, then refused naming the folder; deleting office.lock
-  once a claim has resolved (an office runs), or in a pause between a cleanup guard read and its rm, is not guarded; offices on older code take no lock, so the live office is covered only after it updates;
+  after a claim's final read (it then resolves and its office runs), or in a pause between a cleanup guard read and its rm, is not guarded; offices on older code take no lock, so the live office is covered only after it updates;
   a crash between create and write, only where links fail, delays the next start up to 10 s); #23 edited. After merge, the manager confirms
   `~/.cubefarm/office.lock/` appears once the live office has updated (not an agent action). No AI attribution (D37). Tick Tasks 16-20 in the plan file.
 
