@@ -12,7 +12,9 @@ export default defineConfig({
     port: clientPort,
     strictPort: true,
     proxy: {
-      '/api': `http://localhost:${serverPort}`,
+      // changeOrigin off keeps the browser's Host, which the office's request boundary compares with the Origin; the
+      // string form would rewrite it to the office's port and every change would be refused.
+      '/api': { target: `http://localhost:${serverPort}`, changeOrigin: false },
       '/ws': { target: `ws://localhost:${serverPort}`, ws: true },
       '/preview': { target: `http://localhost:${serverPort}`, ws: true },
     },

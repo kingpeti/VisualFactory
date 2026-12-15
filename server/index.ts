@@ -1,6 +1,7 @@
 import http from 'node:http';
 import path from 'node:path';
 import fs from 'node:fs';
+import os from 'node:os';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import type { AddressInfo, Socket } from 'node:net';
 import { WebSocketServer } from 'ws';
@@ -8,7 +9,7 @@ import { z } from 'zod';
 import { CLIP_MAX_BYTES, CLIP_TOO_BIG } from '../shared/clipLimits.ts';
 import { MAX_HOLD_PATH_LENGTH, MAX_HOLD_PATHS } from '../shared/holds.ts';
 import { DAY_PARTS } from '../shared/speech.ts';
-import { DEMO, DEMO_SCALE, HOST, PORT, STATE_FILE, VERSION, WORKSPACE_ROOT, isLoopback, localAddress, networkUrls } from './config.ts';
+import { ALLOWED_ORIGINS, DEMO, DEMO_SCALE, HOST, PORT, STATE_FILE, VERSION, WORKSPACE_ROOT, isLoopback, localAddress, networkUrls } from './config.ts';
 import { MACHINES_DIR } from './workspace.ts';
 import { realBackend } from './backend.ts';
 import { handleHook, handleMcp, setOfficeUrl } from './cliRunner.ts';
@@ -21,6 +22,8 @@ import { screenStatus } from './screenReply.ts';
 import { parseSendBackNote, requestChangesBody } from './sendBack.ts';
 import { handleGateway, upgradeGateway } from './previewGateway.ts';
 import { PresenceHub } from './presence.ts';
+import { boundaryTrust, createBoundary, type BoundaryTrust } from './requestBoundary.ts';
+import { debugLog } from './log.ts';
 import { HttpError, Swarm } from './swarm.ts';
 
 const swarm = new Swarm(DEMO ? createDemoBackend(DEMO_SCALE) : realBackend);
@@ -31,6 +34,17 @@ if (PORT) setOfficeUrl(`http://${localAddress(HOST)}:${PORT}`);
 await swarm.init();
 
 const app = express();
+// The request boundary (server/requestBoundary.ts) goes first, before the gateway, the agents' callbacks and any body
+// parser: a request another website makes through the manager's browser is refused before anything reads it. What it
+// trusts follows "Office address for links", so a settings change applies at once.
+let trust: { officeUrl: string; value: BoundaryTrust } | null = null;
+const getTrust = () => {
+  const officeUrl = swarm.notifier.officeUrl();
+  if (trust?.officeUrl !== officeUrl) trust = { officeUrl, value: boundaryTrust({ bindHost: HOST, hostname: os.hostname(), officeUrl, extraOrigins: ALLOWED_ORIGINS.origins }) };
+  return trust.value;
+};
+const boundary = createBoundary(getTrust);
+app.use(boundary.middleware);
 // Previews through the office's own address, for browsers on other devices (server/previewGateway.ts). First: their
 // request bodies pass on untouched.
 const proxied = (port: number) => swarm.previewProxied(port);
@@ -360,6 +374,7 @@ wss.on('connection', (ws) => {
 });
 terms.on('connection', (ws, req) => swarm.attachTerminal(new URL(req.url ?? '', 'http://localhost').searchParams.get('agent') ?? '', ws));
 server.on('upgrade', (req, socket, head) => {
+  if (!boundary.guardUpgrade(req, socket as Socket)) return;
   const { pathname } = new URL(req.url ?? '', 'http://localhost');
   const target = pathname === '/ws' ? wss : pathname === '/ws/term' ? terms : null;
   if (!target && upgradeGateway(req, socket as Socket, head, proxied)) return;
@@ -377,6 +392,9 @@ server.listen(PORT, HOST, () => {
     for (const url of networkUrls(HOST, port)) console.log(`     on your network: ${url}`);
     console.log(`     ⚠ listening on ${HOST}: anyone who can reach this machine can use the office and its agents, with no sign-in`);
   }
+  for (const entry of ALLOWED_ORIGINS.invalid) console.warn(`     ⚠ SWARM_ALLOWED_ORIGINS: ignored "${entry}" (not an http or https origin without a path)`);
+  const trusted = getTrust();
+  debugLog('boundary', 'trust', { names: [...trusted.names], suffixes: trusted.suffixes, origins: [...trusted.origins] });
   console.log(`     state: ${STATE_FILE}`);
   console.log(`     workspaces: ${WORKSPACE_ROOT}`);
   console.log(`     agents' machines: ${DEMO ? '(pretend ones, in the demo)' : MACHINES_DIR}\n`);

@@ -100,6 +100,11 @@ export class Notifier {
 
   constructor(private deps: NotifierDeps) {}
 
+  /** "Office address for links" as saved ('' when unset); the request boundary also trusts it. */
+  officeUrl(): string {
+    return this.deps.settings().officeUrl;
+  }
+
   async init() {
     const s = await readSecrets(this.deps.secretsFile);
     if (s.notify === undefined && this.deps.transport.demoWebhooks) {
