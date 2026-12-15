@@ -351,22 +351,26 @@ const TRUST_PROMPT = /Quick safety check|Do you trust the (files|contents) (in|o
  */
 export function trustKey(screen: string): 'enter' | 'down' | null {
   const at = screen.search(TRUST_PROMPT);
+  if (at < 0) return null;
   // The live menu is the last selection on screen: above it can be a previous session's prompt (Codex's "› …") or
   // the same question as it stood before the office restarted.
-  return at < 0 ? null : menuKey(screen.slice(at));
-}
-
-/** Enter when a menu's selected option (its last on screen) says yes, Down when it says no. */
-function menuKey(menu: string): 'enter' | 'down' | null {
-  const selected = ([...menu.matchAll(/^\s*[❯›]\s*(?:\d+\.\s*)?(.+)$/gm)].at(-1)?.[1] ?? '').trim();
-  if (/^(yes|trust|continue|proceed)\b/i.test(selected)) return 'enter';
-  if (/^(no|exit|quit|cancel)\b/i.test(selected)) return 'down';
+  const selected = [...screen.slice(at).matchAll(/^\s*[❯›]\s*(?:\d+\.\s*)?(.+)$/gm)].at(-1)?.[1] ?? '';
+  if (/^(yes|trust|continue|proceed)\b/i.test(selected.trim())) return 'enter';
+  if (/^(no|exit|quit|cancel)\b/i.test(selected.trim())) return 'down';
   return null;
 }
 
+const escapeRe = (char: string) => char.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
 /** A pattern for `text` wherever a narrow terminal breaks it into rows: whitespace doesn't count. */
 function inRows(text: string): string {
-  return [...text.replace(/\s+/g, '')].map((char) => char.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s*');
+  return [...text.replace(/\s+/g, '')].map(escapeRe).join('\\s*');
+}
+
+/** `folder` exactly as a terminal can draw it in rows: a row may break anywhere, a space only where it has one. */
+function drawnFolder(folder: string): RegExp {
+  const chars = [...folder].map((char) => (/\s/.test(char) ? '\\s+' : escapeRe(char)));
+  return new RegExp(`^\\s*${chars.join('(?:[ \\t]*\\n[ \\t]*)?')}\\s*$`);
 }
 
 /**
@@ -380,14 +384,16 @@ const ADD_DIR_END = new RegExp(`${inRows('This directory is part of the reposito
 /**
  * The key for Claude Code's question about a folder it was started with, only when the folder is one of `addDirs`
  * (the office's own floors' folders): any other folder is the manager's to add. Claude Code wraps the question to the
- * terminal's width, breaking a long folder at its spaces and hyphens, so whitespace doesn't count.
+ * terminal's width, breaking a long folder at its spaces and hyphens. Only the question's own options get a key: a
+ * selection below it that is another question's gets none.
  */
 function addDirKey(screen: string, addDirs: readonly string[]): 'enter' | 'down' | null {
   const question = screen.slice(lastAt(screen, ADD_DIR_TITLE)).replace(ADD_DIR_TITLE, '');
   const end = question.search(ADD_DIR_END);
-  const folder = question.slice(0, end).replace(/\s+/g, '');
-  if (end < 0 || !addDirs.some((dir) => dir.replace(/\s+/g, '') === folder)) return null;
-  return menuKey(question.slice(end));
+  if (end < 0 || !addDirs.some((dir) => drawnFolder(dir).test(question.slice(0, end)))) return null;
+  const selected = [...question.slice(end).matchAll(/^\s*❯\s*(.+)$/gm)].at(-1)?.[1].trim();
+  if (selected === 'Yes, add it') return 'enter';
+  return selected === 'No, exit' || selected === 'No, start without it' ? 'down' : null;
 }
 
 /**

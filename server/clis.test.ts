@@ -172,7 +172,18 @@ describe('startupKey', () => {
       expect(startupKey(question('no'), [floor])).toBe('down');
       expect(startupKey(question('yes'), [floor])).toBe('enter');
       expect(startupKey(question('yes', { note }), [floor])).toBe('enter');
+      expect(startupKey(question('no').replace('No, exit', 'No, start without it'), [floor])).toBe('down');
       expect(trustKey(question('no'))).toBeNull();
+    });
+
+    it('takes only the folder exactly as given, and only the question’s own options', () => {
+      expect(startupKey(question('no', { folder: floor.replace('My Projects', 'MyProjects') }), [floor])).toBeNull();
+      expect(startupKey(question('no', { folder: floor.replace('a-rather', 'a- rather') }), [floor])).toBeNull();
+      expect(startupKey(question('no', { folder: floor.toUpperCase() }), [floor])).toBeNull();
+      // Another question's selection below it (say a question drawn under one left on screen) gets no key.
+      const below = ['Moving to a new directory:', floor, "This session hasn't worked here before.", '❯ No, stay put', '  Yes, move here'];
+      expect(startupKey([question('no'), ...below].join('\n'), [floor])).toBeNull();
+      expect(startupKey(question('no').replace('❯ No, exit', '❯ No, exit and stay'), [floor])).toBeNull();
     });
 
     it('finds the question in the rows a narrow terminal breaks it into, down to the 20 columns a viewer can set', () => {

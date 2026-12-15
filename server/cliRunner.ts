@@ -917,7 +917,9 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
       // Only what this session drew: an earlier one's question can still be on screen above the office's note.
       const screen = screenSince(term.screen(), header);
       const review = hookReviewKey(screen);
-      const key = trustKeys < 12 + 2 * addDirs && Date.now() - trustedAt > 3000 ? startupKey(screen, opts.additionalDirectories) : null;
+      // Only until the CLI takes its prompt: after that, what's on screen can be the model's own output, drawn to look
+      // like a question (and the last selection, a real one only the manager should answer).
+      const key = !begun && trustKeys < 12 + 2 * addDirs && Date.now() - trustedAt > 3000 ? startupKey(screen, opts.additionalDirectories) : null;
       if (key) debugLog('trust', 'answered trust prompt', { cli, key });
       if (key === 'down') {
         trustKeys += 1;
