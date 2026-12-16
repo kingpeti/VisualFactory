@@ -346,6 +346,21 @@ async function probeOpenDelete(): Promise<boolean> {
   }
 }
 
+/** Whether the temp volume takes hard links (FAT32 and exFAT don't, and the claim falls back to wx there). */
+async function probeHardLinks(): Promise<boolean> {
+  const probe = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'officelock-probe-'));
+  try {
+    const file = path.join(probe, 'file');
+    await fs.promises.writeFile(file, '');
+    return await fs.promises.link(file, path.join(probe, 'link')).then(
+      () => true,
+      () => false,
+    );
+  } finally {
+    await fs.promises.rm(probe, { recursive: true, force: true, maxRetries: 10 });
+  }
+}
+
 /** Kills `child` and its tree the way a crash would: no chance to release. */
 function killTree(child: ChildProcess): Promise<void> {
   if (process.platform !== 'win32') {
@@ -362,6 +377,11 @@ function releaseOf(result: OfficeClaim): () => void {
   return result.release;
 }
 
+function heldOf(result: OfficeClaim): Extract<OfficeClaim, { ok: true }> {
+  if (!result.ok) throw new Error(`the claim was refused: ${result.message}`);
+  return result;
+}
+
 describe('claimOffice', () => {
   const MACHINE = 'test-host linux 0123abcd pid:[4026531836]';
   const DEAD_PID = 999_001;
@@ -370,17 +390,20 @@ describe('claimOffice', () => {
   const aliveHere = (pid: number) => pid > 1000 && pid < 1010;
   const HOUR_MS = 60 * 60 * 1000;
   const OPEN_DELETE = '(where a file a process holds open can be deleted)';
+  const HARD_LINKS = '(where the temp volume has hard links)';
   const noLink: ClaimDeps['link'] = async () => {
     throw failWith('EPERM');
   };
 
   let root = '';
   let deletesOpenFiles = false;
+  let hasHardLinks = false;
   let tokens = 0;
   const releases: Array<() => void> = [];
 
   beforeAll(async () => {
     deletesOpenFiles = await probeOpenDelete();
+    hasHardLinks = await probeHardLinks();
   });
 
   beforeEach(async () => {
@@ -403,8 +426,8 @@ describe('claimOffice', () => {
   });
 
   /** A claim as test pid `pid` with a fast sleep; a claim that holds is released after the test. */
-  async function claimAs(pid: number, home: string, over: Partial<ClaimDeps> = {}): Promise<OfficeClaim> {
-    const result = await claimOffice(home, info(pid), {
+  async function claimAs(pid: number, home: string, over: Partial<ClaimDeps> = {}, office: OfficeInfo = info(pid)): Promise<OfficeClaim> {
+    const result = await claimOffice(home, office, {
       pid,
       alive: aliveHere,
       uptime: () => 1000,
@@ -483,6 +506,72 @@ describe('claimOffice', () => {
     expect(await claimAs(1002, root)).toMatchObject({ ok: true });
     const bytes = await readEpoch(root, 1);
     expect(() => release()).not.toThrow();
+    expect(await readEpoch(root, 1)).toBe(bytes);
+    expect(console.warn).not.toHaveBeenCalled();
+  });
+
+  it('publishes the bound port of a port-0 office through its handle, keeping its pid and token', async () => {
+    const office = heldOf(await claimAs(1001, root, {}, { ...info(1001), port: 0 }));
+    const claimed = parseOfficeLock(await readEpoch(root, 1));
+    expect(claimed).toMatchObject({ pid: 1001, port: 0 });
+    office.publishPort(54_321);
+    expect(parseOfficeLock(await readEpoch(root, 1))).toEqual({ ...claimed, port: 54_321 });
+    expect(await listing(root)).toEqual(['1']);
+    expect(console.warn).not.toHaveBeenCalled();
+  });
+
+  it('names the published port in a second claim refusal, where port 0 gave no URL', async () => {
+    const office = heldOf(await claimAs(1001, root, {}, { ...info(1001), port: 0 }));
+    const before = await claimAs(1002, root);
+    expect(before).toMatchObject({ ok: false, holder: { pid: 1001, port: 0 } });
+    expect(before.ok ? '' : before.message).not.toContain('http://');
+    office.publishPort(54_321);
+    const after = await claimAs(1002, root);
+    expect(after).toMatchObject({ ok: false, holder: { pid: 1001, port: 54_321 } });
+    expect(after.ok ? '' : after.message).toContain('http://127.0.0.1:54321 (pid 1001');
+  });
+
+  it('keeps the published port when it releases', async () => {
+    const office = heldOf(await claimAs(1001, root, {}, { ...info(1001), port: 0 }));
+    office.publishPort(54_321);
+    office.release();
+    expect(parseOfficeLock(await readEpoch(root, 1))).toMatchObject({ pid: 1001, port: 54_321, released: true });
+  });
+
+  it('keeps a complete lock when publishPort fails to write, so a later claim past grace is still refused', async () => {
+    const office = heldOf(await claimAs(1001, root, {}, { ...info(1001), port: 0 }));
+    const claimed = await readEpoch(root, 1);
+    vi.spyOn(fs, 'writeSync').mockImplementationOnce(() => {
+      throw failWith('ENOSPC');
+    });
+    office.publishPort(54_321);
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('could not write port 54321'));
+    expect(await readEpoch(root, 1)).toBe(claimed);
+    const later = await claimAs(1002, root, { now: () => Date.now() + 60_000 });
+    expect(later).toMatchObject({ ok: false, holder: { pid: 1001, port: 0 } });
+  });
+
+  it('leaves the file alone on publishPort with the port it has, and after release', async () => {
+    const office = heldOf(await claimAs(1001, root));
+    const file = path.join(officeLockDir(root), '1');
+    await fs.promises.writeFile(file, 'changed by hand');
+    office.publishPort(4001);
+    expect(await readEpoch(root, 1)).toBe('changed by hand');
+    office.release();
+    const released = await readEpoch(root, 1);
+    expect(parseOfficeLock(released)).toMatchObject({ pid: 1001, port: 4001, released: true });
+    expect(() => office.publishPort(54_321)).not.toThrow();
+    expect(await readEpoch(root, 1)).toBe(released);
+    expect(console.warn).not.toHaveBeenCalled();
+  });
+
+  it(`leaves a file that replaced ours alone on publishPort, after the folder was deleted ${OPEN_DELETE}`, async (context) => {
+    context.skip(!deletesOpenFiles, 'this platform cannot delete a file a process holds open');
+    const office = heldOf(await claimAs(1001, root, {}, { ...info(1001), port: 0 }));
+    await removeLockFolder(root);
+    expect(await claimAs(1002, root)).toMatchObject({ ok: true });
+    const bytes = await readEpoch(root, 1);
+    expect(() => office.publishPort(54_321)).not.toThrow();
     expect(await readEpoch(root, 1)).toBe(bytes);
     expect(console.warn).not.toHaveBeenCalled();
   });
@@ -570,7 +659,8 @@ describe('claimOffice', () => {
     expect(fs.existsSync(officeLockDir(root))).toBe(false);
   });
 
-  it('publishes a lock that is complete when it appears, and leaves no temp', async () => {
+  it(`publishes a lock that is complete when it appears, and leaves no temp ${HARD_LINKS}`, async (context) => {
+    context.skip(!hasHardLinks, 'the temp volume has no hard links');
     let existedBefore = true;
     let appeared = '';
     const link = async (existing: string, target: string) => {
@@ -660,7 +750,8 @@ describe('claimOffice', () => {
     expect(await listing(root)).toEqual(['.DS_Store', '01', '1', '8.young.tmp', 'notes.txt'].sort());
   });
 
-  it('(a) refuses the claimant whose link lost, naming the one that published first', async () => {
+  it(`(a) refuses the claimant whose link lost, naming the one that published first ${HARD_LINKS}`, async (context) => {
+    context.skip(!hasHardLinks, 'the temp volume has no hard links');
     await writeEpoch(root, 1, storedLock());
     const linkCodes: string[] = [];
     const recordingLink = async (existing: string, target: string) => {

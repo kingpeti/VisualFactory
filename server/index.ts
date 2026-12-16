@@ -394,6 +394,8 @@ server.on('upgrade', (req, socket, head) => {
 
 server.listen(PORT, HOST, () => {
   const port = (server.address() as AddressInfo).port;
+  // Claimed with SWARM_PORT=0, the lock says port 0 until it learns the bound one.
+  if (port !== PORT) office.publishPort(port);
   setOfficeUrl(`http://${localAddress(HOST)}:${port}`);
   const scale = DEMO_SCALE ? `, ${DEMO_SCALE.floors} floors × ${DEMO_SCALE.agents} people` : '';
   const shown = localAddress(HOST) === '127.0.0.1' ? 'localhost' : localAddress(HOST);

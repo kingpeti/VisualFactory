@@ -266,7 +266,13 @@ export interface ClaimDeps {
 }
 
 export type OfficeClaim =
-  | { ok: true; release: () => void; tookOver: OfficeLock | null }
+  | {
+      ok: true;
+      release: () => void;
+      /** Writes the port the office bound into our lock (SWARM_PORT=0), so a refusal names its URL; a no-op once released. */
+      publishPort: (port: number) => void;
+      tookOver: OfficeLock | null;
+    }
   | { ok: false; holder: OfficeLock | PartialLock | null; message: string };
 
 const BUSY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
@@ -415,7 +421,7 @@ async function attempt(claim: Claim, info: OfficeInfo): Promise<OfficeClaim | nu
   if (tookOver) {
     console.warn(`  took over ${tookOver.file}: the office that held it (pid ${tookOver.lock.pid}, port ${tookOver.lock.port}) is gone`);
   }
-  return { ok: true, release: releaser(fd, file, released), tookOver: tookOver?.lock ?? null };
+  return { ok: true, ...holding(fd, file, lock), tookOver: tookOver?.lock ?? null };
 }
 
 /**
@@ -611,27 +617,46 @@ async function backOff(fd: number, released: string): Promise<void> {
 }
 
 /**
- * The office's release, synchronous for the 'exit' listener and idempotent. It writes through our handle only, so a
- * file that replaced ours after the folder was deleted is never touched, and it never throws.
+ * The office's release, synchronous for the 'exit' listener and idempotent, and its publishPort. Both write through our
+ * handle only, so a file that replaced ours after the folder was deleted is never touched, and neither throws.
  */
-function releaser(fd: number, file: string, released: string): () => void {
+function holding(fd: number, file: string, claimed: OfficeLock): { release: () => void; publishPort: (port: number) => void } {
+  let lock = claimed;
   let done = false;
-  return () => {
-    if (done) return;
-    done = true;
-    try {
-      // A reader between these two sees a young unparsable file and waits.
-      fs.ftruncateSync(fd, 0);
-      writeWholeSync(fd, released);
-      debugLog('officelock', 'released', { file });
-    } catch (error) {
-      console.warn(`  could not mark ${file} released: ${errorText(error)}`);
-    }
-    try {
-      fs.closeSync(fd);
-    } catch (error) {
-      console.warn(`  could not close ${file}: ${errorText(error)}`);
-    }
+  // Safe while we hold: a reader in the middle of the write sees a young unparsable file and waits ('starting'), and
+  // no claimant can publish above a live holder. Write first, then cut: the new text is never shorter (a port for 0,
+  // or released added), so a failed write leaves the complete lock we had, never an empty file that ages into stale.
+  const rewrite = (text: string): void => {
+    writeWholeSync(fd, text);
+    fs.ftruncateSync(fd, Buffer.byteLength(text));
+  };
+  return {
+    publishPort: (port) => {
+      if (done || port === lock.port) return;
+      // Kept even if the write fails, so release still records the bound port.
+      lock = { ...lock, port };
+      try {
+        rewrite(JSON.stringify(lock));
+        debugLog('officelock', 'port published', { file, port });
+      } catch (error) {
+        console.warn(`  could not write port ${port} into ${file}: ${errorText(error)}`);
+      }
+    },
+    release: () => {
+      if (done) return;
+      done = true;
+      try {
+        rewrite(JSON.stringify({ ...lock, released: true }));
+        debugLog('officelock', 'released', { file });
+      } catch (error) {
+        console.warn(`  could not mark ${file} released: ${errorText(error)}`);
+      }
+      try {
+        fs.closeSync(fd);
+      } catch (error) {
+        console.warn(`  could not close ${file}: ${errorText(error)}`);
+      }
+    },
   };
 }
 
