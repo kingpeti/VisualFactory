@@ -269,7 +269,10 @@ export type OfficeClaim =
   | {
       ok: true;
       release: () => void;
-      /** Writes the port the office bound into our lock (SWARM_PORT=0), so a refusal names its URL; a no-op once released. */
+      /**
+       * Writes the port the office bound into our lock (SWARM_PORT=0), so a refusal names its URL; a no-op once released.
+       * Throws when the lock may no longer parse (the write and putting the lock back both failed): stop the office then.
+       */
       publishPort: (port: number) => void;
       tookOver: OfficeLock | null;
     }
@@ -616,9 +619,13 @@ async function backOff(fd: number, released: string): Promise<void> {
   }
 }
 
+/** A rewrite that failed and couldn't put the complete lock back either: the file may no longer parse. */
+class LockBroken extends Error {}
+
 /**
  * The office's release, synchronous for the 'exit' listener and idempotent, and its publishPort. Both write through our
- * handle only, so a file that replaced ours after the folder was deleted is never touched, and neither throws.
+ * handle only, so a file that replaced ours after the folder was deleted is never touched. Release never throws;
+ * publishPort throws only for a lock it may have left unparsable.
  */
 function holding(fd: number, file: string, claimed: OfficeLock): { release: () => void; publishPort: (port: number) => void } {
   let lock = claimed;
@@ -636,7 +643,7 @@ function holding(fd: number, file: string, claimed: OfficeLock): { release: () =
         writeWholeSync(fd, onDisk);
         fs.ftruncateSync(fd, Buffer.byteLength(onDisk));
       } catch (restoreError) {
-        throw new Error(`${errorText(error)}; putting the lock back failed too: ${errorText(restoreError)}`);
+        throw new LockBroken(`${errorText(error)}; putting the lock back failed too: ${errorText(restoreError)}`);
       }
       throw error;
     }
@@ -652,7 +659,10 @@ function holding(fd: number, file: string, claimed: OfficeLock): { release: () =
         rewrite(JSON.stringify(lock));
         debugLog('officelock', 'port published', { file, port });
       } catch (error) {
-        console.warn(`  could not write port ${port} into ${file}: ${errorText(error)}`);
+        const message = `could not write port ${port} into ${file}: ${errorText(error)}`;
+        // Fail closed: a lock that doesn't parse ages into stale while this office runs, and another would take its home.
+        if (error instanceof LockBroken) throw new Error(message);
+        console.warn(`  ${message}`);
       }
     },
     release: () => {

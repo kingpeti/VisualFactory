@@ -394,8 +394,15 @@ server.on('upgrade', (req, socket, head) => {
 
 server.listen(PORT, HOST, () => {
   const port = (server.address() as AddressInfo).port;
-  // Claimed with SWARM_PORT=0, the lock says port 0 until it learns the bound one.
-  if (port !== PORT) office.publishPort(port);
+  // Claimed with SWARM_PORT=0, the lock says port 0 until it learns the bound one. A lock left unparsable would let
+  // another office take this home over, so the office stops instead.
+  try {
+    if (port !== PORT) office.publishPort(port);
+  } catch (error) {
+    console.error(`  ${error instanceof Error ? error.message : String(error)}\n  Stopping: another office could take over ${HOME_DIR}.`);
+    shutdown('stop', 1);
+    return;
+  }
   setOfficeUrl(`http://${localAddress(HOST)}:${port}`);
   const scale = DEMO_SCALE ? `, ${DEMO_SCALE.floors} floors × ${DEMO_SCALE.agents} people` : '';
   const shown = localAddress(HOST) === '127.0.0.1' ? 'localhost' : localAddress(HOST);
@@ -415,18 +422,18 @@ server.listen(PORT, HOST, () => {
 // Floors' apps don't outlive the office. (A hard kill skips this; the next start clears the orphans.) Agents' CLIs
 // carry on through a restart and stop when the office quits.
 let closing = false;
-const shutdown = (signal: string) => {
+const shutdown = (signal: string, code = 0) => {
   if (closing) return;
   closing = true;
   console.log(`\n  ${signal}: stopping floor previews…`);
-  const force = setTimeout(() => process.exit(0), 15_000);
+  const force = setTimeout(() => process.exit(code), 15_000);
   presence.stop();
   void swarm
     .shutdown(signal === 'restart')
     .catch((err) => console.error(err))
     .finally(() => {
       clearTimeout(force);
-      process.exit(0);
+      process.exit(code);
     });
 };
 process.once('SIGINT', () => shutdown('SIGINT'));

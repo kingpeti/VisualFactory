@@ -570,6 +570,32 @@ describe('claimOffice', () => {
     expect(parseOfficeLock(await readEpoch(root, 1))).toMatchObject({ pid: 1001, port: 54_322 });
   });
 
+  it('throws, so the office stops, when publishPort fails part way and putting the lock back fails too', async () => {
+    const office = heldOf(await claimAs(1001, root, {}, { ...info(1001), port: 0 }));
+    const claimed = await readEpoch(root, 1);
+    const published = JSON.stringify({ ...JSON.parse(claimed), port: 54_321 });
+    // The write stops inside the new port, so what follows it is the old lock's rest: `"port":54"host":...`.
+    const cut = published.indexOf('54321') + 2;
+    const realWriteSync = fs.writeSync.bind(fs) as (fd: number, buffer: Buffer, offset: number, length: number, position: number) => number;
+    const failing = vi.spyOn(fs, 'writeSync');
+    failing.mockImplementationOnce(((fd: number, buffer: Buffer, offset: number, _length: number, position: number) =>
+      realWriteSync(fd, buffer, offset, cut, position)) as typeof fs.writeSync);
+    failing.mockImplementationOnce(() => {
+      throw failWith('ENOSPC');
+    });
+    failing.mockImplementationOnce(() => {
+      throw failWith('EIO');
+    });
+    expect(() => office.publishPort(54_321)).toThrow(/could not write port 54321 into .*ENOSPC.*putting the lock back failed too.*EIO/);
+    expect(console.warn).not.toHaveBeenCalled();
+    // What the disk kept: the start of the new lock over the old one, which doesn't parse.
+    expect(await readEpoch(root, 1)).toBe(published.slice(0, cut) + claimed.slice(cut));
+    expect(parseOfficeLock(await readEpoch(root, 1))).toBeNull();
+    // The office stopping releases on 'exit', which writes a complete lock again once the disk takes it.
+    office.release();
+    expect(parseOfficeLock(await readEpoch(root, 1))).toMatchObject({ pid: 1001, port: 54_321, released: true });
+  });
+
   it('leaves the file alone on publishPort with the port it has, and after release', async () => {
     const office = heldOf(await claimAs(1001, root));
     const file = path.join(officeLockDir(root), '1');
