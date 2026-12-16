@@ -1,6 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { readdirSync, rmSync } from 'node:fs';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BoxMachines } from './boxMachines.ts';
 import { boxLabels } from './cloud.ts';
+import { HOME_DIR } from './config.ts';
 import type { BoxApi, BoxInfo } from './box.ts';
 import type { CloudMachineState } from '../shared/types.ts';
 
@@ -77,6 +81,10 @@ function machines(api: BoxApi, states: [string, CloudMachineState][] = []) {
 }
 
 describe('BoxMachines', () => {
+  afterEach(async () => {
+    await fs.rm(path.join(HOME_DIR, 'leftovers', 'acme__web'), { recursive: true, force: true, maxRetries: 10 });
+  });
+
   it('creates and sets up a Box the first time, then reuses it', async () => {
     const { api, calls, files } = fakeAccount();
     const states: [string, CloudMachineState][] = [];
@@ -173,5 +181,86 @@ describe('BoxMachines', () => {
     });
     expect(await machines(api).remove('a1b2c3d4')).toEqual({ removed: false, patches: [] });
     expect(boxes).toHaveLength(1);
+  });
+});
+
+describe('BoxMachines leftovers', () => {
+  const box = { id: 'x', name: 'cubefarm-k3f9qa-a1b2c3d4', labels: boxLabels('k3f9qa', 'a1b2c3d4'), status: 'running' as const };
+  const folder = path.join(HOME_DIR, 'leftovers', 'acme__leftovers');
+  const pruned = path.join(HOME_DIR, 'leftovers', 'acme__pruned');
+
+  /** A Box with one repo whose leftovers are `work`. */
+  function boxWith(work: string) {
+    const account = fakeAccount([{ ...box }], (script) => {
+      if (script.includes("ls -1 '/workspace/home/work'")) return { code: 0, output: 'acme/leftovers\n' };
+      if (script.includes('format-patch')) {
+        account.files.set('/workspace/home/.cubefarm/leftovers.patch', Buffer.from(work).toString('base64'));
+        return { code: 0, output: 'SAVED' };
+      }
+      return { code: 0, output: '' };
+    });
+    return account;
+  }
+
+  /**
+   * A Box with work in acme/pruned, then acme/leftovers, then `extra`. The acme/leftovers save drops acme/pruned's
+   * patch, as its prune would past the size cap; acme/broken fails.
+   */
+  function prunedBox(...extra: string[]) {
+    const account = fakeAccount([{ ...box }], (script) => {
+      if (script.includes("ls -1 '/workspace/home/work'")) return { code: 0, output: ['acme/pruned', 'acme/leftovers', ...extra].join('\n') };
+      if (!script.includes('format-patch')) return { code: 0, output: '' };
+      if (script.includes('acme__broken')) throw new Error('Upstash is down');
+      if (script.includes('acme__leftovers')) for (const name of readdirSync(pruned)) rmSync(path.join(pruned, name), { recursive: true, force: true });
+      account.files.set('/workspace/home/.cubefarm/leftovers.patch', Buffer.from('From abc\n+work\n').toString('base64'));
+      return { code: 0, output: 'SAVED' };
+    });
+    return account;
+  }
+
+  afterEach(async () => {
+    vi.useRealTimers();
+    for (const saved of [folder, pruned]) await fs.rm(saved, { recursive: true, force: true, maxRetries: 10 });
+  });
+
+  it('reports only the patches still saved when a later save of the same removal pruned an earlier one', async () => {
+    const result = await machines(prunedBox().api).remove('a1b2c3d4');
+    expect(result.removed).toBe(true);
+    expect(result.patches.map((file) => path.dirname(file))).toEqual([folder]);
+  });
+
+  it("reports only the patches still saved when a later repo's save fails and the Box is kept", async () => {
+    const account = prunedBox('acme/broken');
+    const result = await machines(account.api).remove('a1b2c3d4');
+    expect(result.removed).toBe(false);
+    expect(result.patches.map((file) => path.dirname(file))).toEqual([folder]);
+    expect(account.boxes).toHaveLength(1);
+  });
+
+  it("prunes a patch aged 31 days when it saves a removed machine's work", async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2026, 5, 15, 12));
+    await fs.mkdir(folder, { recursive: true });
+    const stale = path.join(folder, 'old-desk-20260514.patch');
+    await fs.writeFile(stale, 'stale work\n');
+    const aged = new Date(Date.now() - 31 * 24 * 60 * 60 * 1000);
+    await fs.utimes(stale, aged, aged);
+    const result = await machines(boxWith('From abc\n+work\n').api).remove('a1b2c3d4');
+    expect(result.patches).toHaveLength(1);
+    expect(await fs.readFile(result.patches[0] ?? '', 'utf8')).toBe('From abc\n+work\n');
+    await expect(fs.stat(stale)).rejects.toThrow();
+  });
+
+  it('keeps a patch of the same name, takes the next free one and leaves no .tmp- entry', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2026, 5, 16, 12));
+    await fs.mkdir(folder, { recursive: true });
+    const existing = path.join(folder, 'machine-a1b2c3d4-20260616.patch');
+    await fs.writeFile(existing, 'earlier work\n');
+    const result = await machines(boxWith('From abc\n+later work\n').api).remove('a1b2c3d4');
+    expect(result.patches.map((file) => path.basename(file))).toEqual(['machine-a1b2c3d4-20260616-2.patch']);
+    expect(await fs.readFile(existing, 'utf8')).toBe('earlier work\n');
+    expect(await fs.readFile(result.patches[0] ?? '', 'utf8')).toBe('From abc\n+later work\n');
+    expect((await fs.readdir(folder)).filter((name) => name.startsWith('.tmp-'))).toEqual([]);
   });
 });

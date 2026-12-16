@@ -9,7 +9,7 @@ import { z } from 'zod';
 import { CLIP_MAX_BYTES, CLIP_TOO_BIG } from '../shared/clipLimits.ts';
 import { MAX_HOLD_PATH_LENGTH, MAX_HOLD_PATHS } from '../shared/holds.ts';
 import { DAY_PARTS } from '../shared/speech.ts';
-import { ALLOWED_ORIGINS, DEMO, DEMO_SCALE, HOST, PORT, STATE_FILE, VERSION, WORKSPACE_ROOT, isLoopback, localAddress, networkUrls } from './config.ts';
+import { ALLOWED_ORIGINS, DEMO, DEMO_SCALE, HOME_DIR, HOST, PORT, STATE_FILE, VERSION, WORKSPACE_ROOT, isLoopback, localAddress, networkUrls } from './config.ts';
 import { MACHINES_DIR } from './workspace.ts';
 import { realBackend } from './backend.ts';
 import { handleHook, handleMcp, setOfficeUrl } from './cliRunner.ts';
@@ -24,7 +24,17 @@ import { handleGateway, upgradeGateway } from './previewGateway.ts';
 import { PresenceHub } from './presence.ts';
 import { boundaryTrust, createBoundary, type BoundaryTrust } from './requestBoundary.ts';
 import { debugLog } from './log.ts';
+import { claimOffice } from './officeLock.ts';
 import { HttpError, Swarm } from './swarm.ts';
+
+// One office per SWARM_HOME, claimed before anything touches the home (a test importing this file would claim its own per-file home).
+// 'exit' also covers shutdown's process.exit, the force exit and a crash; a killed office leaves a dead pid for the next takeover.
+const office = await claimOffice(HOME_DIR, { port: PORT, host: HOST, demo: DEMO, version: VERSION, app: path.resolve(import.meta.dirname, '..') });
+if (!office.ok) {
+  console.error(office.message);
+  process.exit(1);
+}
+process.on('exit', office.release);
 
 const swarm = new Swarm(DEMO ? createDemoBackend(DEMO_SCALE) : realBackend);
 // Who else is in the 3D office (shared presence): relayed between tabs over /ws, never saved. The demo adds fake visitors.

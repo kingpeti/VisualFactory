@@ -3,9 +3,6 @@
 // git and the office's helper programs), keeps its clone and worktree between tasks, pauses when idle and is deleted,
 // with its unpushed work saved to leftovers first, when its agent leaves. Housekeeping never wakes a paused Box.
 
-import fs from 'node:fs/promises';
-import path from 'node:path';
-import { HOME_DIR } from './config.ts';
 import { boxLabels, boxName, machineOfBox, redact } from './cloud.ts';
 import { BOX_HELPERS } from './boxHelpers.ts';
 import { sweepStrayClis } from './boxCli.ts';
@@ -33,6 +30,7 @@ import {
 } from './boxScripts.ts';
 import type { BoxApi, BoxInfo } from './box.ts';
 import type { MachineProvider } from './machines.ts';
+import { saveLeftoverPatch, survivors } from './workspace.ts';
 import type { DeskBase } from './workspace.ts';
 import type { DepsCallbacks, DepsOutcome } from './deps.ts';
 import type { BoxSize, CloudMachineState } from '../shared/types.ts';
@@ -251,13 +249,13 @@ export class BoxMachines implements MachineProvider {
     } catch (err) {
       // Its work couldn't be saved: keep the Box for the next sweep rather than lose it.
       this.deps.log(`could not save the leftovers of cloud machine ${machine}: ${(err as Error).message}`);
-      return { removed: false, patches };
+      return { removed: false, patches: await survivors(patches) };
     }
     await api.remove(id);
     this.ids.delete(machine);
     this.ready.delete(machine);
     this.states.delete(machine);
-    return { removed: true, patches };
+    return { removed: true, patches: await survivors(patches) };
   }
 
   async list(): Promise<string[]> {
@@ -342,13 +340,7 @@ export class BoxMachines implements MachineProvider {
     this.setState(machine, 'paused');
   }
 
-  private async saveLeftovers(fullName: string, machine: string, data: Buffer): Promise<string> {
-    const dir = path.join(HOME_DIR, 'leftovers', fullName.replace('/', '__'));
-    await fs.mkdir(dir, { recursive: true });
-    const base = `machine-${machine}-${stamp(new Date())}`;
-    let file = path.join(dir, `${base}.patch`);
-    for (let n = 2; await fs.stat(file).then(() => true, () => false); n++) file = path.join(dir, `${base}-${n}.patch`);
-    await fs.writeFile(file, data);
-    return file;
+  private saveLeftovers(fullName: string, machine: string, data: Buffer): Promise<string> {
+    return saveLeftoverPatch(fullName, `machine-${machine}-${stamp(new Date())}`, data);
   }
 }
