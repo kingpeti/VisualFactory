@@ -523,10 +523,10 @@ Manager gate: real Claude Code 2.1.345 sessions in both runtimes before merge (T
   Tasks 10-12 in the plan file.
 
 ### Phase 4: Production dependency audit fixes (M2, PR 4)
-PR: `chore(deps): apply npm audit fixes to production dependencies`. Closes #<audit issue filed in Task 13>. Branch `feature/visual-prod-audit-fixes`. Depends on PR 3.
+PR: `chore(deps): apply npm audit fixes to production dependencies`. Closes #79 (filed in Task 13). Branch `feature/visual-prod-audit-fixes`. Depends on PR 3.
 Manager gate: one real CEO chat through /api/mcp before merge (Task 15). The owner's approval of this plan covers filing the issue (Task 13).
 
-- [ ] Task 13: File the audit issue. (depends on PR 3)
+- [x] Task 13: File the audit issue. (depends on PR 3)
   Files: none.
   `gh issue create -R kingpeti/VisualFactory --label swarm:skip --title "Apply npm audit
   fixes to production dependencies"`, body = this table (`npm audit --omit=dev`, 2026-12-14: 10 advisories, 1 critical,
@@ -545,7 +545,7 @@ Manager gate: one real CEO chat through /api/mcp before merge (Task 15). The own
   | ip-address | 10.7.2 | moderate; above 10.7.3 | express-rate-limit 8.7.0 | 10.7.7 |
   Logging: none.
 
-- [ ] Task 14: Raise the direct floors and move the lockfile to the fixed versions. (depends on 13)
+- [x] Task 14: Raise the direct floors and move the lockfile to the fixed versions. (depends on 13)
   Files: `package.json` (edit), `package-lock.json` (edit).
   D40: first raise the direct floors in package.json to the fixed versions the audit names, so installs that resolve ranges themselves
   (`npx cubefarm`, and `scripts/smoke-package.mjs`) cannot pick a vulnerable release: `@modelcontextprotocol/sdk` `^1.32.0` (:52),
@@ -566,7 +566,7 @@ Manager gate: one real CEO chat through /api/mcp before merge (Task 15). The own
   websocket fan-out), then full `npm test`.
   Logging: none (no code change).
 
-- [ ] Task 15: Verify and open the PR. (depends on 14)
+- [x] Task 15: Verify and open the PR. (depends on 14)
   Gates: `npm run typecheck`, full `npm test`, `npm run build`, `node scripts/smoke-package.mjs` (package files changed).
   Demo (port 4391): open an agent's desk and watch its live terminal (/ws/term), assign an issue from the Kanban and send
   an agent a message from the phone (REST bodies through body-parser), reload the tab (snapshot over /ws). Expect no
