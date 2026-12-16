@@ -622,13 +622,26 @@ async function backOff(fd: number, released: string): Promise<void> {
  */
 function holding(fd: number, file: string, claimed: OfficeLock): { release: () => void; publishPort: (port: number) => void } {
   let lock = claimed;
+  let onDisk = JSON.stringify(claimed); // the text the claim published
   let done = false;
   // Safe while we hold: a reader in the middle of the write sees a young unparsable file and waits ('starting'), and
-  // no claimant can publish above a live holder. Write first, then cut: the new text is never shorter (a port for 0,
-  // or released added), so a failed write leaves the complete lock we had, never an empty file that ages into stale.
+  // no claimant can publish above a live holder. A live office's file must never be left unparsable, which ages into
+  // stale: write first, then cut (the new text is never shorter: a port for 0, or released added), and a write that
+  // fails, even part way, puts back the complete lock we had, which fits in place without new space.
   const rewrite = (text: string): void => {
-    writeWholeSync(fd, text);
+    try {
+      writeWholeSync(fd, text);
+    } catch (error) {
+      try {
+        writeWholeSync(fd, onDisk);
+        fs.ftruncateSync(fd, Buffer.byteLength(onDisk));
+      } catch (restoreError) {
+        throw new Error(`${errorText(error)}; putting the lock back failed too: ${errorText(restoreError)}`);
+      }
+      throw error;
+    }
     fs.ftruncateSync(fd, Buffer.byteLength(text));
+    onDisk = text;
   };
   return {
     publishPort: (port) => {

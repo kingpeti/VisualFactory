@@ -551,6 +551,25 @@ describe('claimOffice', () => {
     expect(later).toMatchObject({ ok: false, holder: { pid: 1001, port: 0 } });
   });
 
+  it('puts the complete lock back when publishPort fails part way, so a later claim past grace is still refused', async () => {
+    const office = heldOf(await claimAs(1001, root, {}, { ...info(1001), port: 0 }));
+    const claimed = await readEpoch(root, 1);
+    const realWriteSync = fs.writeSync.bind(fs) as (fd: number, buffer: Buffer, offset: number, length: number, position: number) => number;
+    const halfThenFail = vi.spyOn(fs, 'writeSync');
+    halfThenFail.mockImplementationOnce(((fd: number, buffer: Buffer, offset: number, length: number, position: number) =>
+      realWriteSync(fd, buffer, offset, Math.floor(length / 2), position)) as typeof fs.writeSync);
+    halfThenFail.mockImplementationOnce(() => {
+      throw failWith('ENOSPC');
+    });
+    office.publishPort(54_321);
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('could not write port 54321'));
+    expect(await readEpoch(root, 1)).toBe(claimed);
+    const later = await claimAs(1002, root, { now: () => Date.now() + 60_000 });
+    expect(later).toMatchObject({ ok: false, holder: { pid: 1001, port: 0 } });
+    office.publishPort(54_322);
+    expect(parseOfficeLock(await readEpoch(root, 1))).toMatchObject({ pid: 1001, port: 54_322 });
+  });
+
   it('leaves the file alone on publishPort with the port it has, and after release', async () => {
     const office = heldOf(await claimAs(1001, root));
     const file = path.join(officeLockDir(root), '1');
