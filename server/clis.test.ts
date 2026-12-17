@@ -402,10 +402,17 @@ describe("the CEO's office tools in the log", () => {
 describe('newScreenshots', () => {
   it("picks up the images a browser saved, oldest first, once they're written and only once", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cf-browser-'));
-    const later = Date.now() + 5000;
-    for (const f of ['page-2026-09-29T10-00-02-000Z.jpeg', 'page-2026-09-29T10-00-01-000Z.png', 'page-2026-09-29T10-00-00-000Z.yml']) fs.writeFileSync(path.join(dir, f), 'x');
+    // The clock is the files' own mtime, not Date.now(): on a slow CI runner over a second passed between writing them
+    // and the first look, so they already counted as finished.
+    const written = Date.parse('2026-09-29T10:00:02Z');
+    const later = written + 5000;
+    for (const name of ['page-2026-09-29T10-00-02-000Z.jpeg', 'page-2026-09-29T10-00-01-000Z.png', 'page-2026-09-29T10-00-00-000Z.yml']) {
+      const file = path.join(dir, name);
+      fs.writeFileSync(file, 'x');
+      fs.utimesSync(file, new Date(written), new Date(written));
+    }
     const seen = new Set<string>();
-    expect(newScreenshots(dir, seen)).toEqual([]); // just written: may still be in progress
+    expect(newScreenshots(dir, seen, written)).toEqual([]); // just written: may still be in progress
     const found = newScreenshots(dir, seen, later);
     expect(found.map((s) => [s.name, s.mime])).toEqual([
       ['page-2026-09-29T10-00-01-000Z.png', 'image/png'],
