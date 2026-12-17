@@ -53,8 +53,9 @@ To take upstream's new work:
 
 1. `git fetch upstream`
 2. Branch from `main`: `git switch -c chore/sync-upstream-<yyyy-mm-dd> main`
-3. `git merge upstream/main`, then resolve conflicts. Expect them in `server/swarm.ts`, `server/cliRunner.ts`,
-   `server/clis.ts`, `client/src/ui/ManagerConsole.tsx` and `client/src/ui/KanbanView.tsx`. `package.json` pins the
+3. `git merge upstream/main`, then resolve conflicts. Expect them in `server/swarm.ts`, `server/index.ts`,
+   `server/cliRunner.ts`, `server/clis.ts`, `client/src/ui/ManagerConsole.tsx` and `client/src/ui/KanbanView.tsx`; an
+   upstream route with a JSON body gets a `restInput.ts` schema in the sync PR. `package.json` pins the
    Agent SDK exactly (#16): keep the fork's pin when upstream moves its range, and regenerate `package-lock.json` with
    Node 24's npm.
 4. `npm run typecheck`, `npm test` and `npm run build` must pass.

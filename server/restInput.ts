@@ -3,7 +3,7 @@
 import { z } from 'zod';
 import { MAX_HOLD_PATH_LENGTH, MAX_HOLD_PATHS } from '../shared/holds.ts';
 import { MESSAGE_MAX } from '../shared/message.ts';
-import type { AgentCli, AgentLook, EffortLevel } from '../shared/types.ts';
+import type { AgentCli, AgentLook, DoctorFix, EffortLevel } from '../shared/types.ts';
 import { HttpError } from './httpError.ts';
 import { debugLog } from './log.ts';
 
@@ -214,3 +214,94 @@ export const createIssueBody = z.object({
 
 /** A brief the CEO plans the floor from, saved as its mission; absent plans from the mission it has. */
 export const planBody = z.object({ mission: z.string().max(10_000).optional() });
+
+// ---------- previews, QA and the phone ----------
+
+const prNumber = z.number().int().positive();
+
+/** The floor's app on the preview monitor, or (pr) one of its open PRs. */
+export const previewBody = z.object({ pr: prNumber.nullable().optional() });
+
+/** A PR preview in the PR theatre; `restart` starts it afresh when it is up already. */
+export const prPreviewBody = z.object({ restart: z.boolean().optional() });
+
+/** An open app viewer's heartbeat: the PR preview it has on screen (repoId null: none). */
+export const watchBody = z.object({
+  viewer: z.string().regex(/^[A-Za-z0-9-]{8,64}$/, 'must be an id of 8-64 letters, digits or dashes'),
+  repoId: z.string().max(200).nullable().optional(),
+  pr: prNumber.nullable().optional(),
+});
+
+/** Compare mode's synced scrolling: the floor's app (pr null) or a PR preview. */
+export const previewSyncBody = z.object({ pr: prNumber.nullable().default(null) });
+
+/** A PR sent to QA: to this agent, or (absent) to the next free one. */
+export const qaBody = z.object({ agentId: z.string().max(200).optional() });
+
+/** The phone is read up to `at` (Swarm caps it at now); absent is now. */
+export const phoneReadBody = z.object({ at: z.number().optional() });
+
+// ---------- secrets, notifications, the office update, usage and the doctor ----------
+
+/** An API key pasted in Settings (ElevenLabs, Upstash Box); it goes in and never comes back out. */
+export const keyBody = z.object({ key: z.string().max(400) });
+
+/** A credential for cloud agents, pasted in Settings → Cloud agents. */
+export const cloudTokenBody = z.object({ kind: z.enum(['github', 'anthropic', 'openai']), value: z.string().max(400) });
+
+/** A chat app's settings (its url, and ntfy's token). parseWebhook owns the rules; an empty url removes them. */
+export const webhookBody = z.record(z.string(), z.string().max(2000));
+
+/** A test note on one channel; the notifier words an unknown one. */
+export const notifyTestBody = z.object({ channel: z.string().max(40) });
+
+/** This device's PushSubscription; checkSubscription owns its shape and words a missing one. */
+export const pushDeviceBody = z.object({ subscription: z.unknown().optional() });
+
+/** The device that stops getting push. */
+export const pushRemoveBody = z.object({ endpoint: z.string().max(2048) });
+
+/** Update now, or later. */
+export const officeUpdateBody = z.object({ action: z.enum(['now', 'later']) });
+
+/** The demo's usage warning or limit, on demand. */
+export const usageSimulateBody = z.object({ kind: z.enum(['warning', 'limit']) });
+
+const findingId = z.string().max(200);
+const DOCTOR_FIXES = ['clear', 'stop', 'requeue', 'retry-qa', 'send-back', 'close-issue'] as const satisfies readonly DoctorFix[];
+
+/** A doctor finding's one-click fix; Swarm checks the fix is one this finding offers. */
+export const doctorFixBody = z.object({ id: findingId, fix: z.enum(DOCTOR_FIXES) });
+
+/** Ignore on a doctor finding. */
+export const doctorIgnoreBody = z.object({ id: findingId });
+
+/** One of the demo's doctor scenarios. */
+export const doctorDemoBody = z.object({ action: z.enum(['restart', 'stuck', 'later', 'unclosed', 'check']) });
+
+/** The demo's made-up team change, on one floor or (absent) the first that can take it. */
+export const demoProposalBody = z.object({ kind: z.enum(['hire', 'let-go']), floor: z.number().int().positive().nullable().optional() });
+
+// ---------- ping-pong and office progression ----------
+
+/** A finished ping-pong game; parsePongResult keeps the rules (two different players, to 11, won by 2). */
+export const pongBody = z.object({ players: z.tuple([z.string().max(200), z.string().max(200)]), score: z.tuple([z.number(), z.number()]) });
+
+const decorItem = z.string().max(40);
+/** A decoration spot, or null for the floor's decor box. */
+const decorSpot = z.string().max(80).nullable().optional();
+
+/** A decoration bought at the lobby kiosk. */
+export const decorBuyBody = z.object({ item: decorItem });
+
+/** A decoration put in a slot, moved, or (slot null) put back in the box; Swarm checks the spots. */
+export const decorPlaceBody = z.object({ item: decorItem, slot: decorSpot, from: decorSpot });
+
+/** A coffee the player finished; the id is the browser's own, so a retried report counts once. */
+export const coffeeBody = z.object({ id: z.string().max(80) });
+
+/** Demo only, for QA: coins for a floor, or more time on the team (everyone without an agent id). */
+export const demoProgressBody = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('coins'), repoId: z.string().max(200), coins: z.number() }),
+  z.object({ action: z.literal('tenure'), days: z.number(), agentId: z.string().max(200).optional() }),
+]);
