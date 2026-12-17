@@ -320,6 +320,9 @@ const LOOKS: AgentLook[] = ['feminine', 'masculine'];
 // Every agent runs Claude Opus 5.5 at medium effort unless the manager overrides it.
 const DEFAULT_MODEL = 'claude-opus-5-5';
 const EFFORTS: EffortLevel[] = ['low', 'medium', 'high', 'xhigh', 'max'];
+type NestedSettingsKey = 'voice' | 'themes' | 'weather' | 'worldEvents' | 'listen' | 'notify' | 'cloud';
+/** A settings change. The nested sections arrive unchecked (REST's settingsBody): each has a sanitizer of its own. */
+type SettingsPatch = Partial<Omit<SwarmSettings, NestedSettingsKey>> & Partial<Record<NestedSettingsKey, unknown>>;
 // The CEO thinks harder than the staff: Opus 5.5 at xhigh effort unless the manager changes it.
 const CEO_MODEL = 'claude-opus-5-5';
 const CEO_EFFORT: EffortLevel = 'xhigh';
@@ -3952,7 +3955,7 @@ export class Swarm {
     this.startAgentSession(a, repo, cwd, text, this.buildSystemAppend(a, repo, cwd, a.branch, fixing), a.sessionId, undefined, typed ? 'typed' : null);
   }
 
-  updateSettings(patch: Partial<SwarmSettings>) {
+  updateSettings(patch: SettingsPatch) {
     const s = this.state.settings;
     if (patch.sessionLimit !== undefined) s.sessionLimit = Math.max(0, Math.round(Number(patch.sessionLimit)) || 0);
     // The default model belongs to the default coding agent: a new agent starts on its own default.

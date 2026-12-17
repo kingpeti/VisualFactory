@@ -804,7 +804,7 @@ PR: `fix(server): validate agent, settings and setup bodies with zod`. Refs #15.
 Uses restInput.ts from PR 1; cut from main after PR 5 merged. PR 14 (ceo.ts) builds on it; PR 13 adds no refusal to
 updateSettings' defaultCli (D41). index.ts anchors are at 100d7df; PRs 2 and 5 move them, so find each route by its path.
 
-- [ ] Task 21: Agent setup vocabulary in restInput.ts. (depends on PR 1) (#15)
+- [x] Task 21: Agent setup vocabulary in restInput.ts. (depends on PR 1) (#15)
   Files: `server/restInput.ts` (edit), `server/restInput.test.ts` (edit), `server/clis.test.ts` (edit), `server/ceo.ts`
   (edit).
   `const CLI_IDS = ['claude', 'codex', 'opencode'] as const`, `EFFORT_IDS = ['low', 'medium', 'high', 'xhigh', 'max']
@@ -823,7 +823,7 @@ updateSettings' defaultCli (D41). index.ts anchors are at 100d7df; PRs 2 and 5 m
   'x', and refuses '--yolo', '-m', 'a b' and 201 characters. `server/ceo.test.ts` stays green.
   Logging: none (pure schemas).
 
-- [ ] Task 22: Hire, edit and assign agents; decide team changes. (depends on 21) (#15)
+- [x] Task 22: Hire, edit and assign agents; decide team changes. (depends on 21) (#15)
   Files: `server/restInput.ts`, `server/restInput.test.ts`, `server/index.ts` (edit).
   Schemas, all `z.object`: `hireBody` {name: string max 200, cli: cliOrDefault, effort: effortOrDefault, host:
   hostOrDefault, model: modelId, look: lookChoice}, all optional; `agentPatchBody` = hireBody's fields plus color and
@@ -846,7 +846,7 @@ updateSettings' defaultCli (D41). index.ts anchors are at 100d7df; PRs 2 and 5 m
   note passes zod (Swarm slices it); reject `{}` passes; an unknown key is dropped.
   Logging: none beyond parse()'s `rest` scope.
 
-- [ ] Task 23: Settings and the setup wizard. (depends on 21) (#15)
+- [x] Task 23: Settings and the setup wizard. (depends on 21) (#15)
   Files: `server/restInput.ts`, `server/restInput.test.ts`, `server/index.ts`, `server/swarm.ts` (edit).
   `settingsBody`, a complete `z.object` replacing the partial looseObject and its comment (index.ts:214-215), every
   field optional: sessionLimit, maxAgents, ceoHeartbeatMin, tutorialStep, pacingSessions, trimIdleDesksMin as
@@ -875,7 +875,7 @@ updateSettings' defaultCli (D41). index.ts anchors are at 100d7df; PRs 2 and 5 m
   notifier, voiceKey, upstreamDrift) compile and pass.
   Logging: none beyond parse()'s `rest` scope.
 
-- [ ] Task 24: Verify and open the PR. (depends on 21-23)
+- [x] Task 24: Verify and open the PR. (depends on 21-23)
   Gates: typecheck; `npx vitest run server/restInput.test.ts server/ceo.test.ts server/cloudAgents.test.ts
   server/proposals.test.ts server/notifier.test.ts server/voiceKey.test.ts server/upstreamDrift.test.ts`; full
   `npm test`; build. Demo as in Task 4 (port 4391, own SWARM_HOME; PR 5's `office.lock` refuses a second office on one

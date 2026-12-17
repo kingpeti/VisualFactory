@@ -1,8 +1,31 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
+import { DEFAULT_CLOUD } from '../shared/cloud.ts';
+import type { AgentStyle } from '../shared/looks.ts';
 import { MESSAGE_MAX } from '../shared/message.ts';
+import { DEFAULT_NOTIFY } from '../shared/notify.ts';
+import { DEFAULT_WEATHER, DEFAULT_WORLD_EVENTS } from '../shared/outside.ts';
+import { DEFAULT_THEME_SETTINGS } from '../shared/themes.ts';
 import { HttpError } from './httpError.ts';
-import { droppedFields, mergeBody, messageBody, parse } from './restInput.ts';
+import {
+  agentPatchBody,
+  approveBody,
+  assignBody,
+  cliChoice,
+  cliOrDefault,
+  droppedFields,
+  effortChoice,
+  effortOrDefault,
+  hireBody,
+  hostOrDefault,
+  mergeBody,
+  messageBody,
+  modelId,
+  parse,
+  rejectBody,
+  settingsBody,
+  setupBody,
+} from './restInput.ts';
 
 /** The HttpError `run` throws, or a description of what happened instead. */
 const refusal = (run: () => unknown) => {
@@ -89,5 +112,206 @@ describe('mergeBody', () => {
   // Each of these once reached `gh pr merge` as `--<method>`.
   it.each(['admin', 'auto', 'disable-auto', 'body-file=x', 'squash --admin', 5, null])('refuses %j', (method) => {
     expect(refusal(() => parse(mergeBody, { method }))).toEqual({ status: 400, message: 'method: Invalid option: expected one of "squash"|"merge"|"rebase"' });
+  });
+});
+
+describe("an agent's setup vocabulary", () => {
+  it("takes '' as the office default only in the default variants", () => {
+    expect(parse(cliOrDefault, '')).toBe('');
+    expect(parse(effortOrDefault, '')).toBe('');
+    expect(parse(hostOrDefault, '')).toBe('');
+    expect(refusal(() => parse(cliChoice, ''))).toMatchObject({ status: 400 });
+    expect(refusal(() => parse(effortChoice, ''))).toMatchObject({ status: 400 });
+  });
+
+  it('refuses an unknown coding agent with the options it takes', () => {
+    expect(refusal(() => parse(cliChoice, 'bash'))).toEqual({ status: 400, message: 'request: Invalid option: expected one of "claude"|"codex"|"opencode"' });
+    expect(refusal(() => parse(cliOrDefault, 'bash'))).toEqual({ status: 400, message: 'request: Invalid option: expected one of "claude"|"codex"|"opencode"|""' });
+  });
+
+  it.each(['', 'ollama/qwen3:8b', 'claude-sonnet-4-5[1m]', 'gpt-5.1-codex', 'claude-opus-5-5'])('passes the model id %j', (model) => {
+    expect(parse(modelId, model)).toBe(model);
+  });
+
+  it('trims a model id', () => {
+    expect(parse(modelId, ' x ')).toBe('x');
+  });
+
+  // Each would reach the CLI's command line as a flag or as more than one argument. A NUL ends a Windows command line,
+  // dropping every argument after the model (the office's hooks and tool bans among them).
+  it.each(['--yolo', '-m', 'a b', 'a\tb', 'x'.repeat(201), 'claude-opus-5-5\u0000', 'a\u0000b', 'a\u001bb', 'a\u007fb', '\u0000-x'])('refuses the model id %j', (model) => {
+    expect(refusal(() => parse(modelId, model))).toMatchObject({ status: 400 });
+  });
+
+  it('says why a model id is refused', () => {
+    expect(refusal(() => parse(modelId, '--yolo'))).toEqual({ status: 400, message: 'request: a model id has no spaces or control characters and does not start with "-"' });
+  });
+});
+
+describe('hireBody', () => {
+  it("passes the floor console's hire and an empty one", () => {
+    const hire = { cli: 'codex', model: 'gpt-5.1-codex', effort: 'high', name: 'Ada' };
+    expect(parse(hireBody, hire)).toEqual(hire);
+    expect(parse(hireBody, { cli: '', model: '', effort: '' })).toEqual({ cli: '', model: '', effort: '' });
+    expect(parse(hireBody, {})).toEqual({});
+  });
+
+  it('refuses a name that is not a string, which was ignored for a free name', () => {
+    expect(refusal(() => parse(hireBody, { name: 5 }))).toEqual({ status: 400, message: 'name: Invalid input: expected string, received number' });
+  });
+
+  it.each([
+    [{ look: 'robot' }, 'look'],
+    [{ cli: 'bash' }, 'cli'],
+    [{ host: 'cloud' }, 'host'],
+    [{ model: '--yolo' }, 'model'],
+  ])('refuses %j', (body, field) => {
+    expect(refusal(() => parse(hireBody, body))).toMatchObject({ status: 400, message: expect.stringMatching(new RegExp(`^${field}: `)) });
+  });
+
+  it('drops a key it does not know', () => {
+    expect(parse(hireBody, { name: 'Ada', strict: false })).toEqual({ name: 'Ada' });
+  });
+});
+
+describe('agentPatchBody', () => {
+  it('passes a look as an AgentStyle and null, which resets it', () => {
+    const style: AgentStyle = { hair: 'bun', hairColor: '#3b2a1a', outfit: 'hoodie' };
+    expect(parse(agentPatchBody, { style })).toEqual({ style });
+    expect(parse(agentPatchBody, { style: null })).toEqual({ style: null });
+  });
+
+  it('passes the settings and looks the panels change', () => {
+    const patch = { name: 'Bo', cli: 'claude', model: 'claude-opus-5-5', effort: '', host: 'local', look: 'feminine', color: '#ff0000', hair: '#000000' };
+    expect(parse(agentPatchBody, patch)).toEqual(patch);
+  });
+
+  it('refuses a number name, which was a 500, a model flag and an unknown look', () => {
+    expect(refusal(() => parse(agentPatchBody, { name: 5 }))).toEqual({ status: 400, message: 'name: Invalid input: expected string, received number' });
+    expect(refusal(() => parse(agentPatchBody, { model: '--yolo' }))).toMatchObject({ status: 400 });
+    expect(refusal(() => parse(agentPatchBody, { look: 'robot' }))).toMatchObject({ status: 400 });
+  });
+});
+
+describe('assignBody', () => {
+  it('passes an issue number, with or without a note and waiting for its dependencies', () => {
+    expect(parse(assignBody, { issueNumber: 3 })).toEqual({ issueNumber: 3 });
+    const full = { issueNumber: 3, note: 'start with the tests', waitForDeps: true };
+    expect(parse(assignBody, full)).toEqual(full);
+  });
+
+  it('refuses a missing body as the request, which was a 500', () => {
+    expect(refusal(() => parse(assignBody, undefined))).toEqual({ status: 400, message: 'request: Invalid input: expected object, received undefined' });
+  });
+
+  it.each([0, -1, 1.5, '3', null])('refuses the issue number %j', (issueNumber) => {
+    expect(refusal(() => parse(assignBody, { issueNumber }))).toMatchObject({ status: 400, message: expect.stringMatching(/^issueNumber: /) });
+  });
+});
+
+describe('approveBody and rejectBody', () => {
+  it("passes the lobby card's and the phone's approvals", () => {
+    const setup = { name: 'Ada', cli: 'claude', model: 'claude-opus-5-5', effort: 'medium', host: '' };
+    expect(parse(approveBody, { ...setup, note: 'welcome' })).toEqual({ ...setup, note: 'welcome' });
+    expect(parse(approveBody, setup)).toEqual(setup);
+    expect(parse(approveBody, {})).toEqual({});
+  });
+
+  it('lets a note over the 400 characters Swarm keeps through, for it to slice', () => {
+    const note = 'x'.repeat(401);
+    expect(parse(approveBody, { note })).toEqual({ note });
+    expect(parse(rejectBody, { note })).toEqual({ note });
+  });
+
+  it('refuses a coding agent or a model it does not take', () => {
+    expect(refusal(() => parse(approveBody, { cli: 'bash' }))).toMatchObject({ status: 400 });
+    expect(refusal(() => parse(approveBody, { model: '-m' }))).toMatchObject({ status: 400 });
+  });
+
+  it('passes an empty decline and drops a key it does not know', () => {
+    expect(parse(rejectBody, {})).toEqual({});
+    expect(parse(rejectBody, { note: 'not yet', by: 'auto' })).toEqual({ note: 'not yet' });
+  });
+});
+
+describe('settingsBody', () => {
+  // What the client sends: the floor console's office settings and defaults (consoleSections.tsx), the Settings tabs,
+  // the mic, the project picker, the setup wizard and the tutorial, and the e2e specs' PATCHes.
+  it.each([
+    { autoUpdate: true },
+    { upstreamCheck: false },
+    { ceoHeartbeatMin: 30 },
+    { companyName: 'Acme' },
+    { defaultCli: 'codex' },
+    { defaultEffort: 'xhigh' },
+    { defaultModel: 'gpt-5.1-codex' },
+    { defaultModel: '' },
+    { dogName: 'Rex' },
+    { managerName: 'Sam' },
+    { maxAgents: 6 },
+    { pacingSessions: 3 },
+    { projectsDir: '/home/me/projects' },
+    { runtime: 'terminal' },
+    { runtime: 'sdk' },
+    { scaling: 'approve' },
+    { scaling: 'auto' },
+    { sessionLimit: 0 },
+    { trimIdleDesksMin: 120 },
+    { tutorialStep: 0 },
+    { tutorialStep: -1 },
+    { setupDone: true, tutorialStep: 0 },
+    // The Settings tabs send their whole section with the change merged in.
+    { cloud: { ...DEFAULT_CLOUD, machineKind: 'box' } },
+    { notify: { ...DEFAULT_NOTIFY, officeUrl: 'https://office.example.ts.net' } },
+    { weather: { ...DEFAULT_WEATHER, mode: 'real', city: 'Lisbon' } },
+    { worldEvents: { ...DEFAULT_WORLD_EVENTS, calm: true } },
+    { themes: { ...DEFAULT_THEME_SETTINGS, birthday: { month: 7, day: 14 } } },
+    { voice: { provider: 'elevenlabs', voiceId: 'demoVoiceAvery00001', voiceName: 'Avery' } },
+    { voice: { provider: 'off' } },
+    { listen: { provider: 'browser', autoSend: false, handsFree: true } },
+  ])('passes %j', (patch) => {
+    expect(parse(settingsBody, patch)).toEqual(patch);
+  });
+
+  it('trims the default model', () => {
+    expect(parse(settingsBody, { defaultModel: ' gpt-5 ' })).toEqual({ defaultModel: 'gpt-5' });
+  });
+
+  // Literal inputs, never resolved here: Swarm resolves the path.
+  it.each(['C:\\Users\\Me\\My Projects', '\\\\server\\share\\projects'])('passes the projects folder %j unchanged', (projectsDir) => {
+    expect(parse(settingsBody, { projectsDir })).toEqual({ projectsDir });
+  });
+
+  it.each([
+    [{ defaultEffort: 'bogus' }, 'defaultEffort'],
+    [{ maxAgents: 'x' }, 'maxAgents'],
+    [{ maxAgents: null }, 'maxAgents'],
+    [{ defaultCli: '' }, 'defaultCli'],
+    [{ defaultModel: '--x' }, 'defaultModel'],
+    [{ runtime: 'docker' }, 'runtime'],
+    [{ setupDone: 'yes' }, 'setupDone'],
+    [{ managerName: 5 }, 'managerName'],
+  ])('refuses %j', (patch, field) => {
+    expect(refusal(() => parse(settingsBody, patch))).toMatchObject({ status: 400, message: expect.stringMatching(new RegExp(`^${field}: `)) });
+  });
+
+  it('passes {} and drops a top-level key it does not know', () => {
+    expect(parse(settingsBody, {})).toEqual({});
+    expect(parse(settingsBody, { companyName: 'Acme', isAdmin: true })).toEqual({ companyName: 'Acme' });
+  });
+});
+
+describe('setupBody', () => {
+  it("passes the setup wizard's answers and an empty body", () => {
+    const answers = { managerName: 'Sam', companyName: 'Acme', scaling: 'approve', ceoName: 'Morgan', ceoLook: 'feminine', ceoColor: '#4a90d9' };
+    expect(parse(setupBody, answers)).toEqual(answers);
+    expect(parse(setupBody, {})).toEqual({});
+  });
+
+  it.each([
+    [{ ceoLook: 'robot' }, 'ceoLook'],
+    [{ scaling: 'sometimes' }, 'scaling'],
+  ])('refuses %j', (body, field) => {
+    expect(refusal(() => parse(setupBody, body))).toMatchObject({ status: 400, message: expect.stringMatching(new RegExp(`^${field}: `)) });
   });
 });

@@ -2,9 +2,10 @@ import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { boxVersions, CODEX_HOOK_EVENTS, codexHookCommand, CROSS_TURN_TOOLS, hookReviewKey, interruptions, launchArgs, localUrl, managerQuestion, oneAtATime, screenSince, signedOutScreen, startupKey, trustKey, unwrapCmdShim, type LaunchContext } from './clis.ts';
+import { boxVersions, CLIS, CODEX_HOOK_EVENTS, codexHookCommand, CROSS_TURN_TOOLS, hookReviewKey, interruptions, launchArgs, localUrl, managerQuestion, oneAtATime, screenSince, signedOutScreen, startupKey, trustKey, unwrapCmdShim, type LaunchContext } from './clis.ts';
 import { LOCAL_PROVIDERS } from '../shared/models.ts';
 import { describeOfficeTool, describeTool, newScreenshots, screenshotFile, summariseResult } from './agentRunner.ts';
+import { cliChoice } from './restInput.ts';
 
 const dir = path.join(os.tmpdir(), 'npm-global');
 
@@ -435,5 +436,11 @@ describe('boxVersions', () => {
       return differs === -1 || parts[differs] > floorParts[differs];
     };
     expect(atLeast(boxVersions().claude, '2.1.319')).toBe(true);
+  });
+});
+
+describe('CLIS', () => {
+  it("are the coding agents REST's cliChoice takes, so adding one updates both", () => {
+    expect([...cliChoice.options].sort()).toEqual(CLIS.map((cli) => cli.id).sort());
   });
 });
