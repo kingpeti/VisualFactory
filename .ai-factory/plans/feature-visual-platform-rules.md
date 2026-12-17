@@ -587,7 +587,7 @@ Manager gate: one real CEO chat through /api/mcp before merge (Task 15). The own
 ### Phase 5: One office per SWARM_HOME (M2, PR 5)
 PR: `feat(office): allow one office per SWARM_HOME`. Closes #65. Branch `feature/visual-office-lock`. Depends on PR 4.
 
-- [ ] Task 16: Save cloud machines' leftovers through publishPatch. (depends on PR 4) (#65)
+- [x] Task 16: Save cloud machines' leftovers through publishPatch. (depends on PR 4) (#65)
   Files: `server/workspace.ts` (edit), `server/boxMachines.ts` (edit), `server/workspace.test.ts` (edit), `server/boxMachines.test.ts` (edit).
   workspace.ts: extract private `publishLeftovers(staged: string, dir: string, base: string): Promise<string>` from saveLeftovers'
   `withRepoLock('leftovers', ...)` block (:703-707: publishPatch, then pruneLeftovers(patch)); saveLeftovers calls it and behaves as
@@ -606,7 +606,7 @@ PR: `feat(office): allow one office per SWARM_HOME`. Closes #65. Branch `feature
   the :152-167 name pattern unchanged. Paths via `path.join`, expectations with `[\\/]`.
   Logging: `debugLog('workspace', 'saved a patch', { base, bytes })` in saveLeftoverPatch; failures keep remove()'s `deps.log` line.
 
-- [ ] Task 17: Pure office lock rules. (depends on PR 4) (#65)
+- [x] Task 17: Pure office lock rules. (depends on PR 4) (#65)
   Files: `server/officeLock.ts` (new), `server/officeLock.test.ts` (new).
   Header comment: one office per SWARM_HOME (#65); a folder inside the home, so 8.3 names and junctions meet the same lock; numbered
   epoch files, so no claimant ever removes a lock on a verdict alone; a live pid fails closed.
@@ -650,7 +650,7 @@ PR: `feat(office): allow one office per SWARM_HOME`. Closes #65. Branch `feature
   the earlier-name wording and the resolved lock folder, and no URL for port 0.
   Logging: none (pure).
 
-- [ ] Task 18: Claim, take over and release. (depends on 17) (#65)
+- [x] Task 18: Claim, take over and release. (depends on 17) (#65)
   Files: `server/officeLock.ts` (edit), `server/officeLock.test.ts` (edit).
   `claimOffice(home, info, deps?: Partial<ClaimDeps>)` resolves to `{ ok: true; release: () => void; tookOver: OfficeLock | null }` or
   `{ ok: false; holder: OfficeLock | PartialLock | null; message: string }`; `ClaimDeps { pid; alive; now; elapsed; uptime; machine; token; sleep; link; readFile; rm; checkpoint; graceMs; boundMs; stepMs }`
@@ -753,7 +753,7 @@ PR: `feat(office): allow one office per SWARM_HOME`. Closes #65. Branch `feature
   lost our number in verify or cleanup `{ epoch, step }`, backed off from a held lower epoch `{ epoch, lower }`, wx fallback `{ code }`, machine id unreadable,
   a read retried `{ file, code }`, old epochs removed `{ count }`, a leftover it could not remove `{ file, code }` and released. Never the token or the machine id.
 
-- [ ] Task 19: Claim the home at startup, and docs. (depends on 18, 16, PR 2) (#65)
+- [x] Task 19: Claim the home at startup, and docs. (depends on 18, 16, PR 2) (#65)
   Files: `server/index.ts` (edit), `docs/how-it-works.md` (edit), `README.md` (edit), `CLAUDE.md` (edit).
   index.ts: `HOME_DIR` in the config import, import `claimOffice`; right before `const swarm = new Swarm(...)` (:26 at 100d7df), with a
   comment (before anything touches the home; a test importing index.ts would claim its per-file home):
@@ -771,7 +771,7 @@ PR: `feat(office): allow one office per SWARM_HOME`. Closes #65. Branch `feature
   Tests: none new (D28); Task 20 boots demo offices.
   Logging: the refusal is console.error; the takeover warn comes from claimOffice.
 
-- [ ] Task 20: Verify and open the PR. (depends on 16, 17, 18, 19) (#65)
+- [x] Task 20: Verify and open the PR. (depends on 16, 17, 18, 19) (#65)
   Gates: `npm run typecheck`; `npx vitest run server/officeLock.test.ts server/workspace.test.ts server/boxMachines.test.ts`; full `npm test`
   (the Swarm-constructing files take no lock); `npm run build`; `node scripts/smoke-package.mjs` (no package change, but the bundled demo now
   claims its temp home and resolves `app` from dist-server).

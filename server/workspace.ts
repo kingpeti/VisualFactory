@@ -700,13 +700,39 @@ async function saveLeftovers(fullName: string, desk: string, label = path.basena
     const base = `${label}-${stamp(new Date())}`;
     // One save at a time across this office's floors and machines: a prune that runs next to another save could
     // delete the patch that save just wrote.
-    const file = await withRepoLock('leftovers', async () => {
-      const patch = await publishPatch(staged, dir, base);
-      await pruneLeftovers(patch);
-      return patch;
-    });
+    const file = await publishLeftovers(staged, dir, base);
     debugLog('workspace', 'saved leftovers', { desk, commits, files: edits.length + added.length - refused.length, bytes: body.length });
     return file;
+  } finally {
+    await removeDir(tmp).catch(() => undefined);
+  }
+}
+
+/** Publish a staged patch and prune the saved ones, one save at a time across this office's floors and machines. */
+function publishLeftovers(staged: string, dir: string, base: string): Promise<string> {
+  return withRepoLock('leftovers', async () => {
+    const patch = await publishPatch(staged, dir, base);
+    await pruneLeftovers(patch);
+    return patch;
+  });
+}
+
+/**
+ * Save `body`, a whole patch made elsewhere (a cloud machine's leftovers), as the first free `<base>.patch` in the
+ * repo's leftovers folder, pruned like any other save. An empty body is refused: an empty .patch reads as a name
+ * another save claimed, which size pruning skips (only age takes it), and it would be reported as saved work.
+ */
+export async function saveLeftoverPatch(fullName: string, base: string, body: Buffer): Promise<string> {
+  if (!body.length) throw new Error('a saved patch cannot be empty');
+  const dir = path.join(HOME_DIR, 'leftovers', fullName.replace('/', '__'));
+  await fs.mkdir(dir, { recursive: true });
+  const tmp = await fs.mkdtemp(path.join(dir, '.tmp-'));
+  try {
+    const staged = path.join(tmp, 'patch.staged');
+    await fs.writeFile(staged, body);
+    const patch = await publishLeftovers(staged, dir, base);
+    debugLog('workspace', 'saved a patch', { base, bytes: body.length });
+    return patch;
   } finally {
     await removeDir(tmp).catch(() => undefined);
   }
@@ -823,7 +849,7 @@ async function pruneLeftovers(keep: string) {
 }
 
 /** The patches among `files` still there: a later save in the same sweep may have pruned an earlier one. */
-async function survivors(files: string[]): Promise<string[]> {
+export async function survivors(files: string[]): Promise<string[]> {
   const there = await Promise.all(files.map(exists));
   return files.filter((_file, index) => there[index]);
 }

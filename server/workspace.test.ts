@@ -35,7 +35,7 @@ process.env.GIT_CONFIG_GLOBAL = gitConfig;
 
 const { git } = await import('./exec.ts');
 const { HOME_DIR, WORKSPACE_ROOT } = await import('./config.ts');
-const { branchHolder, byCommandLength, diffPathspecs, deskDir, fileList, leftoversInDesk, leftoversToPrune, listMachines, machineDesk, mainDir, overwrittenPaths, parseWorktrees, planSweep, porcelainPaths, prepareDesk, prepareMachineDesk, publishPatch, removeDesk, removeMachine, setLocalPath, sweepDesks, sweepMachine, syncMain: sync, trimDesk } =
+const { branchHolder, byCommandLength, diffPathspecs, deskDir, fileList, leftoversInDesk, leftoversToPrune, listMachines, machineDesk, mainDir, overwrittenPaths, parseWorktrees, planSweep, porcelainPaths, prepareDesk, prepareMachineDesk, publishPatch, removeDesk, removeMachine, saveLeftoverPatch, setLocalPath, survivors, sweepDesks, sweepMachine, syncMain: sync, trimDesk } =
   await import('./workspace.ts');
 // Most tests only care about the status line.
 const syncMain = async (...args: Parameters<typeof sync>) => (await sync(...args))?.status ?? null;
@@ -910,6 +910,42 @@ describe('publishPatch', () => {
     vi.spyOn(fs, 'rename').mockRejectedValue(refused('rename'));
     vi.spyOn(fs, 'rm').mockRejectedValue(Object.assign(new Error('EBUSY: resource busy or locked, unlink'), { code: 'EBUSY' }));
     await expect(publishPatch(staged, dir, 'swarm-issue-9-ada-20260615')).rejects.toThrow(/EPERM.*rename/);
+  });
+});
+
+describe('saveLeftoverPatch', () => {
+  const base = 'machine-a1b2c3d4-20260615';
+  const leftoversOf = (fullName: string) => path.join(HOME_DIR, 'leftovers', fullName.replace('/', '__'));
+
+  it('publishes the whole body at <base>.patch', async () => {
+    const fullName = 'leftover-test/whole';
+    const body = Buffer.from('From abc\n+work\né\0binary tail');
+    const file = await saveLeftoverPatch(fullName, base, body);
+    expect(file).toBe(path.join(leftoversOf(fullName), `${base}.patch`));
+    expect((await fs.readFile(file)).equals(body)).toBe(true);
+  });
+
+  it('gives two concurrent saves of one base a name each, with their own bytes, and leaves no .tmp- entry', async () => {
+    const fullName = 'leftover-test/race';
+    const files = await Promise.all([saveLeftoverPatch(fullName, base, Buffer.from('work one\n')), saveLeftoverPatch(fullName, base, Buffer.from('work two\n'))]);
+    expect(files.map((file) => path.basename(file)).sort()).toEqual([`${base}-2.patch`, `${base}.patch`]);
+    expect((await Promise.all(files.map((file) => fs.readFile(file, 'utf8')))).sort()).toEqual(['work one\n', 'work two\n']);
+    expect((await fs.readdir(leftoversOf(fullName))).filter((name) => name.startsWith('.tmp-'))).toEqual([]);
+  });
+
+  it('rejects an empty body and writes nothing', async () => {
+    const fullName = 'leftover-test/empty';
+    await expect(saveLeftoverPatch(fullName, base, Buffer.alloc(0))).rejects.toThrow(/empty/);
+    expect(await fs.readdir(leftoversOf(fullName)).catch(() => [])).toEqual([]);
+  });
+
+  it('drops the patches a later save pruned from survivors', async () => {
+    const fullName = 'leftover-test/survivors';
+    const first = await saveLeftoverPatch(fullName, base, Buffer.from('old work\n'));
+    const old = new Date(Date.now() - 31 * 24 * 60 * 60 * 1000);
+    await fs.utimes(first, old, old);
+    const second = await saveLeftoverPatch(fullName, `${base}-b`, Buffer.from('new work\n'));
+    expect(await survivors([first, second])).toEqual([second]);
   });
 });
 

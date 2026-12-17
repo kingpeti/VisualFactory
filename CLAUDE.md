@@ -12,6 +12,7 @@ This checkout is VisualFactory, a fork: docs/fork.md has its decisions, import l
 - The live office runs from `C:\Projects\office-swarm` on this machine, on ports 4317 (server) and 5317 (Vite),
   with its state in `~/.cubefarm`. Never edit or run anything there, never read or write `~/.cubefarm` directly, and
   never use ports 4317 or 5317.
+- A demo on a `SWARM_HOME` another office uses refuses to start (`office.lock/`): give yours its own.
 - Test only in demo mode (fake GitHub, fake agents, no Claude usage), with an isolated `SWARM_HOME` and your reserved
   `SWARM_PORT` (from your job instructions):
 
@@ -122,6 +123,8 @@ Server (`server/`, Node + Express 5 + ws, run by tsx in development; esbuild bun
 - `log.ts`: `debugLog(scope, message, data?)`, verbose logs printed only when `SWARM_DEBUG` turns the scope on (`1` or
   `*` for all, or a list like `merge,holds`).
 - `officeUpdate.ts`: the office's self-update: the drain decision, the launcher contract (IPC, `last-update.json`).
+- `officeLock.ts`: one office per `SWARM_HOME`: `claimOffice` makes `<SWARM_HOME>/office.lock/<epoch>` (pid, port), takes over a dead
+  office's lock, refuses a live one; `index.ts` claims it before `new Swarm`.
 - `pacing.ts`: pacing new work after Claude's usage warnings: the start/skip decision and the usage state.
 - `presence.ts`: shared presence: relays tabs' poses, emotes and pings on `/ws` to their floor (pure interest and rate
   rules), never saved; `demoVisitors.ts` walks the demo's fake visitors. Names and limits in `shared/presence.ts`.
