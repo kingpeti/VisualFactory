@@ -5,6 +5,7 @@ import { PREVIEW_ENV_MAX_CHARS } from '../shared/previewEnv.ts';
 import { FLOOR_SEATS, type AgentCli, type CeoJobKind, type QaStatus } from '../shared/types.ts';
 import { HttpError } from './httpError.ts';
 import { ONE_TURN } from './prompts.ts';
+import { cliChoice, effortChoice } from './restInput.ts';
 import { MAX_TRIAGES, type TriagePr } from './triage.ts';
 
 // The CEO: a Claude Code session in the lobby that runs the company instead of writing code.
@@ -50,9 +51,6 @@ export interface OfficeTools {
   /** Run a tool without a model in the loop (the demo CEO). */
   call(name: string, args: Record<string, unknown>): Promise<string>;
 }
-
-const EFFORT = z.enum(['low', 'medium', 'high', 'xhigh', 'max']);
-const CLI = z.enum(['claude', 'codex', 'opencode']);
 
 export function createOfficeTools(h: OfficeHandlers): OfficeTools {
   const run = async (fn: () => string | Promise<string>) => {
@@ -107,9 +105,9 @@ export function createOfficeTools(h: OfficeHandlers): OfficeTools {
         floor: z.number().int(),
         size: z.number().int().min(1).max(FLOOR_SEATS).describe("The team size you want, counting everyone already there; at most the floor's max in company_status"),
         reason: z.string().min(1).max(600).describe("Why, from the floor's throughput. The manager reads this."),
-        cli: CLI.optional().describe("New agents' coding agent; leave out for the office default"),
+        cli: cliChoice.optional().describe("New agents' coding agent; leave out for the office default"),
         model: z.string().optional().describe("New agents' model; leave out for the default"),
-        effort: EFFORT.optional().describe("New agents' reasoning effort; leave out for the default"),
+        effort: effortChoice.optional().describe("New agents' reasoning effort; leave out for the default"),
       },
       (a) => run(() => h.scaleTeam(a)),
     ),
@@ -118,9 +116,9 @@ export function createOfficeTools(h: OfficeHandlers): OfficeTools {
       "Change an agent's coding agent, model or reasoning effort. Takes effect from their next task.",
       {
         agent_id: z.string(),
-        cli: z.union([CLI, z.literal('')]).optional().describe('"" for the office default'),
+        cli: z.union([cliChoice, z.literal('')]).optional().describe('"" for the office default'),
         model: z.string().optional().describe('"" for the default'),
-        effort: z.union([EFFORT, z.literal('')]).optional().describe('"" for the office default'),
+        effort: z.union([effortChoice, z.literal('')]).optional().describe('"" for the office default'),
       },
       (a) => run(() => h.configureAgent(a)),
     ),

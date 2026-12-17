@@ -17,7 +17,7 @@ import { createDemoBackend } from './demo.ts';
 import { parseRange } from './journal.ts';
 import { underLauncher } from './officeUpdate.ts';
 import { serviceWorkerSource, swVersion } from './pwa.ts';
-import { mergeBody, messageBody, parse } from './restInput.ts';
+import { agentPatchBody, approveBody, assignBody, hireBody, mergeBody, messageBody, parse, rejectBody, settingsBody, setupBody } from './restInput.ts';
 import { screenStatus } from './screenReply.ts';
 import { parseSendBackNote, requestChangesBody } from './sendBack.ts';
 import { handleGateway, upgradeGateway } from './previewGateway.ts';
@@ -107,19 +107,7 @@ app.post(
     }),
   ),
 );
-app.post(
-  '/api/setup',
-  route((req) =>
-    swarm.setup({
-      managerName: str(req.body.managerName),
-      companyName: str(req.body.companyName),
-      scaling: str(req.body.scaling),
-      ceoName: str(req.body.ceoName),
-      ceoLook: str(req.body.ceoLook),
-      ceoColor: str(req.body.ceoColor),
-    }),
-  ),
-);
+app.post('/api/setup', route((req) => swarm.setup(parse(setupBody, req.body ?? {}))));
 app.post(
   '/api/repos/new',
   route((req) =>
@@ -204,24 +192,17 @@ app.post('/api/repos/:repo/pulls/:n/close', route((req) => swarm.closePull(repoI
 app.post('/api/repos/:repo/pulls/:n/qa', route((req) => swarm.sendToQa(repoId(req), num(req.params.n), str(req.body?.agentId) || undefined)));
 app.post('/api/repos/:repo/pulls/:n/fix', route((req) => swarm.sendBackToDev(repoId(req), num(req.params.n), parseSendBackNote(req.body))));
 app.post('/api/repos/:repo/pulls/:n/request-changes', route((req) => swarm.requestChanges(repoId(req), num(req.params.n), parse(requestChangesBody, req.body ?? {}).note)));
-app.post(
-  '/api/repos/:repo/agents',
-  route((req) =>
-    swarm.hireAgent(repoId(req), {
-      name: str(req.body.name),
-      cli: str(req.body.cli),
-      host: str(req.body.host),
-      strict: true,
-      model: str(req.body.model),
-      effort: str(req.body.effort),
-      look: str(req.body.look),
-    }),
-  ),
-);
+app.post('/api/repos/:repo/agents', route((req) => swarm.hireAgent(repoId(req), { ...parse(hireBody, req.body ?? {}), strict: true })));
 
-app.patch('/api/agents/:id', route((req) => swarm.updateAgent(String(req.params.id), req.body ?? {})));
+app.patch('/api/agents/:id', route((req) => swarm.updateAgent(String(req.params.id), parse(agentPatchBody, req.body ?? {}))));
 app.delete('/api/agents/:id', route((req) => swarm.fireAgent(String(req.params.id))));
-app.post('/api/agents/:id/assign', route((req) => swarm.assign(String(req.params.id), num(req.body.issueNumber), str(req.body.note) || undefined, req.body?.waitForDeps === true)));
+app.post(
+  '/api/agents/:id/assign',
+  route((req) => {
+    const { issueNumber, note, waitForDeps } = parse(assignBody, req.body);
+    return swarm.assign(String(req.params.id), issueNumber, note || undefined, waitForDeps === true);
+  }),
+);
 app.post('/api/agents/:id/stop', route((req) => swarm.stopAgent(String(req.params.id))));
 app.post('/api/agents/:id/reset', route((req) => swarm.resetAgent(String(req.params.id))));
 app.post('/api/agents/:id/message', route((req) => swarm.message(String(req.params.id), parse(messageBody, req.body).text)));
@@ -235,8 +216,6 @@ app.get('/api/agents/:id/screen', (req, res) => {
   res.end(shot.data);
 });
 
-// The office's settings. Only upstreamCheck is checked here so far; Swarm keeps the rest's own limits.
-const settingsBody = z.looseObject({ upstreamCheck: z.boolean().optional() });
 app.patch('/api/settings', route((req) => swarm.updateSettings(parse(settingsBody, req.body ?? {}))));
 
 // Phone messages read aloud (docs/voice.md). The key goes in and never comes back out.
@@ -329,18 +308,12 @@ app.post('/api/ceo/review', route(() => swarm.requestReview()));
 app.post('/api/phone/read', route((req) => swarm.markPhoneRead(Number(req.body?.at) || Date.now())));
 app.post(
   '/api/requests/:id/approve',
-  route((req) =>
-    swarm.approveRequest(String(req.params.id), {
-      name: str(req.body?.name) || undefined,
-      cli: typeof req.body?.cli === 'string' ? req.body.cli : undefined,
-      model: typeof req.body?.model === 'string' ? req.body.model : undefined,
-      effort: typeof req.body?.effort === 'string' ? req.body.effort : undefined,
-      host: typeof req.body?.host === 'string' ? req.body.host : undefined,
-      note: str(req.body?.note),
-    }),
-  ),
+  route((req) => {
+    const { name, ...overrides } = parse(approveBody, req.body ?? {});
+    return swarm.approveRequest(String(req.params.id), { ...overrides, name: name || undefined });
+  }),
 );
-app.post('/api/requests/:id/reject', route((req) => swarm.rejectRequest(String(req.params.id), str(req.body?.note))));
+app.post('/api/requests/:id/reject', route((req) => swarm.rejectRequest(String(req.params.id), parse(rejectBody, req.body ?? {}).note)));
 // The demo office only: the CEO grows (or shrinks) a floor's team on demand.
 app.post('/api/demo/proposals', route((req) => swarm.demoPropose(req.body?.kind, req.body?.floor)));
 
