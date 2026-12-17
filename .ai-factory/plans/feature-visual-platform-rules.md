@@ -898,7 +898,7 @@ updateSettings' defaultCli (D41). index.ts anchors are at 100d7df; PRs 2 and 5 m
 PR: `fix(server): validate repo, folder and issue input with zod`. Refs #15. Branch `feature/visual-zod-repos`. Depends on PR 6.
 Uses `ARGV_WORD` from PR 6. index.ts anchors are at 100d7df; find each route by its path.
 
-- [ ] Task 25: Connect, publish and create projects. (depends on PR 6) (#15)
+- [x] Task 25: Connect, publish and create projects. (depends on PR 6) (#15)
   Files: `server/restInput.ts`, `server/restInput.test.ts`, `server/index.ts` (edit).
   `ghName = z.string().trim().max(200).regex(ARGV_WORD, 'must not start with "-" or contain spaces')` for values that
   become a positional gh argument. `floorFields` (index.ts:67's comment moves to it as a `/** */`): mission string max
@@ -922,7 +922,7 @@ Uses `ARGV_WORD` from PR 6. index.ts anchors are at 100d7df; find each route by 
   the api.ts:59-65 payloads pass.
   Logging: none beyond parse()'s `rest` scope.
 
-- [ ] Task 26: Floor settings, issues and plans. (depends on 25) (#15)
+- [x] Task 26: Floor settings, issues and plans. (depends on 25) (#15)
   Files: `server/restInput.ts`, `server/restInput.test.ts`, `server/index.ts` (edit).
   Move `repoPatchBody` from index.ts:110-114 (with the MAX_HOLD_PATH* imports, now unused in index.ts) and complete it
   as a `z.object`: holdPaths and connection as today; autoAssign, autoMerge, browserTesting boolean; color string max 20
@@ -941,7 +941,7 @@ Uses `ARGV_WORD` from PR 6. index.ts anchors are at 100d7df; find each route by 
   pass, `{ mission: 5 }` is refused. server/mergeRaces.test.ts (hold-path saves) stays green.
   Logging: none beyond parse()'s `rest` scope.
 
-- [ ] Task 27: The two queries that reach gh or disk, and the repo id. (depends on 25) (#15)
+- [x] Task 27: The two queries that reach gh or disk, and the repo id. (depends on 25) (#15)
   Files: `server/restInput.ts`, `server/restInput.test.ts`, `server/index.ts` (edit).
   `repoIdParam(param: unknown): string` in restInput.ts (a pure `String(param)`), used by index.ts's `repoId`.
   `githubReposQuery` {owner: ghName optional}: GET /api/github/repos (:65) `parse(githubReposQuery, req.query).owner ||
@@ -958,7 +958,7 @@ Uses `ARGV_WORD` from PR 6. index.ts anchors are at 100d7df; find each route by 
   `decodeURIComponent(String(param))`: it must fail ('owner/name' and a URIError), then change the body.
   Logging: none.
 
-- [ ] Task 28: Verify and open the PR. (depends on 25-27)
+- [x] Task 28: Verify and open the PR. (depends on 25-27)
   Gates: typecheck; `npx vitest run server/restInput.test.ts server/mergeRaces.test.ts server/sendBack.test.ts`; full
   `npm test`; build. Demo as in Task 4. curl: POST /api/repos without a body and with `{"fullName":"--help"}` 400; POST
   /api/repos/demo-co%2Fpixel-todo/issues without a body 400 (was 500) and `{"title":"Tidy the footer","body":"x"}`

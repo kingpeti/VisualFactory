@@ -13,16 +13,26 @@ import {
   assignBody,
   cliChoice,
   cliOrDefault,
+  connectFolderBody,
+  connectRepoBody,
+  createIssueBody,
+  createRepoBody,
   droppedFields,
   effortChoice,
   effortOrDefault,
+  foldersQuery,
+  githubReposQuery,
   hireBody,
   hostOrDefault,
   mergeBody,
   messageBody,
   modelId,
   parse,
+  planBody,
+  publishFolderBody,
   rejectBody,
+  repoIdParam,
+  repoPatchBody,
   settingsBody,
   setupBody,
 } from './restInput.ts';
@@ -313,5 +323,172 @@ describe('setupBody', () => {
     [{ scaling: 'sometimes' }, 'scaling'],
   ])('refuses %j', (body, field) => {
     expect(refusal(() => parse(setupBody, body))).toMatchObject({ status: 400, message: expect.stringMatching(new RegExp(`^${field}: `)) });
+  });
+});
+
+const windowsFolder = 'C:\\Users\\Me\\My Projects\\app';
+const uncFolder = '\\\\nas\\Shared Projects\\app';
+const missingBody = { status: 400, message: 'request: Invalid input: expected object, received undefined' };
+const refusedField = (field: string) => ({ status: 400, message: expect.stringMatching(new RegExp(`^${field}: `)) });
+
+describe('connectRepoBody', () => {
+  it("passes the project picker's repo with the floor's brief", () => {
+    const body = { fullName: 'acme/app', mission: 'A todo app', autoAssign: true };
+    expect(parse(connectRepoBody, body)).toEqual(body);
+  });
+
+  it('passes a repo URL, which gh takes too, and trims the repo', () => {
+    expect(parse(connectRepoBody, { fullName: 'https://github.com/acme/app' })).toEqual({ fullName: 'https://github.com/acme/app' });
+    expect(parse(connectRepoBody, { fullName: ' acme/app ' })).toEqual({ fullName: 'acme/app' });
+  });
+
+  it.each(['--help', '-R', 'a b', 'acme/app\u0000'])('refuses %j: a flag, a space or a control character', (fullName) => {
+    expect(refusal(() => parse(connectRepoBody, { fullName }))).toEqual({ status: 400, message: 'fullName: must not contain spaces or control characters or start with "-"' });
+  });
+
+  it.each(['', '  '])('refuses the blank repo %j', (fullName) => {
+    expect(refusal(() => parse(connectRepoBody, { fullName }))).toEqual({ status: 400, message: 'fullName: enter the repo as owner/name' });
+  });
+
+  it('refuses a missing body, which was a 500', () => {
+    expect(refusal(() => parse(connectRepoBody, undefined))).toEqual(missingBody);
+  });
+
+  it.each([
+    [{ fullName: 'acme/app', autoAssign: 'yes' }, 'autoAssign'],
+    [{ fullName: 'acme/app', mission: 5 }, 'mission'],
+    [{ fullName: 5 }, 'fullName'],
+  ])('refuses %j', (body, field) => {
+    expect(refusal(() => parse(connectRepoBody, body))).toMatchObject(refusedField(field));
+  });
+});
+
+describe('connectFolderBody and publishFolderBody', () => {
+  it.each([windowsFolder, uncFolder])('passes the folder %j as it is', (path) => {
+    expect(parse(connectFolderBody, { path, mission: '', autoAssign: false })).toEqual({ path, mission: '', autoAssign: false });
+    expect(parse(publishFolderBody, { path, visibility: 'private', mission: 'x', autoAssign: true })).toEqual({ path, visibility: 'private', mission: 'x', autoAssign: true });
+  });
+
+  it("leaves a publish's name to Swarm's sanitizer", () => {
+    expect(parse(publishFolderBody, { path: windowsFolder, name: ' My App! ', description: 'A todo app' })).toEqual({
+      path: windowsFolder,
+      name: ' My App! ',
+      visibility: 'private',
+      description: 'A todo app',
+    });
+  });
+
+  it('refuses a blank or missing folder', () => {
+    expect(refusal(() => parse(connectFolderBody, { path: '' }))).toEqual({ status: 400, message: 'path: choose a folder' });
+    expect(refusal(() => parse(publishFolderBody, {}))).toMatchObject(refusedField('path'));
+    expect(refusal(() => parse(connectFolderBody, undefined))).toEqual(missingBody);
+  });
+
+  it('refuses a visibility other than private or public, which was silently private', () => {
+    expect(refusal(() => parse(publishFolderBody, { path: windowsFolder, visibility: 'internal' }))).toMatchObject(refusedField('visibility'));
+  });
+});
+
+describe('createRepoBody', () => {
+  it("passes the project picker's new project, private by default", () => {
+    const body = { name: 'pixel-todo', description: 'A todo app', visibility: 'public', mission: 'A todo app', autoAssign: true };
+    expect(parse(createRepoBody, body)).toEqual(body);
+    expect(parse(createRepoBody, { name: 'pixel-todo', description: '' })).toEqual({ name: 'pixel-todo', description: '', visibility: 'private' });
+  });
+
+  it('passes an organisation as the owner', () => {
+    expect(parse(createRepoBody, { name: 'pixel-todo', owner: 'my-org' })).toEqual({ name: 'pixel-todo', owner: 'my-org', visibility: 'private' });
+  });
+
+  it.each([
+    [{ name: '--clone' }, 'name'],
+    [{ name: 'pixel-todo', owner: '-x' }, 'owner'],
+    [{ name: 'pixel-todo', owner: 'my org' }, 'owner'],
+    [{ name: 'pixel-todo', visibility: 'internal' }, 'visibility'],
+    [{ description: 'no name' }, 'name'],
+  ])('refuses %j', (body, field) => {
+    expect(refusal(() => parse(createRepoBody, body))).toMatchObject(refusedField(field));
+  });
+});
+
+describe('githubReposQuery and foldersQuery', () => {
+  it('passes an owner, a blank one and none', () => {
+    expect(parse(githubReposQuery, { owner: 'my-org' })).toEqual({ owner: 'my-org' });
+    expect(parse(githubReposQuery, { owner: '' })).toEqual({ owner: '' });
+    expect(parse(githubReposQuery, {})).toEqual({});
+  });
+
+  it.each(['-x', 'a b'])('refuses the owner %j', (owner) => {
+    expect(refusal(() => parse(githubReposQuery, { owner }))).toMatchObject(refusedField('owner'));
+  });
+
+  it.each([windowsFolder, uncFolder])('passes the folder %j as it is', (dir) => {
+    expect(parse(foldersQuery, { dir })).toEqual({ dir });
+  });
+
+  it('refuses a repeated key, which the query parser makes an array', () => {
+    expect(refusal(() => parse(githubReposQuery, { owner: ['a', 'b'] }))).toMatchObject(refusedField('owner'));
+    expect(refusal(() => parse(foldersQuery, { dir: ['a', 'b'] }))).toMatchObject(refusedField('dir'));
+  });
+});
+
+describe('repoIdParam', () => {
+  // Express has decoded the segment once: what is left is the id. '%252F' arrives as 'owner%2Fname', not as a slash.
+  it.each(['acme/app', 'owner%2Fname', 'a%zz', '100%'])('returns %j as it is', (param) => {
+    expect(repoIdParam(param)).toBe(param);
+  });
+});
+
+describe('repoPatchBody', () => {
+  it.each([
+    { holdPaths: ['.env*', 'migrations/**'], connection: 'added 1765000000000' },
+    { previewCommand: null, previewEnv: {} },
+    { previewCommand: 'npm run dev', previewEnv: { PORT: '3000' } },
+    { mission: 'A todo app' },
+    { summary: 'Todo app · React + Vite' },
+    { qaBrief: 'Add a todo, tick it, reload.' },
+    { links: ['acme/api'] },
+    { color: '#4a90d9' },
+    { autoAssign: true },
+    { autoMerge: false },
+    { browserTesting: true },
+  ])('passes the client patch %j', (patch) => {
+    expect(parse(repoPatchBody, patch)).toEqual(patch);
+  });
+
+  it.each([
+    [{ links: 'x' }, 'links'],
+    [{ links: [5] }, 'links.0'],
+    [{ previewCommand: 5 }, 'previewCommand'],
+    [{ autoMerge: 'yes' }, 'autoMerge'],
+    [{ holdPaths: '.env*' }, 'holdPaths'],
+    [{ color: 5 }, 'color'],
+  ])('refuses %j', (patch, field) => {
+    expect(refusal(() => parse(repoPatchBody, patch))).toMatchObject(refusedField(field));
+  });
+
+  it('passes {} and drops a key it does not know, which it used to pass on', () => {
+    expect(parse(repoPatchBody, {})).toEqual({});
+    expect(parse(repoPatchBody, { autoMerge: true, isAdmin: true })).toEqual({ autoMerge: true });
+  });
+});
+
+describe('createIssueBody and planBody', () => {
+  it("passes the e2e typing spec's issue, and a body defaults to ''", () => {
+    const issue = { title: 'Tidy the footer', body: 'Something to type.', assignTo: '69d6376a-eb99-48f4-8285-388b5f747931' };
+    expect(parse(createIssueBody, issue)).toEqual(issue);
+    expect(parse(createIssueBody, { title: 'Tidy the footer' })).toEqual({ title: 'Tidy the footer', body: '' });
+  });
+
+  it('refuses a missing title, no request body at all, and an issue body over MESSAGE_MAX * 2', () => {
+    expect(refusal(() => parse(createIssueBody, { body: 'x' }))).toMatchObject(refusedField('title'));
+    expect(refusal(() => parse(createIssueBody, undefined))).toEqual(missingBody);
+    expect(refusal(() => parse(createIssueBody, { title: 'x', body: 'x'.repeat(MESSAGE_MAX * 2 + 1) }))).toMatchObject(refusedField('body'));
+  });
+
+  it('passes a brief or none, and refuses a brief that is not text', () => {
+    expect(parse(planBody, {})).toEqual({});
+    expect(parse(planBody, { mission: 'x' })).toEqual({ mission: 'x' });
+    expect(refusal(() => parse(planBody, { mission: 5 }))).toMatchObject(refusedField('mission'));
   });
 });

@@ -7,7 +7,6 @@ import type { AddressInfo, Socket } from 'node:net';
 import { WebSocketServer } from 'ws';
 import { z } from 'zod';
 import { CLIP_MAX_BYTES, CLIP_TOO_BIG } from '../shared/clipLimits.ts';
-import { MAX_HOLD_PATH_LENGTH, MAX_HOLD_PATHS } from '../shared/holds.ts';
 import { DAY_PARTS } from '../shared/speech.ts';
 import { ALLOWED_ORIGINS, DEMO, DEMO_SCALE, HOME_DIR, HOST, PORT, STATE_FILE, VERSION, WORKSPACE_ROOT, isLoopback, localAddress, networkUrls } from './config.ts';
 import { MACHINES_DIR } from './workspace.ts';
@@ -17,7 +16,28 @@ import { createDemoBackend } from './demo.ts';
 import { parseRange } from './journal.ts';
 import { underLauncher } from './officeUpdate.ts';
 import { serviceWorkerSource, swVersion } from './pwa.ts';
-import { agentPatchBody, approveBody, assignBody, hireBody, mergeBody, messageBody, parse, rejectBody, settingsBody, setupBody } from './restInput.ts';
+import {
+  agentPatchBody,
+  approveBody,
+  assignBody,
+  connectFolderBody,
+  connectRepoBody,
+  createIssueBody,
+  createRepoBody,
+  foldersQuery,
+  githubReposQuery,
+  hireBody,
+  mergeBody,
+  messageBody,
+  parse,
+  planBody,
+  publishFolderBody,
+  rejectBody,
+  repoIdParam,
+  repoPatchBody,
+  settingsBody,
+  setupBody,
+} from './restInput.ts';
 import { screenStatus } from './screenReply.ts';
 import { parseSendBackNote, requestChangesBody } from './sendBack.ts';
 import { handleGateway, upgradeGateway } from './previewGateway.ts';
@@ -81,49 +101,46 @@ const num = (v: unknown) => {
   return n;
 };
 const str = (v: unknown) => (typeof v === 'string' ? v : '');
-// Repo ids contain a slash ("owner/name"), so they travel URL-encoded as a single segment.
-const repoId = (req: Request) => decodeURIComponent(String(req.params.repo));
+// A repo id travels URL-encoded as one path segment, which Express has decoded once already.
+const repoId = (req: Request) => repoIdParam(req.params.repo);
 
 app.get('/api/state', route(() => swarm.snapshot()));
 
-app.get('/api/github/repos', route((req) => swarm.listGithubRepos(str(req.query.owner) || undefined)));
+app.get('/api/github/repos', route((req) => swarm.listGithubRepos(parse(githubReposQuery, req.query).owner || undefined)));
 
-// What happens once a project moves in: the CEO's brief, and whether work starts on its own.
-const floorOptions = (req: Request) => ({ mission: str(req.body.mission), autoAssign: req.body.autoAssign === true });
-
-app.post('/api/repos', route((req) => swarm.connectRepo(str(req.body.fullName).trim(), floorOptions(req))));
+app.post(
+  '/api/repos',
+  route((req) => {
+    const { fullName, ...floor } = parse(connectRepoBody, req.body);
+    return swarm.connectRepo(fullName, floor);
+  }),
+);
 
 // Your projects folder
-app.get('/api/folders', route((req) => swarm.listProjectFolders(str(req.query.dir) || undefined)));
-app.post('/api/folders/connect', route((req) => swarm.connectFolder(str(req.body.path), floorOptions(req))));
+app.get('/api/folders', route((req) => swarm.listProjectFolders(parse(foldersQuery, req.query).dir || undefined)));
+app.post(
+  '/api/folders/connect',
+  route((req) => {
+    const { path: folder, ...floor } = parse(connectFolderBody, req.body);
+    return swarm.connectFolder(folder, floor);
+  }),
+);
 app.post(
   '/api/folders/publish',
-  route((req) =>
-    swarm.publishFolder(str(req.body.path), {
-      ...floorOptions(req),
-      name: str(req.body.name) || undefined,
-      visibility: req.body.visibility === 'public' ? 'public' : 'private',
-      description: str(req.body.description),
-    }),
-  ),
+  route((req) => {
+    const { path: folder, ...options } = parse(publishFolderBody, req.body);
+    return swarm.publishFolder(folder, { ...options, name: options.name || undefined });
+  }),
 );
 app.post('/api/setup', route((req) => swarm.setup(parse(setupBody, req.body ?? {}))));
 app.post(
   '/api/repos/new',
-  route((req) =>
-    swarm.createRepo(str(req.body.name).trim(), {
-      ...floorOptions(req),
-      description: str(req.body.description),
-      visibility: req.body.visibility === 'public' ? 'public' : 'private',
-      owner: str(req.body.owner).trim() || undefined,
-    }),
-  ),
+  route((req) => {
+    const { name, owner, ...options } = parse(createRepoBody, req.body);
+    return swarm.createRepo(name, { ...options, owner: owner || undefined });
+  }),
 );
-// A floor's settings. Only holdPaths is checked here (shape and a generous cap); Swarm keeps the per-floor limits.
-const repoPatchBody = z.looseObject({
-  holdPaths: z.array(z.string().max(MAX_HOLD_PATH_LENGTH * 2)).max(MAX_HOLD_PATHS * 2).optional(),
-  connection: z.string().max(100).optional(),
-});
+// A floor's settings
 app.patch(
   '/api/repos/:repo',
   route(async (req) => {
@@ -140,12 +157,13 @@ app.post('/api/repos/:repo/sync', route((req) => swarm.syncRepo(repoId(req))));
 app.post('/api/repos/:repo/sync-folder', route((req) => swarm.syncFolderNow(repoId(req))));
 app.post(
   '/api/repos/:repo/issues',
-  route(async (req) => ({
-    number: await swarm.createIssue(repoId(req), str(req.body.title), str(req.body.body), str(req.body.assignTo) || undefined),
-  })),
+  route(async (req) => {
+    const { title, body, assignTo } = parse(createIssueBody, req.body);
+    return { number: await swarm.createIssue(repoId(req), title, body, assignTo || undefined) };
+  }),
 );
 app.post('/api/repos/:repo/issues/:n/close', route((req) => swarm.closeIssueByManager(repoId(req), num(req.params.n))));
-app.post('/api/repos/:repo/plan', route((req) => swarm.planFloor(repoId(req), typeof req.body?.mission === 'string' ? req.body.mission : undefined)));
+app.post('/api/repos/:repo/plan', route((req) => swarm.planFloor(repoId(req), parse(planBody, req.body ?? {}).mission)));
 app.post('/api/repos/:repo/onboard', route((req) => swarm.onboardFloor(repoId(req))));
 // The floor's app, for the preview monitor
 app.post(
