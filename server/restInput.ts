@@ -1,6 +1,7 @@
 // REST request input (D-004): parse() and the zod schemas for the routes' bodies and queries.
 // Server-only: zod in shared/ would ship to every browser, phones included.
 import { z } from 'zod';
+import { MAX_HOLD_PATH_LENGTH, MAX_HOLD_PATHS } from '../shared/holds.ts';
 import { MESSAGE_MAX } from '../shared/message.ts';
 import type { AgentCli, AgentLook, EffortLevel } from '../shared/types.ts';
 import { HttpError } from './httpError.ts';
@@ -140,3 +141,76 @@ export const setupBody = z.object({
   ceoLook: lookChoice.optional(),
   ceoColor: z.string().max(20).optional(),
 });
+
+// ---------- projects and floors ----------
+
+/**
+ * A repo id from the path. Repo ids contain a slash ("owner/name"), so they travel URL-encoded as a single segment, and
+ * Express decodes a path parameter once: a second decode would read '%252F' as '/' and a stray '%' as a URIError.
+ */
+export function repoIdParam(param: unknown): string {
+  return String(param);
+}
+
+/** A value that becomes a positional `gh` argument (a repo, a new repo's name, an owner), so never a flag. */
+const ghName = z.string().trim().max(200).regex(ARGV_WORD, 'must not contain spaces or control characters or start with "-"');
+/** A folder as Windows writes it too (drive letters, spaces, UNC); Swarm resolves it. 32 767 is Windows' longest path. */
+const folderPath = z.string().min(1, 'choose a folder').max(32_767);
+const visibility = z.enum(['private', 'public']).default('private');
+/** A new repo's description. Generous: GitHub keeps what it keeps. */
+const description = z.string().max(10_000);
+
+/** What happens once a project moves in: the CEO's brief (Swarm keeps 4000 characters), and whether work starts on its own. */
+const floorFields = {
+  mission: z.string().max(10_000).optional(),
+  autoAssign: z.boolean().optional(),
+};
+
+/** A GitHub repo to move in: owner/name, or anything else `gh repo view` takes, such as its URL. */
+export const connectRepoBody = z.object({ fullName: ghName.min(1, 'enter the repo as owner/name'), ...floorFields });
+
+/** One of your folders that is on GitHub already. */
+export const connectFolderBody = z.object({ path: folderPath, ...floorFields });
+
+/** One of your folders put on GitHub. A blank name is the folder's own; Swarm turns it into a repo name. */
+export const publishFolderBody = z.object({ path: folderPath, name: z.string().max(200).optional(), visibility, description: description.optional(), ...floorFields });
+
+/** A brand-new project. Swarm keeps its rule for project names; name and owner become `gh repo create`'s owner/name. */
+export const createRepoBody = z.object({ name: ghName, description: description.optional(), visibility, owner: ghName.optional(), ...floorFields });
+
+/** Whose repos the project picker lists; the owner is `gh repo list`'s positional. Absent or '' is your own. */
+export const githubReposQuery = z.object({ owner: ghName.optional() });
+
+/** The folder the project picker lists; absent or '' is the projects folder. */
+export const foldersQuery = z.object({ dir: z.string().max(32_767).optional() });
+
+/**
+ * A floor's settings. Swarm keeps the per-floor limits: the hold-path rules, the #hex colour, the links to connected
+ * floors, the text slices, and the preview command's and env's checks.
+ */
+export const repoPatchBody = z.object({
+  holdPaths: z.array(z.string().max(MAX_HOLD_PATH_LENGTH * 2)).max(MAX_HOLD_PATHS * 2).optional(),
+  /** The connection the tab saw: a save meant for an earlier floor under this name is a 409. */
+  connection: z.string().max(100).optional(),
+  autoAssign: z.boolean().optional(),
+  autoMerge: z.boolean().optional(),
+  browserTesting: z.boolean().optional(),
+  color: z.string().max(20).optional(),
+  links: z.array(z.string().max(200)).max(100).optional(),
+  mission: z.string().max(10_000).optional(),
+  summary: z.string().max(10_000).optional(),
+  qaBrief: z.string().max(10_000).optional(),
+  /** null goes back to the detected command. */
+  previewCommand: z.string().max(4000).nullable().optional(),
+  previewEnv: z.unknown().optional(),
+});
+
+/** A new issue on a floor's repo, handed straight to an agent if `assignTo` names one. A blank title is Swarm's 400. */
+export const createIssueBody = z.object({
+  title: z.string().max(1024),
+  body: z.string().max(MESSAGE_MAX * 2).default(''),
+  assignTo: z.string().max(200).optional(),
+});
+
+/** A brief the CEO plans the floor from, saved as its mission; absent plans from the mission it has. */
+export const planBody = z.object({ mission: z.string().max(10_000).optional() });
