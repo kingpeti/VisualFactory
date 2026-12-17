@@ -837,6 +837,8 @@ describe('claimOffice', () => {
     expect(await readEpoch(root, 3)).toBe(bytesS);
   });
 
+  // A round is a couple of dozen file operations, about 15 ms locally; a Windows runner with slow I/O took over a
+  // second per round, so the default 5 s ran out.
   it('(c) gives exactly one holder of two concurrent claims on a stale lock', async () => {
     for (let round = 0; round < 5; round++) {
       const home = path.join(root, `round-${round}`);
@@ -846,7 +848,7 @@ describe('claimOffice', () => {
       const [winner, loser] = first.ok ? ([1001, second] as const) : ([1002, first] as const);
       expect(loser).toMatchObject({ ok: false, holder: { pid: winner } });
     }
-  });
+  }, 30_000);
 
   it('(d) backs off from a slow wx writer that finished and verified while we paused', async () => {
     const slow = await writeEpoch(root, 1, '');
