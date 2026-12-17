@@ -89,6 +89,26 @@ describe('floor patches', () => {
     o.flush();
     expect(t.got.at(-1)).toEqual({ type: 'repoRemoved', repoId: 'acme/app' });
   });
+
+  it('carry a change made in place to a PR already sent (the demo merges its PR objects in place)', () => {
+    const o = outbox();
+    const t = tab();
+    o.add(t);
+    const pr = { number: 14, state: 'OPEN', checks: 'pending' };
+    // each sync lists the same PR objects in a new array, as the demo's listPulls does
+    const floor = (lastSync: number) => ({ id: 'acme/app', floor: 1, issues: [], pulls: [pr], lastSync }) as unknown as RepoView;
+    o.seed([], [floor(1)]);
+    pr.checks = 'passing';
+    o.repo(floor(2));
+    o.flush();
+    pr.state = 'MERGED';
+    o.repo(floor(3));
+    o.flush();
+    expect(t.got).toEqual([
+      { type: 'repos', repos: [{ id: 'acme/app', pulls: [{ number: 14, state: 'OPEN', checks: 'passing' }], lastSync: 2 }] },
+      { type: 'repos', repos: [{ id: 'acme/app', pulls: [{ number: 14, state: 'MERGED', checks: 'passing' }], lastSync: 3 }] },
+    ]);
+  });
 });
 
 describe('terminal lines', () => {

@@ -49,12 +49,13 @@ export const agentPatch = (sent: Agent | undefined, next: Agent): AgentPatch | n
 
 /** Views of one kind (agents, floors): what every tab was last sent of each, and the newer ones waiting for the tick. */
 class Patches<T extends { id: string }> {
+  /** Copies, not the views: a view shares objects with the office's state (a floor's PRs), which can change in place. */
   private sent = new Map<string, T>();
   private queued = new Map<string, T>();
 
   /** Every tab has this one (sent in full, or in its snapshot). */
   have(view: T) {
-    this.sent.set(view.id, view);
+    this.sent.set(view.id, structuredClone(view));
     this.queued.delete(view.id);
   }
 
@@ -72,7 +73,7 @@ class Patches<T extends { id: string }> {
     const out: Patch<T>[] = [];
     for (const [id, view] of this.queued) {
       const patch = patchOf(this.sent.get(id), view);
-      this.sent.set(id, view);
+      this.sent.set(id, structuredClone(view));
       if (patch) out.push(patch);
     }
     this.queued.clear();
