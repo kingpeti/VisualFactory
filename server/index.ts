@@ -20,23 +20,46 @@ import {
   agentPatchBody,
   approveBody,
   assignBody,
+  cloudTokenBody,
+  coffeeBody,
   connectFolderBody,
   connectRepoBody,
   createIssueBody,
   createRepoBody,
+  decorBuyBody,
+  decorPlaceBody,
+  demoProgressBody,
+  demoProposalBody,
+  doctorDemoBody,
+  doctorFixBody,
+  doctorIgnoreBody,
   foldersQuery,
   githubReposQuery,
   hireBody,
+  keyBody,
   mergeBody,
   messageBody,
+  notifyTestBody,
+  officeUpdateBody,
   parse,
+  phoneReadBody,
   planBody,
+  pongBody,
+  prPreviewBody,
+  previewBody,
+  previewSyncBody,
   publishFolderBody,
+  pushDeviceBody,
+  pushRemoveBody,
+  qaBody,
   rejectBody,
   repoIdParam,
   repoPatchBody,
   settingsBody,
   setupBody,
+  usageSimulateBody,
+  watchBody,
+  webhookBody,
 } from './restInput.ts';
 import { screenStatus } from './screenReply.ts';
 import { parseSendBackNote, requestChangesBody } from './sendBack.ts';
@@ -100,7 +123,6 @@ const num = (v: unknown) => {
   if (!Number.isInteger(n) || n <= 0) throw new HttpError(400, `Invalid number: ${v}`);
   return n;
 };
-const str = (v: unknown) => (typeof v === 'string' ? v : '');
 // A repo id travels URL-encoded as one path segment, which Express has decoded once already.
 const repoId = (req: Request) => repoIdParam(req.params.repo);
 
@@ -166,31 +188,21 @@ app.post('/api/repos/:repo/issues/:n/close', route((req) => swarm.closeIssueByMa
 app.post('/api/repos/:repo/plan', route((req) => swarm.planFloor(repoId(req), parse(planBody, req.body ?? {}).mission)));
 app.post('/api/repos/:repo/onboard', route((req) => swarm.onboardFloor(repoId(req))));
 // The floor's app, for the preview monitor
-app.post(
-  '/api/repos/:repo/preview',
-  route((req) => {
-    const pr = req.body?.pr;
-    if (pr !== undefined && pr !== null && (typeof pr !== 'number' || !Number.isInteger(pr) || pr <= 0)) throw new HttpError(400, 'pr must be a positive integer');
-    return swarm.startPreview(repoId(req), pr ?? null);
-  }),
-);
+app.post('/api/repos/:repo/preview', route((req) => swarm.startPreview(repoId(req), parse(previewBody, req.body ?? {}).pr ?? null)));
 app.delete('/api/repos/:repo/preview', route((req) => swarm.stopPreview(repoId(req))));
 // A finished ping-pong game, for the floor's leaderboard
-app.post('/api/repos/:repo/pong', route((req) => swarm.recordPong(repoId(req), req.body ?? {})));
+app.post('/api/repos/:repo/pong', route((req) => swarm.recordPong(repoId(req), parse(pongBody, req.body))));
 // The PR theatre: open PRs running beside the floor's app, and what the app viewer has on screen
-app.post('/api/repos/:repo/pr-previews/:n', route((req) => swarm.startPrPreview(repoId(req), num(req.params.n), req.body?.restart === true)));
+app.post('/api/repos/:repo/pr-previews/:n', route((req) => swarm.startPrPreview(repoId(req), num(req.params.n), parse(prPreviewBody, req.body ?? {}).restart === true)));
 app.delete('/api/repos/:repo/pr-previews/:n', route((req) => swarm.stopPrPreview(repoId(req), num(req.params.n))));
 app.post(
   '/api/previews/watch',
   route((req) => {
-    const viewer = str(req.body?.viewer);
-    if (!/^[A-Za-z0-9-]{8,64}$/.test(viewer)) throw new HttpError(400, 'viewer must be an id of 8-64 letters, digits or dashes');
-    const repo = req.body?.repoId == null ? null : str(req.body.repoId);
-    const pr = req.body?.pr == null ? null : num(req.body.pr);
-    return swarm.watchPreview(viewer, repo || null, repo ? pr : null);
+    const { viewer, repoId: repo, pr } = parse(watchBody, req.body);
+    return swarm.watchPreview(viewer, repo || null, repo ? (pr ?? null) : null);
   }),
 );
-app.post('/api/repos/:repo/preview/sync', route((req) => swarm.previewSyncUrl(repoId(req), req.body?.pr == null ? null : num(req.body.pr))));
+app.post('/api/repos/:repo/preview/sync', route((req) => swarm.previewSyncUrl(repoId(req), parse(previewSyncBody, req.body ?? {}).pr)));
 app.get('/api/repos/:repo/pulls/:n/qa-shots/:i', async (req, res, next) => {
   try {
     const index = Number(req.params.i);
@@ -207,7 +219,7 @@ app.get('/api/repos/:repo/pulls/:n/qa-shots/:i', async (req, res, next) => {
 });
 app.post('/api/repos/:repo/pulls/:n/merge', route((req) => swarm.mergePull(repoId(req), num(req.params.n), parse(mergeBody, req.body ?? {}).method)));
 app.post('/api/repos/:repo/pulls/:n/close', route((req) => swarm.closePull(repoId(req), num(req.params.n))));
-app.post('/api/repos/:repo/pulls/:n/qa', route((req) => swarm.sendToQa(repoId(req), num(req.params.n), str(req.body?.agentId) || undefined)));
+app.post('/api/repos/:repo/pulls/:n/qa', route((req) => swarm.sendToQa(repoId(req), num(req.params.n), parse(qaBody, req.body ?? {}).agentId || undefined)));
 app.post('/api/repos/:repo/pulls/:n/fix', route((req) => swarm.sendBackToDev(repoId(req), num(req.params.n), parseSendBackNote(req.body))));
 app.post('/api/repos/:repo/pulls/:n/request-changes', route((req) => swarm.requestChanges(repoId(req), num(req.params.n), parse(requestChangesBody, req.body ?? {}).note)));
 app.post('/api/repos/:repo/agents', route((req) => swarm.hireAgent(repoId(req), { ...parse(hireBody, req.body ?? {}), strict: true })));
@@ -243,13 +255,13 @@ const sendAudio = (res: Response, audio: Buffer, cache = 'private, max-age=3600'
   res.setHeader('Cache-Control', cache);
   res.end(audio);
 };
-app.put('/api/voice/key', route((req) => swarm.voice.setKey(parse(z.object({ key: z.string().max(400) }), req.body).key)));
+app.put('/api/voice/key', route((req) => swarm.voice.setKey(parse(keyBody, req.body).key)));
 // Settings → Cloud agents (docs/cloud.md): keys and tokens go in, never come back out.
-app.put('/api/cloud/key', route((req) => swarm.setCloudKey(parse(z.object({ key: z.string().max(400) }), req.body).key)));
+app.put('/api/cloud/key', route((req) => swarm.setCloudKey(parse(keyBody, req.body).key)));
 app.put(
   '/api/cloud/token',
   route((req) => {
-    const body = parse(z.object({ kind: z.enum(['github', 'anthropic', 'openai']), value: z.string().max(400) }), req.body);
+    const body = parse(cloudTokenBody, req.body);
     return swarm.setCloudToken(body.kind, body.value);
   }),
 );
@@ -293,21 +305,27 @@ app.get(
   }),
 );
 // Notifications (docs/pocket.md). Webhook URLs, tokens and push subscriptions go in; only hints come back out.
-app.put('/api/notify/webhooks/:channel', route((req) => swarm.notifier.setWebhook(String(req.params.channel), req.body ?? {})));
-app.post('/api/notify/test', route((req) => swarm.notifier.test(str(req.body?.channel))));
+app.put('/api/notify/webhooks/:channel', route((req) => swarm.notifier.setWebhook(String(req.params.channel), parse(webhookBody, req.body ?? {}))));
+app.post('/api/notify/test', route((req) => swarm.notifier.test(parse(notifyTestBody, req.body).channel)));
 app.get('/api/notify/push/key', route(() => swarm.notifier.pushKey()));
-app.post('/api/notify/push/devices', route((req) => swarm.notifier.subscribe(req.body?.subscription)));
-app.delete('/api/notify/push/devices', route((req) => swarm.notifier.unsubscribe(str(req.body?.endpoint))));
+app.post('/api/notify/push/devices', route((req) => swarm.notifier.subscribe(parse(pushDeviceBody, req.body ?? {}).subscription)));
+app.delete('/api/notify/push/devices', route((req) => swarm.notifier.unsubscribe(parse(pushRemoveBody, req.body).endpoint)));
 // The office's own update: Update now / Later
-app.post('/api/office/update', route((req) => swarm.updateOffice(req.body?.action)));
+app.post('/api/office/update', route((req) => swarm.updateOffice(parse(officeUpdateBody, req.body).action)));
 app.post('/api/office/upstream', route(() => swarm.checkUpstream()));
 // Claude's usage: resume full speed after a usage warning; in the demo, a warning or the limit on demand
 app.post('/api/usage/resume', route(() => swarm.resumeFullSpeed()));
-app.post('/api/usage/simulate', route((req) => swarm.simulateUsage(req.body?.kind)));
+app.post('/api/usage/simulate', route((req) => swarm.simulateUsage(parse(usageSimulateBody, req.body).kind)));
 // The office doctor (#262): a finding's one-click fix or Ignore; in the demo, its scenarios
-app.post('/api/doctor/fix', route((req) => swarm.doctorFix(req.body?.id, req.body?.fix)));
-app.post('/api/doctor/ignore', route((req) => swarm.doctorIgnore(req.body?.id)));
-app.post('/api/doctor/demo', route((req) => swarm.demoDoctor(req.body?.action)));
+app.post(
+  '/api/doctor/fix',
+  route((req) => {
+    const { id, fix } = parse(doctorFixBody, req.body);
+    return swarm.doctorFix(id, fix);
+  }),
+);
+app.post('/api/doctor/ignore', route((req) => swarm.doctorIgnore(parse(doctorIgnoreBody, req.body).id)));
+app.post('/api/doctor/demo', route((req) => swarm.demoDoctor(parse(doctorDemoBody, req.body).action)));
 
 // The journal, for the time-lapse replay (read-only); the demo can write itself a sample day.
 app.get('/api/journal/days', route(() => swarm.journal.days()));
@@ -323,7 +341,7 @@ app.post('/api/journal/sample', route(() => swarm.journalSample()));
 // The CEO and the manager's phone
 app.post('/api/ceo/message', route((req) => swarm.messageCeo(parse(messageBody, req.body).text)));
 app.post('/api/ceo/review', route(() => swarm.requestReview()));
-app.post('/api/phone/read', route((req) => swarm.markPhoneRead(Number(req.body?.at) || Date.now())));
+app.post('/api/phone/read', route((req) => swarm.markPhoneRead(parse(phoneReadBody, req.body ?? {}).at || Date.now())));
 app.post(
   '/api/requests/:id/approve',
   route((req) => {
@@ -333,14 +351,20 @@ app.post(
 );
 app.post('/api/requests/:id/reject', route((req) => swarm.rejectRequest(String(req.params.id), parse(rejectBody, req.body ?? {}).note)));
 // The demo office only: the CEO grows (or shrinks) a floor's team on demand.
-app.post('/api/demo/proposals', route((req) => swarm.demoPropose(req.body?.kind, req.body?.floor)));
+app.post(
+  '/api/demo/proposals',
+  route((req) => {
+    const { kind, floor } = parse(demoProposalBody, req.body);
+    return swarm.demoPropose(kind, floor);
+  }),
+);
 
 // Office progression (#210): the lobby kiosk, a floor's decorations, the player's coffees, and the demo's coins and
 // tenure for QA.
-app.post('/api/repos/:repo/decor/buy', route((req) => swarm.buyDecoration(repoId(req), req.body?.item)));
-app.post('/api/repos/:repo/decor/place', route((req) => swarm.placeDecoration(repoId(req), req.body ?? {})));
-app.post('/api/progress/coffee', route((req) => swarm.drankCoffee(req.body?.id)));
-app.post('/api/progress/demo', route((req) => swarm.demoProgress(req.body ?? {})));
+app.post('/api/repos/:repo/decor/buy', route((req) => swarm.buyDecoration(repoId(req), parse(decorBuyBody, req.body).item)));
+app.post('/api/repos/:repo/decor/place', route((req) => swarm.placeDecoration(repoId(req), parse(decorPlaceBody, req.body))));
+app.post('/api/progress/coffee', route((req) => swarm.drankCoffee(parse(coffeeBody, req.body).id)));
+app.post('/api/progress/demo', route((req) => swarm.demoProgress(parse(demoProgressBody, req.body))));
 
 // Serve the built client: the published package, or `npm start` after `npm run build`.
 const dist = path.resolve(import.meta.dirname, '../dist');

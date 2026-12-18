@@ -979,7 +979,7 @@ Uses `ARGV_WORD` from PR 6. index.ts anchors are at 100d7df; find each route by 
 PR: `fix(server): validate the remaining REST bodies with zod`. Closes #15. Branch `feature/visual-zod-remaining`. Depends on PR 7.
 index.ts anchors are at 100d7df; find each route by its path.
 
-- [ ] Task 29: Previews, the PR theatre, QA and the phone. (depends on PR 7) (#15)
+- [x] Task 29: Previews, the PR theatre, QA and the phone. (depends on PR 7) (#15)
   Files: `server/restInput.ts`, `server/restInput.test.ts`, `server/index.ts` (edit).
   `prNumber = z.number().int().positive()`. `previewBody` {pr: prNumber nullable optional} for POST
   /api/repos/:repo/preview (:139-146; delete the hand check :142-143; pass `pr ?? null`); `prPreviewBody` {restart:
@@ -994,7 +994,7 @@ index.ts anchors are at 100d7df; find each route by its path.
   '5' (num() accepted '5'), viewer 'short' and 'has space!!', restart 'yes', at 'now'.
   Logging: none beyond parse()'s `rest` scope.
 
-- [ ] Task 30: Notifications, the office update, usage, the doctor and demo team changes. (depends on 29) (#15)
+- [x] Task 30: Notifications, the office update, usage, the doctor and demo team changes. (depends on 29) (#15)
   Files: `server/restInput.ts`, `server/restInput.test.ts`, `server/index.ts` (edit).
   `webhookBody = z.record(z.string(), z.string().max(2000))` for PUT /api/notify/webhooks/:channel (:282; parseWebhook
   stays the rule owner, notify.ts:137); `notifyTestBody` {channel: string max 40} (:283; isChannel keeps its words);
@@ -1013,7 +1013,7 @@ index.ts anchors are at 100d7df; find each route by its path.
   fix 'reboot', doctor action 'explode', floor 0.
   Logging: none beyond parse()'s `rest` scope.
 
-- [ ] Task 31: Pong, decorations and progress. (depends on 29) (#15)
+- [x] Task 31: Pong, decorations and progress. (depends on 29) (#15)
   Files: `server/restInput.ts`, `server/restInput.test.ts`, `server/index.ts` (edit).
   `pongBody` {players: z.tuple([string max 200, string max 200]), score: z.tuple([z.number(), z.number()])} for POST
   /api/repos/:repo/pong (:149; parsePongResult keeps the different-ids and finished-game rules, shared/pong.ts:44);
@@ -1027,7 +1027,7 @@ index.ts anchors are at 100d7df; find each route by its path.
   slot 5, action 'gold', coins '5'. shared/pong.test.ts stays green.
   Logging: none beyond parse()'s `rest` scope.
 
-- [ ] Task 32: Retire the hand coercion and close the convention. (depends on 30, 31) (#15)
+- [x] Task 32: Retire the hand coercion and close the convention. (depends on 30, 31) (#15)
   Files: `server/index.ts`, `CLAUDE.md`, `.ai-factory/ARCHITECTURE.md`, `docs/fork.md` (edit).
   Delete `str()` (index.ts:59): no caller is left and noUnusedLocals fails typecheck otherwise (`num()` and `route()`
   stay). `grep -nE "req\.body\??\." server/index.ts` must print nothing: every body read goes through parse(),
@@ -1040,7 +1040,7 @@ index.ts anchors are at 100d7df; find each route by its path.
   conflicts, and "an upstream route with a JSON body gets a `restInput.ts` schema in the sync PR".
   Tests: none new (typecheck proves `str()` is unused; the grep is a gate).
 
-- [ ] Task 33: Verify and open the PR. (depends on 29-32)
+- [x] Task 33: Verify and open the PR. (depends on 29-32)
   Gates: typecheck; `npx vitest run server/restInput.test.ts shared/pong.test.ts server/notifier.test.ts
   server/sendBack.test.ts`; full `npm test`; build; the Task 32 grep. Demo as in Task 4. curl: POST
   /api/repos/<id>/preview `{"pr":"5"}` 400; POST /api/previews/watch `{"viewer":"x"}` 400; POST /api/office/update

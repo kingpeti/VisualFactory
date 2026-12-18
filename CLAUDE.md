@@ -219,8 +219,7 @@ Client (`client/`, Vite root; React 19, R3F, drei, zustand):
   schemas use `z.object` (unknown keys dropped); pass `req.body ?? {}` only when every field is optional. Agent
   callbacks (`/api/hooks`, `/api/mcp`) and raw bodies (`/api/voice/transcribe`) are outside this rule. Exception:
   `server/sendBack.ts` keeps `requestChangesBody` and `parseSendBackNote`; there the note limits (1000 characters for
-  a send-back, 4000 for request changes) are checked in zod, with their tests in `sendBack.test.ts`. Routes #15 has
-  not reached yet still check their bodies by hand or with inline schemas.
+  a send-back, 4000 for request changes) are checked in zod, with their tests in `sendBack.test.ts`.
 - CEO tools: zod input schemas, errors worded so the CEO can act on them, small outputs.
 - Windows first (the office runs on Windows):
   - build paths with `path.join` / `path.resolve`; paths may contain spaces, so pass args as arrays (`execFile`),

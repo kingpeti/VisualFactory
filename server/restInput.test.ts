@@ -13,10 +13,19 @@ import {
   assignBody,
   cliChoice,
   cliOrDefault,
+  cloudTokenBody,
+  coffeeBody,
   connectFolderBody,
   connectRepoBody,
   createIssueBody,
   createRepoBody,
+  decorBuyBody,
+  decorPlaceBody,
+  demoProgressBody,
+  demoProposalBody,
+  doctorDemoBody,
+  doctorFixBody,
+  doctorIgnoreBody,
   droppedFields,
   effortChoice,
   effortOrDefault,
@@ -24,17 +33,31 @@ import {
   githubReposQuery,
   hireBody,
   hostOrDefault,
+  keyBody,
   mergeBody,
   messageBody,
   modelId,
+  notifyTestBody,
+  officeUpdateBody,
   parse,
+  phoneReadBody,
   planBody,
+  pongBody,
+  prPreviewBody,
+  previewBody,
+  previewSyncBody,
   publishFolderBody,
+  pushDeviceBody,
+  pushRemoveBody,
+  qaBody,
   rejectBody,
   repoIdParam,
   repoPatchBody,
   settingsBody,
   setupBody,
+  usageSimulateBody,
+  watchBody,
+  webhookBody,
 } from './restInput.ts';
 
 /** The HttpError `run` throws, or a description of what happened instead. */
@@ -490,5 +513,103 @@ describe('createIssueBody and planBody', () => {
     expect(parse(planBody, {})).toEqual({});
     expect(parse(planBody, { mission: 'x' })).toEqual({ mission: 'x' });
     expect(refusal(() => parse(planBody, { mission: 5 }))).toMatchObject(refusedField('mission'));
+  });
+});
+
+describe('the preview, QA and phone bodies', () => {
+  it('passes what api.ts sends', () => {
+    expect(parse(previewBody, {})).toEqual({});
+    expect(parse(previewBody, { pr: 3 })).toEqual({ pr: 3 });
+    expect(parse(prPreviewBody, { restart: false })).toEqual({ restart: false });
+    expect(parse(watchBody, { viewer: 'tab-1a2b3c4d', repoId: null, pr: null })).toEqual({ viewer: 'tab-1a2b3c4d', repoId: null, pr: null });
+    expect(parse(watchBody, { viewer: 'tab-1a2b3c4d', repoId: 'demo-co/pixel-todo', pr: 7 })).toEqual({ viewer: 'tab-1a2b3c4d', repoId: 'demo-co/pixel-todo', pr: 7 });
+    expect(parse(previewSyncBody, { pr: null })).toEqual({ pr: null });
+    expect(parse(previewSyncBody, {})).toEqual({ pr: null });
+    expect(parse(qaBody, {})).toEqual({});
+    expect(parse(qaBody, { agentId: 'agent-1' })).toEqual({ agentId: 'agent-1' });
+    expect(parse(phoneReadBody, { at: 1_765_000_000_000 })).toEqual({ at: 1_765_000_000_000 });
+  });
+
+  it.each([0, -1, 1.5, '5'])('refuses PR number %j on every route that takes one', (pr) => {
+    expect(refusal(() => parse(previewBody, { pr }))).toMatchObject(refusedField('pr'));
+    expect(refusal(() => parse(watchBody, { viewer: 'tab-1a2b3c4d', repoId: 'demo-co/pixel-todo', pr }))).toMatchObject(refusedField('pr'));
+    expect(refusal(() => parse(previewSyncBody, { pr }))).toMatchObject(refusedField('pr'));
+  });
+
+  it.each(['short', 'has space!!', undefined])('refuses viewer %j with the words the route used', (viewer) => {
+    const expected = viewer === undefined ? refusedField('viewer') : { status: 400, message: 'viewer: must be an id of 8-64 letters, digits or dashes' };
+    expect(refusal(() => parse(watchBody, { viewer }))).toMatchObject(expected);
+  });
+
+  it("refuses restart 'yes' and at 'now'", () => {
+    expect(refusal(() => parse(prPreviewBody, { restart: 'yes' }))).toMatchObject(refusedField('restart'));
+    expect(refusal(() => parse(phoneReadBody, { at: 'now' }))).toMatchObject(refusedField('at'));
+  });
+});
+
+describe('the key, notification, update, usage, doctor and demo team bodies', () => {
+  it('passes what api.ts sends', () => {
+    expect(parse(keyBody, { key: 'sk-test' })).toEqual({ key: 'sk-test' });
+    expect(parse(cloudTokenBody, { kind: 'github', value: 'ghp-test' })).toEqual({ kind: 'github', value: 'ghp-test' });
+    expect(parse(webhookBody, { url: 'https://ntfy.sh/my-office-a8f3', token: 'tk_abcdefgh' })).toEqual({ url: 'https://ntfy.sh/my-office-a8f3', token: 'tk_abcdefgh' });
+    expect(parse(notifyTestBody, { channel: 'ntfy' })).toEqual({ channel: 'ntfy' });
+    const subscription = { endpoint: 'https://push.example/abc', keys: { p256dh: 'p', auth: 'a' } };
+    expect(parse(pushDeviceBody, { subscription })).toEqual({ subscription });
+    expect(parse(pushDeviceBody, {})).toEqual({});
+    expect(parse(pushRemoveBody, { endpoint: subscription.endpoint })).toEqual({ endpoint: subscription.endpoint });
+    expect(parse(officeUpdateBody, { action: 'now' })).toEqual({ action: 'now' });
+    expect(parse(usageSimulateBody, { kind: 'limit' })).toEqual({ kind: 'limit' });
+    expect(parse(doctorFixBody, { id: 'stuck:agent-1', fix: 'requeue' })).toEqual({ id: 'stuck:agent-1', fix: 'requeue' });
+    expect(parse(doctorIgnoreBody, { id: 'stuck:agent-1' })).toEqual({ id: 'stuck:agent-1' });
+    for (const action of ['restart', 'stuck', 'later', 'unclosed', 'check']) expect(parse(doctorDemoBody, { action })).toEqual({ action });
+    expect(parse(demoProposalBody, { kind: 'hire' })).toEqual({ kind: 'hire' });
+    expect(parse(demoProposalBody, { kind: 'let-go', floor: 2 })).toEqual({ kind: 'let-go', floor: 2 });
+  });
+
+  it('refuses a webhook value that is not text', () => {
+    expect(refusal(() => parse(webhookBody, { url: 5 }))).toMatchObject(refusedField('url'));
+  });
+
+  it.each<[string, z.ZodType, unknown, string]>([
+    ['office update action', officeUpdateBody, { action: 'soon' }, 'action'],
+    ['usage kind', usageSimulateBody, { kind: 'boom' }, 'kind'],
+    ['doctor fix', doctorFixBody, { id: 'stuck:agent-1', fix: 'reboot' }, 'fix'],
+    ['doctor demo action', doctorDemoBody, { action: 'explode' }, 'action'],
+    ['demo proposal floor', demoProposalBody, { kind: 'hire', floor: 0 }, 'floor'],
+    ['cloud token kind', cloudTokenBody, { kind: 'gitlab', value: 'x' }, 'kind'],
+  ])('refuses an unknown %s', (_name, schema, body, field) => {
+    expect(refusal(() => parse(schema, body))).toMatchObject(refusedField(field));
+  });
+
+  it('refuses no request body at all where a field is required', () => {
+    const required: z.ZodType[] = [notifyTestBody, pushRemoveBody, officeUpdateBody, usageSimulateBody, doctorFixBody, doctorIgnoreBody, doctorDemoBody, demoProposalBody, keyBody];
+    for (const schema of required) expect(refusal(() => parse(schema, undefined))).toEqual(missingBody);
+  });
+});
+
+describe('the ping-pong and progression bodies', () => {
+  it('passes what api.ts sends', () => {
+    const game = { players: ['player', 'agent-1'], score: [11, 9] };
+    expect(parse(pongBody, game)).toEqual(game);
+    expect(parse(decorBuyBody, { item: 'plant' })).toEqual({ item: 'plant' });
+    expect(parse(decorPlaceBody, { item: 'plant', slot: null, from: null })).toEqual({ item: 'plant', slot: null, from: null });
+    expect(parse(coffeeBody, { id: 'coffee-1a2b' })).toEqual({ id: 'coffee-1a2b' });
+    expect(parse(demoProgressBody, { action: 'coins', repoId: 'demo-co/pixel-todo', coins: 50 })).toEqual({ action: 'coins', repoId: 'demo-co/pixel-todo', coins: 50 });
+    expect(parse(demoProgressBody, { action: 'tenure', days: 30 })).toEqual({ action: 'tenure', days: 30 });
+    expect(parse(demoProgressBody, { action: 'tenure', days: 30, agentId: 'agent-1' })).toEqual({ action: 'tenure', days: 30, agentId: 'agent-1' });
+  });
+
+  it("drops the other action's fields from a demo progress body", () => {
+    expect(parse(demoProgressBody, { action: 'coins', repoId: 'demo-co/pixel-todo', coins: 50, days: 30 })).toEqual({ action: 'coins', repoId: 'demo-co/pixel-todo', coins: 50 });
+  });
+
+  it.each<[string, z.ZodType, unknown, string]>([
+    ['one player', pongBody, { players: ['a'], score: [11, 9] }, 'players'],
+    ['a score that is text', pongBody, { players: ['a', 'b'], score: ['11', 9] }, 'score.0'],
+    ['a slot that is a number', decorPlaceBody, { item: 'plant', slot: 5, from: null }, 'slot'],
+    ['an unknown progress action', demoProgressBody, { action: 'gold' }, 'action'],
+    ['coins that are text', demoProgressBody, { action: 'coins', repoId: 'demo-co/pixel-todo', coins: '5' }, 'coins'],
+  ])('refuses %s', (_name, schema, body, field) => {
+    expect(refusal(() => parse(schema, body))).toMatchObject(refusedField(field));
   });
 });

@@ -43,7 +43,7 @@ server/                         # existing: flat modules, imports with .ts exten
     *.test.ts                   # tests next to code
 shared/                         # contract + pure rules for both sides
   types.ts                      # existing REST/websocket contract
-  workflows/                    # NEW: zod schemas + TS types (Project, WorkItem, WorkflowDefinition, StageRun, Artifact, Finding, Decision, ...)
+  workflows/                    # NEW: TS types (Project, WorkItem, WorkflowDefinition, StageRun, Artifact, Finding, Decision, ...); their zod schemas live in `server/workflows/` (zod in `shared/` would ship to phones)
 client/src/                     # existing: world/ (3D), ui/ (overlays), pocket/ (2D), photo/
   ui/workflows/                 # NEW: workflow panels (run status, spec diff, findings, approvals)
 ```
@@ -93,7 +93,7 @@ Owner decisions of 2026-11-14. They override upstream cubefarm conventions where
 | D-001 | OpenCode: support only the latest OpenCode (2.x) | OpenCode 1.x code paths (plugin format, `--model`, the #311 local-model config, CEO on OpenCode) are migrated, not kept side by side; upstream sync in `clis.ts` / `cliRunner.ts` costs more |
 | D-002 | UI: a 2D dashboard in addition to the 3D office | supermini/AI-2DFarm's dashboard is the base; both views stay, the 3D office is not removed |
 | D-003 | Hosting: local single-user first; team/hosted mode (auth, RBAC, remote workers) only after the current feature list is built | Approvals in local mode are attested by the local manager; hosted concerns stay out of the MVP |
-| D-004 | REST validation: zod schemas at the route | New and touched routes use zod; the remaining hand-validated routes migrate over time |
+| D-004 | REST validation: zod schemas at the route | Every JSON-body route parses its body with zod through `server/restInput.ts` (the send-back and request-changes notes through `server/sendBack.ts`); agent callbacks (`/api/hooks`, `/api/mcp`) and the raw `/api/voice/transcribe` are exempt |
 | D-005 | Enforcement: hooks, per-CLI permission rules and sandboxes are wanted | Office rules (read-only reviewers, no pushes to the default branch, no merging by agents) get enforced per CLI where supported, not only prompted |
 | ADR-007 | The legacy issue -> build -> QA -> fix -> merge loop is one atomic `cubefarm.development` stage in the workflow MVP | Specialist reviews and approvals gate the merge through the legacy merge gate as typed refusal reasons (like merge holds), not as separate stages after it |
 
