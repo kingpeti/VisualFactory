@@ -91,20 +91,20 @@ describe('floor patches', () => {
   });
 
   it('carry a change made in place to a PR already sent (the demo merges its PR objects in place)', () => {
-    const o = outbox();
-    const t = tab();
-    o.add(t);
+    const sender = outbox();
+    const viewer = tab();
+    sender.add(viewer);
     const pr = { number: 14, state: 'OPEN', checks: 'pending' };
     // each sync lists the same PR objects in a new array, as the demo's listPulls does
     const floor = (lastSync: number) => ({ id: 'acme/app', floor: 1, issues: [], pulls: [pr], lastSync }) as unknown as RepoView;
-    o.seed([], [floor(1)]);
+    sender.seed([], [floor(1)]);
     pr.checks = 'passing';
-    o.repo(floor(2));
-    o.flush();
+    sender.repo(floor(2));
+    sender.flush();
     pr.state = 'MERGED';
-    o.repo(floor(3));
-    o.flush();
-    expect(t.got).toEqual([
+    sender.repo(floor(3));
+    sender.flush();
+    expect(viewer.got).toEqual([
       { type: 'repos', repos: [{ id: 'acme/app', pulls: [{ number: 14, state: 'OPEN', checks: 'passing' }], lastSync: 2 }] },
       { type: 'repos', repos: [{ id: 'acme/app', pulls: [{ number: 14, state: 'MERGED', checks: 'passing' }], lastSync: 3 }] },
     ]);
