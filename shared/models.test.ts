@@ -23,6 +23,29 @@ describe('effectiveModel', () => {
     expect(effectiveModel('', 'codex', { defaultCli: 'codex', defaultModel: 'claude-opus-5-5' }, 'claude-opus-5-5')).toBe('');
   });
 
+  it("keeps OpenCode's provider/model names away from Codex", () => {
+    for (const model of ['anthropic/claude-opus-5-5', 'openai/gpt-5.5']) {
+      expect(effectiveModel(model, 'codex', claudeOffice, 'claude-opus-5-5')).toBe('');
+      expect(effectiveModel(model, 'codex', codexOffice, 'claude-opus-5-5')).toBe('gpt-5.5-codex');
+    }
+    expect(effectiveModel('', 'codex', { defaultCli: 'codex', defaultModel: 'openai/gpt-5.5' }, 'claude-opus-5-5')).toBe('');
+    expect(effectiveModel('ollama/', 'codex', claudeOffice, 'claude-opus-5-5')).toBe('');
+  });
+
+  it("gives Codex a local server's model", () => {
+    for (const model of ['ollama/gpt-oss:20b', 'lmstudio/openai/gpt-oss-20b', 'llamacpp/m', 'llama.cpp/m', 'omlx/m']) {
+      expect(effectiveModel(model, 'codex', claudeOffice, 'claude-opus-5-5')).toBe(model);
+    }
+    expect(effectiveModel(' Ollama/qwen3-coder ', 'codex', claudeOffice, 'claude-opus-5-5')).toBe('Ollama/qwen3-coder');
+    for (const model of modelSuggestions('codex')) expect(effectiveModel(model, 'codex', claudeOffice, 'claude-opus-5-5')).toBe(model);
+  });
+
+  it('leaves OpenCode and empty names as they were', () => {
+    expect(effectiveModel('anthropic/x', 'opencode', claudeOffice, 'claude-opus-5-5')).toBe('anthropic/x');
+    expect(effectiveModel('', 'opencode', claudeOffice, 'claude-opus-5-5')).toBe('');
+    expect(effectiveModel('', 'codex', claudeOffice, 'claude-opus-5-5')).toBe('');
+  });
+
   it("knows Claude Code's names and aliases", () => {
     expect(['claude-fable-5-1', 'Opus', 'sonnet', 'haiku', 'opusplan'].every(isClaudeModel)).toBe(true);
     expect(['gpt-5.5', 'opencode/big-pickle', 'o3', 'opencode/claude-sonnet-5'].some(isClaudeModel)).toBe(false);

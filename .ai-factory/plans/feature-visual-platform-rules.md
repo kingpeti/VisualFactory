@@ -1060,7 +1060,7 @@ index.ts anchors are at 100d7df; find each route by its path.
 PR: `fix(models): keep local model ids for Codex in effectiveModel`. Refs #20. Branch `feature/visual-codex-model-ids`. Depends on PR 8.
 Serial order only; no shared code.
 
-- [ ] Task 34: Give Codex only bare or local-server model names. (depends on PR 8) (#20)
+- [x] Task 34: Give Codex only bare or local-server model names. (depends on PR 8) (#20)
   Files: `shared/models.ts` (edit), `shared/models.test.ts` (edit).
   Main 100d7df already accepts `/` ids for Codex: `suits` (shared/models.ts:14) only checks Claude against non-Claude. The bug #20 describes exists only in francovp 625e1df, whose `!model.includes('/')` rule would drop `ollama/...`. This task keeps local ids and closes the opposite hole: OpenCode-style `provider/model` names (`anthropic/claude-opus-5-5`, `openai/gpt-5.5`) currently reach `codex -m` through `codexLocal` (server/clis.ts:201-209). Replace the one-line `suits`. This also renames its `m` (D36):
   ```ts
@@ -1076,7 +1076,7 @@ Serial order only; no shared code.
   Logging: none (a pure shared function that client render paths also call).
   Docs: `docs/agents.md`, at the end of the Local models paragraph (:37), add one sentence: Codex gets a model only when it is a bare name or a local server's `<server>/<model>`; any other `provider/model` name (OpenCode's style) is left out, and Codex uses its own default.
 
-- [ ] Task 35: Verify and open the PR. (depends on 34)
+- [x] Task 35: Verify and open the PR. (depends on 34)
   Gates: `npm run typecheck`, `npx vitest run shared/models.test.ts`, full `npm test`, `npm run build`. No package.json change, so no smoke-package run.
   Demo check: run `npm run build`, then `SWARM_HOME="$PWD/.swarm-home" SWARM_PORT=4391 node --import tsx server/index.ts --demo`. The banner must say DEMO MODE and print a state path inside `.swarm-home`. In Real terminals, set a worker's coding agent to Codex and its model to `anthropic/claude-opus-5-5`. The terminal view's header and the next demo terminal header (`inTerminal`, server/demo.ts:502) must say "default model". With `ollama/gpt-oss:20b`, both must show the id. Put two Playwright screenshots in the PR, stop the office, and don't commit `.swarm-home`.
   PR body:
