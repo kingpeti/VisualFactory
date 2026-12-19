@@ -120,6 +120,11 @@ Server (`server/`, Node + Express 5 + ws, run by tsx in development; esbuild bun
 - `httpError.ts`: `HttpError(status, message)`.
 - `restInput.ts`: REST input (D-004): `parse(schema, value)` (HttpError 400 `field: problem`) and the routes' zod
   schemas; server-only.
+- `officeRules.ts`: the office rules (#17), pure: `checkToolCalls(rules, calls)` judges `ToolCall`s for a kind
+  (builder, tester, read-only, ceo); `sessionRules` makes builder, tester or CEO rules (no session is read-only yet);
+  `officeRules.samples.ts` holds lines with their verdicts.
+- `shellCommands.ts`: `splitCommands(text, shell)`: a bash, PowerShell or cmd line as the commands it runs (null when
+  it can't be read safely), for officeRules.ts.
 - `log.ts`: `debugLog(scope, message, data?)`, verbose logs printed only when `SWARM_DEBUG` turns the scope on (`1` or
   `*` for all, or a list like `merge,holds`).
 - `officeUpdate.ts`: the office's self-update: the drain decision, the launcher contract (IPC, `last-update.json`).

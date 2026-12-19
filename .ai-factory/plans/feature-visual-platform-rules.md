@@ -1092,7 +1092,7 @@ Serial order only; no shared code.
 PR: `feat(rules): add the pure office rules policy and shell tokenizer`. Refs #17. Branch `feature/visual-office-rules-core`. Depends on PR 3, PR 9.
 Pure modules (D4, D9): nothing imports them until PR 11, so office behaviour does not change.
 
-- [ ] Task 36: Split shell lines into commands. (depends on PR 3) (#17)
+- [x] Task 36: Split shell lines into commands. (depends on PR 3) (#17)
   Files: `server/shellCommands.ts` (new), `server/shellCommands.test.ts` (new).
   Export `interface ShellCommand { argv: string[]; dynamic: boolean[]; assigns: string[]; unsets: string[]; redirects:
   string[] }` and `splitCommands(text: string, shell: 'bash' | 'powershell' | 'cmd'): ShellCommand[] | null` (null: the
@@ -1125,7 +1125,7 @@ Pure modules (D4, D9): nothing imports them until PR 11, so office behaviour doe
   `Write-Output "$(Remove-Item x)"` gives both; every null case, `echo "$(echo "$(id)")"` included; redirect targets.
   Logging: none (pure).
 
-- [ ] Task 37: Policy API, kinds and paths. (depends on 36) (#17)
+- [x] Task 37: Policy API, kinds and paths. (depends on 36) (#17)
   Files: `server/officeRules.ts` (new), `server/officeRules.test.ts` (new), `CLAUDE.md` (edit).
   Export (D1, D4): `type RulesKind = 'builder' | 'tester' | 'read-only' | 'ceo'`; `interface OfficeRules { kind:
   RulesKind; defaultBranch: string; workDir: string; writable: string[]; readOnlyDirs: string[]; notesFile: string |
@@ -1154,7 +1154,7 @@ Pure modules (D4, D9): nothing imports them until PR 11, so office behaviour doe
   never silently denies every call.
   Logging: none (pure). Docs: CLAUDE.md code map, one entry each for officeRules.ts and shellCommands.ts.
 
-- [ ] Task 38: Git, gh and MCP rules per kind. (depends on 37) (#17)
+- [x] Task 38: Git, gh and MCP rules per kind. (depends on 37) (#17)
   Files: `server/officeRules.ts` (edit), `server/officeRules.samples.ts` (new), `server/officeRules.test.ts` (edit).
   All kinds (D8, D34). R1 push to the default branch: destinations `main`, `HEAD:main`, `topic:main`, `+topic:main`,
   `refs/heads/topic:refs/heads/main` (exact, case-sensitive: main-fix and feature/main pass); skip git global options
@@ -1193,7 +1193,7 @@ Pure modules (D4, D9): nothing imports them until PR 11, so office behaviour doe
   heredoc `git commit -m "$(cat <<'EOF' ... EOF)"` is allowed; ceo denies any shell. The samples carry these rows.
   Logging: none (pure).
 
-- [ ] Task 39: Verify and open the PR. (depends on 38) (#17)
+- [x] Task 39: Verify and open the PR. (depends on 38) (#17)
   Gates: `npm run typecheck`, `npx vitest run server/shellCommands.test.ts server/officeRules.test.ts`, full `npm test`,
   `npm run build`. Demo (port 4391): an agent builds an issue, QA passes and the PR merges exactly as before (nothing is
   wired yet). No UI change, no screenshots, no manager gate.
