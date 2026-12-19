@@ -163,11 +163,11 @@ function computedName(dynamic: boolean, name: string): boolean {
 
 const NAME_ASSIGNMENT = /^([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?\+?=/;
 /**
- * Commands that run text the policy can't see (start: cmd's launcher and PowerShell's Start-Process alias), or rename
- * commands so a later one isn't what it says (aliases, doskey macros).
+ * Commands that run text the policy can't see (start: cmd's launcher and PowerShell's Start-Process alias; busybox's
+ * applets include its shells), or rename commands so a later one isn't what it says (aliases, doskey macros).
  */
 const UNREADABLE_COMMANDS = new Set([
-  'eval', 'source', '.', 'trap', 'iex', 'invoke-expression', 'start-process', 'saps', 'start',
+  'eval', 'source', '.', 'trap', 'iex', 'invoke-expression', 'start-process', 'saps', 'start', 'busybox',
   'alias', 'set-alias', 'new-alias', 'sal', 'nal', 'import-alias', 'ipal', 'doskey',
 ]);
 
@@ -187,6 +187,12 @@ function onlyEnvironment(assigns: string[], unsets: string[], redirects: string[
  */
 const CODE_VARIABLES = /^(PS[0-4]|PROMPT_COMMAND|BASH_ENV|ENV|BASH_CMDS|BASH_ALIASES|BASH_FUNC_.*)$/i;
 
+function countEach(names: string[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const name of names) counts.set(name, (counts.get(name) ?? 0) + 1);
+  return counts;
+}
+
 /**
  * One simple command's words as the commands it runs: wrappers stripped, inner shell lines opened. scope: bash's
  * arithmetic bookkeeping (ArithmeticScope), null for the other dialects.
@@ -194,12 +200,12 @@ const CODE_VARIABLES = /^(PS[0-4]|PROMPT_COMMAND|BASH_ENV|ENV|BASH_CMDS|BASH_ALI
 function buildCommands(source: Word[], redirects: string[], dialect: Dialect, depth: number, scope: ArithmeticScope | null = null): ShellCommand[] {
   const safe: string[] = [];
   const commands = simpleCommands(source, redirects, dialect, depth, scope, safe);
+  const safeCounts = countEach(safe);
   for (const command of commands) {
     if (command.assigns.some((name) => CODE_VARIABLES.test(name))) unreadable();
     if (!scope) continue;
-    for (const name of command.assigns) {
-      const count = (list: string[]): number => list.filter((entry) => entry === name).length;
-      if (count(command.assigns) > count(safe)) scope.bound.add(name);
+    for (const [name, count] of countEach(command.assigns)) {
+      if (count > (safeCounts.get(name) ?? 0)) scope.bound.add(name);
     }
     if (command.argv[0] === 'let') {
       for (const expression of command.argv.slice(1)) {
@@ -258,6 +264,7 @@ function simpleCommands(
   const args = words.slice(1);
   if (UNREADABLE_COMMANDS.has(name)) unreadable();
   if (name === 'hash' && args.some((arg) => /^-[a-z]*p/.test(arg.text))) unreadable(); // hash -p path ls: ls runs path
+  if (name === 'find' && args.some((arg) => /^-(exec|execdir|ok|okdir)$/.test(arg.text))) unreadable(); // runs a command per file
   environmentChanges(name, args, dialect, assigns, unsets, scope, safe);
   const invocation = innerLine(name, args);
   if (invocation) {
@@ -929,10 +936,15 @@ class BashParser {
     }
   }
 
-  /** `for NAME in WORDS;` up to its `do`. The words' substitutions run, so they are kept. */
+  /**
+   * `for NAME in WORDS;` up to its `do`. The words' substitutions run, so they are kept. NAME is assigned like `NAME=x`
+   * (`for HOME in /tmp/x` changes what git reads).
+   */
   private forHeader(): void {
     const name = this.next();
     if (name.kind !== 'word' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name.word.raw)) unreadable();
+    if (CODE_VARIABLES.test(name.word.raw)) unreadable();
+    this.found.push({ argv: [], dynamic: [], assigns: [name.word.raw], unsets: [], redirects: [] });
     this.scope.loops.add(name.word.raw);
     let token = this.next();
     if (token.kind === 'word' && token.word.raw === 'do') {

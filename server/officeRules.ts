@@ -36,7 +36,8 @@ export type Verdict = { allow: true } | { allow: false; reason: string; rule: Ru
 
 type Denial = Extract<Verdict, { allow: false }>;
 
-const ALLOW: Verdict = { allow: true };
+// Frozen: every caller gets this same object back.
+const ALLOW: Verdict = Object.freeze({ allow: true });
 
 function denial(rule: RuleId, reason: string): Denial {
   return { allow: false, reason: `Office rule: ${reason}`, rule };
@@ -85,11 +86,21 @@ export function denialLine(reason: string): string {
   return `  ⎿ ⛔ ${reason}`;
 }
 
+/** Variables git and gh find their global config through, common words that only count where something sets them. */
+const HOME_VARIABLES = 'HOME|XDG_CONFIG_HOME|APPDATA|HOMEDRIVE|HOMEPATH|USERPROFILE';
+
 /**
  * Words that make an unreadable shell line worth refusing (match it with the `i` flag). Shared with the Codex hook
- * script (PR 15) and the OpenCode plugin (PR 18), which embed this source.
+ * script (PR 15) and the OpenCode plugin (PR 18), which embed this source. HOME_VARIABLES count only as set or
+ * removed: an assignment starting a command (`HOME=x git`, `export HOME=x`, `eval "HOME=x ..."`, `sh -c 'HOME=x ...'`,
+ * cmd's `set HOME=x`, `${HOME=x}`),
+ * PowerShell's `$env:HOME = x` and `Env:HOME` items, `unset`, `env -u`, `for`/`select`, `read` and `printf -v`.
  */
-export const GUARDED_COMMAND_SOURCE = String.raw`\b(?:push|merge|review|release|workflow|commit|credential|hooksPath|GH_TOKEN|GITHUB_TOKEN|GH_CONFIG_DIR|GIT_ASKPASS|graphql)\b|GIT_CONFIG|\bgh(?:\.exe)?\s+(?:api|auth)\b`;
+export const GUARDED_COMMAND_SOURCE = String.raw`\b(?:push|merge|review|release|workflow|commit|credential|hooksPath|GH_TOKEN|GITHUB_TOKEN|GH_CONFIG_DIR|GIT_ASKPASS|graphql|mirror|(?:ssh|gpg|deploy)-key|SetEnvironmentVariable)\b|GIT_CONFIG|\bgh(?:\.exe)?\s+(?:api|auth|alias)\b`
+  + String.raw`|(?:^|[;&|({\n]|\b(?:export|declare|typeset|local|readonly|env|sudo|set|do|then|else|eval|iex)\s|\s[-/]c\s)\s*["']?(?:[-/]\w+\s+|\w+=\S*\s+)*["']?(?:${HOME_VARIABLES})\+?=`
+  + String.raw`|\$\{?env:(?:${HOME_VARIABLES})\}?\s*\+?=|(?<![\w$:{])env:\\?(?:${HOME_VARIABLES})\b`
+  + String.raw`|\b(?:unset|for|select)\s+(?:[\w-]+\s+)*?(?:${HOME_VARIABLES})\b|\benv\s+(?:\S+\s+)*?(?:-u\s*|--unset[=\s])(?:${HOME_VARIABLES})\b`
+  + String.raw`|\b(?:read|readarray|mapfile)\s+(?:\S+\s+)*?(?:${HOME_VARIABLES})\b|\bprintf\s+(?:\S+\s+)*?-v\s*(?:${HOME_VARIABLES})\b`;
 
 const GUARDED_COMMAND = new RegExp(GUARDED_COMMAND_SOURCE, 'i');
 
@@ -177,8 +188,11 @@ function resolveTarget(target: string, base: string, platform: NodeJS.Platform):
 
 /** Whether target is root or under it (a relative target resolves against root). Home and UNC paths are outside. */
 export function isInside(target: string, root: string, platform: NodeJS.Platform = process.platform): boolean {
-  const base = resolveTarget(root, root, platform);
-  const full = resolveTarget(target, root, platform);
+  return contains(resolveTarget(root, root, platform), resolveTarget(target, root, platform), platform);
+}
+
+/** isInside for paths resolveTarget already made, so a literal `\\?\` name (`cache.`) isn't trimmed a second time. */
+function contains(base: string | null, full: string | null, platform: NodeJS.Platform): boolean {
   if (base === null || full === null) return false;
   const api = pathApi(platform);
   const relative = api.relative(base, full);
@@ -199,11 +213,12 @@ function checkWrite(rules: OfficeRules, target: string, platform: NodeJS.Platfor
   if (resolved === null) {
     return denial('write', `${target} is a home or network path. Write inside your checkout (${rules.workDir}) instead.`);
   }
-  const locked = rules.readOnlyDirs.find((dir) => isInside(resolved, dir, platform));
+  const under = (root: string): boolean => contains(resolveTarget(root, root, platform), resolved, platform);
+  const locked = rules.readOnlyDirs.find(under);
   if (locked !== undefined) {
     return denial('write', `${target} is in a read-only folder (${locked}). Change files in your checkout (${rules.workDir}) instead.`);
   }
-  if ([rules.workDir, ...rules.writable].some((root) => isInside(resolved, root, platform))) return ALLOW;
+  if ([rules.workDir, ...rules.writable].some(under)) return ALLOW;
   return denial('write', `${target} is outside your checkout. Write inside ${rules.workDir} or the machine's temp folder instead.`);
 }
 
@@ -217,7 +232,8 @@ function checkMcp(rules: OfficeRules, server: string, tool: string): Verdict {
   if (server === 'office') return ALLOW;
   const name = tool.toLowerCase();
   if (MCP_MERGE_OR_REVIEW.test(name) || MCP_CONTENT_WRITES.has(name)) {
-    return denial('R5', `agents don't merge, review or write files through ${server}'s ${tool}. Push your branch with git and leave merging and reviews to the office.`);
+    const instead = rules.kind === 'builder' ? 'Push your branch with git and leave merging and reviews to the office.' : insteadFor(rules.kind);
+    return denial('R5', `agents don't merge, review or write files through ${server}'s ${tool}. ${instead}`);
   }
   if (rules.kind !== 'builder' && MCP_WRITE_PREFIXES.some((prefix) => name.startsWith(prefix))) {
     return denial(kindRule(rules.kind), `${kindName(rules.kind)} change nothing through ${server}'s ${tool}. ${insteadFor(rules.kind)}`);
@@ -265,6 +281,10 @@ function unreadableLine(kind: RulesKind, line: string): Verdict {
 function checkCommand(rules: OfficeRules, command: ShellCommand): Verdict {
   const git = parseGit(command);
   const gh = parseGh(command);
+  if (git?.subcommandDynamic) {
+    // Like computedGh: nothing else here can tell a computed subcommand from a push to the default branch.
+    return denial('R1', `computed git subcommands are refused (git ${git.subcommand || 'with xargs input'}). Write the git command out instead.`);
+  }
   const universal = pushDestination(rules, git)
     ?? pushForce(git)
     ?? bypass(command, git, gh)
@@ -447,14 +467,14 @@ function parsePush(git: GitCall | null): PushCall | null {
 
 /**
  * The ref a refspec writes: `+topic:main`, `HEAD:refs/heads/main`, `HEAD:heads/main` (git's refs/%s rule) and `main`
- * all write main; null for HEAD. A pattern (`*:*`) stays a pattern.
+ * all write main; null for HEAD. A pattern (`*:*`, `refs/heads/ma*`) stays as written: reachesBranch reads its prefix.
  */
 function pushTarget(refspec: string): string | null {
   const unforced = refspec.startsWith('+') ? refspec.slice(1) : refspec;
   const colon = unforced.indexOf(':');
   const target = colon < 0 ? unforced : unforced.slice(colon + 1);
   if (target === 'HEAD' || target === '') return null;
-  return target.replace(/^(refs\/)?heads\//, '');
+  return target.includes('*') ? target : target.replace(/^(refs\/)?heads\//, '');
 }
 
 function protectedBranches(rules: OfficeRules): string[] {
@@ -468,7 +488,9 @@ function reachesBranch(target: string, branches: string[]): boolean {
   // git allows one * in a refspec; reading more is not worth a matcher that could backtrack.
   if (parts.length > 2) return true;
   const [prefix, suffix] = parts;
-  return branches.some((branch) => [branch, `heads/${branch}`, `refs/heads/${branch}`].some((ref) => (
+  // A pattern starting refs/ names full refs (refs/heads/heads/ma* isn't main); a shorter one may be any spelling.
+  const spellings = (branch: string): string[] => (target.startsWith('refs/') ? [`refs/heads/${branch}`] : [branch, `heads/${branch}`, `refs/heads/${branch}`]);
+  return branches.some((branch) => spellings(branch).some((ref) => (
     ref.length >= prefix.length + suffix.length && ref.startsWith(prefix) && ref.endsWith(suffix)
   )));
 }
@@ -515,43 +537,66 @@ interface GhCall {
   /** The group or action is computed (`gh "$GROUP" merge`, `gh pr "$ACTION"`). */
   groupDynamic: boolean;
   actionDynamic: boolean;
-  /** The words after the group (`gh api`'s options and endpoint). */
+  /** The word after the action (gh repo deploy-key add), null when there is none. */
+  subAction: Positional | null;
+  /** Every word but the group (`gh api`'s options and endpoint, wherever they stand). */
   rest: string[];
   restDynamic: boolean[];
 }
 
-const GH_REPO = new Set(['-R', '--repo']);
+/** Flags gh knows take no value while it looks for the subcommand (-h isn't one below the top). */
+const GH_BOOLEAN_FLAGS = new Set(['--help', '--version']);
 
+/** A table's own entry for key: `gh constructor` must not find Object's constructor. */
+function own<Value>(table: Record<string, Value>, key: string | null): Value | undefined {
+  return key !== null && Object.hasOwn(table, key) ? table[key] : undefined;
+}
+
+/**
+ * gh's subcommand words as cobra finds them: a `--name` or `-x` without `=` takes the next word as its value, even one it
+ * doesn't know (`gh --clobber pm alias set` is gh alias set, `gh pr --squash 5 merge` is gh pr merge); other dash words
+ * and empty words are skipped, and `--` ends the search. A computed dash word makes what follows computed.
+ */
 function parseGh(command: ShellCommand): GhCall | null {
   const { argv, dynamic } = command;
   if (argv[0] !== 'gh') return null;
   const words = argv.slice(1);
   const wordsDynamic = dynamic.slice(1);
-  const positionals: number[] = [];
+  const found: Positional[] = [];
+  let groupIndex: number | undefined;
+  let computedFlag = false;
   let index = 0;
-  while (index < words.length) {
+  while (index < words.length && found.length < 3) {
     const word = words[index];
-    if (!word.startsWith('-') || word === '-') {
-      positionals.push(index);
+    if (word === '--') break;
+    // A computed word (xargs' input is one, with no text) may be any subcommand.
+    if (wordsDynamic[index] ? !word.startsWith('-') : word !== '' && !word.startsWith('-')) {
+      if (found.length === 0) groupIndex = index;
+      found.push({ text: word, dynamic: wordsDynamic[index] || computedFlag });
       index += 1;
       continue;
     }
-    index = readOption(words, wordsDynamic, index, GH_REPO).next; // -R/--repo may come before the action
+    if (wordsDynamic[index]) computedFlag = true;
+    const takesValue = !word.includes('=') && !GH_BOOLEAN_FLAGS.has(word) && (word.startsWith('--') ? word.length > 2 : word.length === 2);
+    index += takesValue ? 2 : 1;
   }
-  const groupIndex = positionals[0];
+  const [group, action, subAction] = found;
   return {
-    group: groupIndex === undefined ? null : words[groupIndex],
-    action: positionals[1] === undefined ? null : words[positionals[1]],
-    groupDynamic: groupIndex === undefined ? false : wordsDynamic[groupIndex],
-    actionDynamic: positionals[1] === undefined ? false : wordsDynamic[positionals[1]],
-    rest: groupIndex === undefined ? [] : words.slice(groupIndex + 1),
-    restDynamic: groupIndex === undefined ? [] : wordsDynamic.slice(groupIndex + 1),
+    group: group?.text ?? null,
+    action: action?.text ?? null,
+    groupDynamic: group?.dynamic ?? computedFlag,
+    actionDynamic: action?.dynamic ?? (group !== undefined && computedFlag),
+    subAction: subAction ?? null,
+    rest: words.filter((_word, wordIndex) => wordIndex !== groupIndex),
+    restDynamic: wordsDynamic.filter((_dynamic, wordIndex) => wordIndex !== groupIndex),
   };
 }
 
 interface ApiCall {
   endpoint: string;
   endpointDynamic: boolean;
+  /** The path the rules match: apiPath(endpoint), null when it doesn't decode. */
+  path: string | null;
   graphql: boolean;
   /** Upper case; null when computed. */
   method: string | null;
@@ -566,39 +611,119 @@ const API_VALUED = new Set([
   '--hostname', '-p', '--preview', '--cache',
 ]);
 const API_FIELDS = new Set(['-f', '--raw-field', '-F', '--field']);
+/**
+ * Placeholders gh api fills, in the endpoint and in -F values, from the current repository and branch, which the agent
+ * can set (git checkout -b, GH_REPO, a remote): `GH_REPO='o/r#'` makes `repos/{owner}/{repo}/x` the repository itself.
+ */
+const API_PLACEHOLDER = /:(?:owner|repo|branch)\b|\{(?:owner|repo|branch)\}/;
 
 function parseApi(gh: GhCall | null): ApiCall | null {
   if (gh?.group !== 'api') return null;
   const { options, positionals } = readArguments(gh.rest, gh.restDynamic, API_VALUED);
   const endpoint = (positionals[0]?.text ?? '').replace(/^https:\/\/api\.github\.com\//i, '').replace(/^\//, '');
-  const fields = options.filter((option) => API_FIELDS.has(option.name));
+  const fields = options
+    .filter((option) => API_FIELDS.has(option.name))
+    .map((field) => (field.name === '-F' || field.name === '--field') && API_PLACEHOLDER.test(field.value ?? '') ? { ...field, dynamic: true } : field);
   const input = options.some((option) => option.name === '--input');
   const methodOption = options.findLast((option) => option.name === '-X' || option.name === '--method');
   let method: string | null = fields.length > 0 || input ? 'POST' : 'GET';
   if (methodOption) method = methodOption.dynamic || methodOption.value === null ? null : methodOption.value.toUpperCase();
   const fileField = fields.some((field) => (field.name === '-F' || field.name === '--field') && /^[^=]*=@/.test(field.value ?? ''));
+  const path = apiPath(endpoint);
   return {
     endpoint,
-    endpointDynamic: positionals[0]?.dynamic ?? false,
-    graphql: /(^|\/)graphql$/i.test(endpoint),
+    endpointDynamic: (positionals[0]?.dynamic ?? false) || API_PLACEHOLDER.test(endpoint),
+    path,
+    graphql: path !== null && /(^|\/)graphql$/i.test(path),
     method,
     fields,
     fromFile: input || fileField,
   };
 }
 
-const API_MERGE_OR_REVIEW = /(^|\/)(pulls\/[^/]+\/merge|merges|pulls\/[^/]+\/reviews|git\/refs|contents)(\/|\?|$)/i;
-const API_RELEASE_OR_DISPATCH = /(^|\/)(dispatches|releases)(\/|\?|$)/i;
-const GRAPHQL_MERGE_OR_REVIEW = /mergePullRequest|enablePullRequestAutoMerge|mergeBranch|addPullRequestReview|submitPullRequestReview|updateRef|createCommitOnBranch|deleteRef/i;
+/**
+ * The path GitHub routes an endpoint to: without scheme, host (a URL is read as a URL parser reads it, so
+ * `https://a%3Fb@host/...` has user a%3Fb), GHES's api/v3, query or fragment; split into segments before each is
+ * percent-decoded (a label `area%2Freleases` stays one segment, kept as `area%2Freleases`), with `.`, `..` and empty
+ * segments resolved, so `graphql?x=1`, `/graphql/`, `%67raphql` and `pulls/7/./merge` match. Null when it doesn't parse.
+ */
+function apiPath(endpoint: string): string | null {
+  let path = endpoint;
+  if (endpoint.includes('://')) {
+    // gh sends an endpoint with :// as the URL itself.
+    try {
+      path = new URL(endpoint).pathname;
+    } catch {
+      return null;
+    }
+  }
+  const segments: string[] = [];
+  for (const encoded of path.split(/[?#]/)[0].split('/')) {
+    let segment: string;
+    try {
+      segment = decodeURIComponent(encoded);
+    } catch {
+      return null;
+    }
+    if (segment === '..') segments.pop();
+    else if (segment !== '' && segment !== '.') segments.push(segment.replace(/\//g, '%2F'));
+  }
+  if (segments[0]?.toLowerCase() === 'api' && segments[1]?.toLowerCase() === 'v3') segments.splice(0, 2);
+  return segments.join('/');
+}
+
+const API_MERGE_OR_REVIEW = /(^|\/)(pulls\/[^/]+\/merge|merges|pulls\/[^/]+\/reviews|git\/refs|contents|statuses|pending_deployments)(\/|$)/i;
+const API_RELEASE_OR_DISPATCH = /(^|\/)(dispatches|releases)(\/|$)/i;
+/**
+ * Settings `gh repo edit|delete|rename|archive|sync` and the settings page change: the repository itself (by name or
+ * by id), who and what may access or push to it, its hooks, Actions permissions, runners and OIDC, its security
+ * alerts; and every organization, team, account and admin setting.
+ */
+const API_SETTINGS = new RegExp(
+  String.raw`^(?:(?:repos/[^/]+/[^/]+|repositories/[^/]+)(?:/(?:transfer|merge-upstream|rulesets|collaborators|invitations`
+  + String.raw`|hooks|keys|environments|pages|autolinks|topics|interaction-limits|properties|vulnerability-alerts`
+  + String.raw`|immutable-releases|lfs|check-suites/preferences`
+  + String.raw`|automated-security-fixes|private-vulnerability-reporting|code-scanning|secret-scanning|dependabot/alerts`
+  + String.raw`|actions/(?:permissions|runners|runner-groups|oidc)|actions/workflows/[^/]+/(?:enable|disable)`
+  + String.raw`|branches/.+/(?:protection|rename))(?:/.*)?)?`
+  + String.raw`|(?:orgs|organizations|user|admin|enterprises|teams)(?:/.*)?)$`,
+  'i',
+);
+/** Secrets and variables, which builders may set as gh secret|variable set does (repository, environment, org, user). */
+const API_SECRETS_OR_VARIABLES = new RegExp(
+  String.raw`^(?:repos/[^/]+/[^/]+|repositories/[^/]+|orgs/[^/]+|user)/(?:(?:actions|dependabot|codespaces)/(?:secrets|variables)`
+  + String.raw`|environments/[^/]+/(?:secrets|variables))(?:/|$)`,
+  'i',
+);
+const GRAPHQL_MERGE_OR_REVIEW = /mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest|mergeBranch|addPullRequestReview|submitPullRequestReview|dismissPullRequestReview|updateRef|createRef|createCommitOnBranch|deleteRef|approveDeployments/i;
+/** Mutations that change what API_SETTINGS guards: repositories, and organization, enterprise and account settings. */
+const GRAPHQL_SETTINGS = new RegExp(
+  String.raw`(?:create|update|archive|unarchive|cloneTemplate)Repository|(?:create|update|delete)(?:BranchProtectionRule|RepositoryRuleset|Environment)`
+  + String.raw`|updateTeamsRepository|setRepositoryInteractionLimit|(?:set|update)(?:Organization|Enterprise|User)\w*`
+  + String.raw`|(?:create|update|delete)IpAllowList\w*|addEnterprise\w*`,
+  'i',
+);
+
+/**
+ * The GraphQL documents an api call sends (its `query` fields; other fields are variables, which name no operation),
+ * without strings and comments, so `search(query: "createRef")` names no mutation. One left-to-right pass, so a quote
+ * in a comment or a # in a string can't hide what follows.
+ */
+function graphqlCode(api: ApiCall): string[] {
+  return api.fields
+    .map((field) => field.value ?? '')
+    .filter((value) => value.split('=')[0] === 'query')
+    .map((value) => value.slice('query='.length).replace(/"""(?:[^"\\]|\\"""|\\(?!""")|"(?!""))*(?:"""|$)|"(?:[^"\\\n\r]|\\.)*"|#[^\n\r]*/g, ' '));
+}
 
 /** `gh pr merge` with a word computed: no later guard covers gh, so a computed group or pr action counts as a merge. */
 function computedGh(gh: GhCall, rule: 'R5' | 'R6', groups: ReadonlySet<string>): Denial | null {
   if (!gh.groupDynamic && !(gh.actionDynamic && gh.group !== null && groups.has(gh.group))) return null;
   const words = ['gh', gh.group, gh.action].filter((word) => word !== null).join(' ');
-  return denial(rule, `computed gh commands are refused (${words}). Write the gh command out instead.`);
+  return denial(rule, `computed gh commands are refused (${words}). Write the gh command out instead, with any computed option after the subcommand.`);
 }
 
-/** A GraphQL query field that is computed (`-f query="$(cat q.graphql)"`): like a query from @file. */
+/** A GraphQL query field that is computed (`-f query="$(cat q.graphql)"`, `-F query={owner}...`): like a query from @file. */
 function computedQuery(field: Option): boolean {
   const key = (field.value ?? '').split('=')[0];
   return field.dynamic && (key === 'query' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(key));
@@ -614,18 +739,18 @@ function mergeOrReview(gh: GhCall | null): Denial | null {
   const api = parseApi(gh);
   if (!api) return null;
   if (api.graphql) {
-    const named = api.fields.map((field) => GRAPHQL_MERGE_OR_REVIEW.exec(field.value ?? '')?.[0]).find(Boolean);
+    const named = graphqlCode(api).map((code) => GRAPHQL_MERGE_OR_REVIEW.exec(code)?.[0]).find(Boolean);
     if (named) return denial('R5', `agents don't run ${named} through the GraphQL API. Push your branch and leave merging and reviews to the office.`);
     if (api.fromFile || api.fields.some(computedQuery)) {
-      return denial('R5', 'GraphQL queries from a file or a substitution are refused. Write the query inline with -f query=... instead.');
+      return denial('R5', 'GraphQL queries from a file, a substitution or a gh placeholder ({owner}, {repo}, {branch}) are refused. Write the query inline with -f query=... instead.');
     }
     return null;
   }
-  if (api.method !== 'GET' && api.endpointDynamic) {
-    return denial('R5', `no ${api.method ?? 'computed-method'} request to a computed endpoint (${api.endpoint}). Write the endpoint out instead.`);
+  if (api.method !== 'GET' && (api.endpointDynamic || api.path === null)) {
+    return denial('R5', `no ${api.method ?? 'computed-method'} request to a computed or malformed endpoint (${api.endpoint}). Write the endpoint out, with the owner and repository named, instead.`);
   }
-  if (api.method !== 'GET' && API_MERGE_OR_REVIEW.test(api.endpoint)) {
-    return denial('R5', `no ${api.method ?? 'computed-method'} request to ${api.endpoint} (merges, reviews, refs and file contents). Use git push on your own branch and leave merging and reviews to the office.`);
+  if (api.method !== 'GET' && API_MERGE_OR_REVIEW.test(api.path ?? '')) {
+    return denial('R5', `no ${api.method ?? 'computed-method'} request to ${api.endpoint} (merges, reviews, deployment approvals, commit statuses, refs and file contents). Use git push on your own branch and leave merging and reviews to the office.`);
   }
   return null;
 }
@@ -634,27 +759,51 @@ const GH_SETTINGS: Record<string, ReadonlySet<string>> = {
   release: new Set(['create', 'new', 'edit', 'delete', 'delete-asset', 'upload']),
   workflow: new Set(['run', 'enable', 'disable']),
   repo: new Set(['sync', 'delete', 'rename', 'archive', 'unarchive', 'edit']),
+  'ssh-key': new Set(['add', 'delete']),
+  'gpg-key': new Set(['add', 'delete']),
+};
+/** gh repo's own groups whose next word writes (gh repo deploy-key add). */
+const GH_REPO_SETTINGS: Record<string, ReadonlySet<string>> = {
+  'deploy-key': new Set(['add', 'delete']),
+  autolink: new Set(['create', 'new', 'delete']),
 };
 
 function releaseOrSettings(gh: GhCall | null): Denial | null {
   if (!gh) return null;
   const computed = computedGh(gh, 'R6', new Set(Object.keys(GH_SETTINGS)));
   if (computed) return computed;
-  const actions = gh.group === null ? undefined : GH_SETTINGS[gh.group];
-  if (actions && gh.action !== null && actions.has(gh.action)) {
-    return denial('R6', `agents don't change releases, workflows or the repository (gh ${gh.group} ${gh.action}). Ask the manager instead.`);
+  const actions = own(GH_SETTINGS, gh.group);
+  const subActions = gh.group === 'repo' ? own(GH_REPO_SETTINGS, gh.action) : undefined;
+  const subAction = subActions ? gh.subAction : null;
+  if ((actions && gh.action !== null && actions.has(gh.action)) || (subAction && (subAction.dynamic || subActions?.has(subAction.text)))) {
+    const words = ['gh', gh.group, gh.action, subAction?.text].filter(Boolean).join(' ');
+    return denial('R6', `agents don't change releases, workflows, keys or repository settings (${words}). Ask the manager instead.`);
   }
   const api = parseApi(gh);
-  if (api && !api.graphql && api.method !== 'GET' && API_RELEASE_OR_DISPATCH.test(api.endpoint)) {
+  if (api?.graphql) {
+    const named = graphqlCode(api).map((code) => GRAPHQL_SETTINGS.exec(code)?.[0]).find(Boolean);
+    if (named) return denial('R6', `agents don't run ${named} through the GraphQL API: it changes repository, organization or account settings. Ask the manager instead.`);
+  }
+  if (api && !api.graphql && api.method !== 'GET' && API_RELEASE_OR_DISPATCH.test(api.path ?? '')) {
     return denial('R6', `agents don't create releases or start workflows (${api.endpoint}). Ask the manager instead.`);
+  }
+  if (api && !api.graphql && api.method !== 'GET' && API_SETTINGS.test(api.path ?? '') && !API_SECRETS_OR_VARIABLES.test(api.path ?? '')) {
+    return denial('R6', `agents don't change repository, organization or account settings (${api.endpoint}). Ask the manager instead.`);
   }
   return null;
 }
 
 // ---------- hooks and credentials (R3) ----------
 
-/** Variables nobody sets or removes (D34): the office's hook and credentials live in them. `*` ends a prefix. */
-const GUARDED_VARIABLES: readonly string[] = ['GIT_CONFIG', 'GIT_CONFIG_*', 'GH_CONFIG_DIR', 'GH_TOKEN', 'GITHUB_TOKEN', 'GIT_ASKPASS'];
+/**
+ * Variables nobody sets or removes (D34): the office's hook and credentials live in them, and git and gh find their
+ * global config (aliases, push refspecs) through HOME_VARIABLES (Git for Windows builds HOME from HOMEDRIVE and
+ * HOMEPATH, or USERPROFILE, when it is unset). `*` ends a prefix. Names match in any case: a Windows program reads
+ * them so, and a lowercase `xdg_config_home` exported from Git Bash reaches git.
+ */
+const GUARDED_VARIABLES: readonly string[] = [
+  'GIT_CONFIG', 'GIT_CONFIG_*', 'GH_CONFIG_DIR', 'GH_TOKEN', 'GITHUB_TOKEN', 'GIT_ASKPASS', ...HOME_VARIABLES.split('|'),
+];
 
 function guardedVariable(name: string): boolean {
   if (name === '*') return true; // the whole environment, or a wildcard (shellCommands.ts)
@@ -663,28 +812,76 @@ function guardedVariable(name: string): boolean {
 }
 
 /**
- * core.hooksPath, hook.*, credential helpers, aliases (they rename a subcommand: `-c alias.p=push p` is a push) and
- * includes (an included file can set core.hooksPath); a computed key counts.
+ * core.hooksPath, hook.*, credential helpers, aliases (they rename a subcommand: `-c alias.p=push p` is a push),
+ * includes (an included file can set core.hooksPath), and what a bare `git push` pushes: a remote's push refspecs and
+ * mirror flag, push.default (matching pushes every same-named branch, upstream follows branch.*.merge) and
+ * push.followTags (tags too); a computed key counts.
  */
 function guardedConfigKey(key: string | null): boolean {
   return key === null || key === 'core.hookspath' || key.startsWith('hook.') || key.startsWith('alias.')
-    || key === 'include.path' || /^includeif\..+\.path$/.test(key) || /^credential(\..+)?\.helper$/.test(key);
+    || key === 'include.path' || /^includeif\..+\.path$/.test(key) || /^credential(\..+)?\.helper$/.test(key)
+    || pushConfigKey(key);
 }
+
+function pushConfigKey(key: string): boolean {
+  return /^remote\..+\.(push|mirror)$/.test(key) || key === 'push.default' || key === 'push.followtags';
+}
+
+/** What a guarded key changes, for its denial. */
+function configKeyEffect(key: string | null): string {
+  if (key === 'push.followtags') return 'makes git push send tags too';
+  return key !== null && pushConfigKey(key) ? 'decides what a bare git push sends' : "changes the office's hooks, credentials or commands";
+}
+
+/** Sections guarded keys live in: renaming a section into one of them sets its keys there. */
+const GUARDED_SECTION = /^(?:core|push|alias|include|includeif|hook|credential|remote)(?:\.|$)/;
+
+/** `--mirror`, `--mirror=push` or an abbreviation git takes (`--mi=push`); a fetch mirror (`--mirror=fetch`) pushes nothing. */
+function pushMirror(name: string, value: string | null): boolean {
+  return name.length >= 4 && '--mirror'.startsWith(name) && value !== 'fetch';
+}
+
+const CLONE_VALUED = new Set([
+  '-c', '--config', '-o', '--origin', '-b', '--branch', '-u', '--upload-pack', '--reference', '--reference-if-able',
+  '--depth', '--shallow-since', '--shallow-exclude', '--separate-git-dir', '-j', '--jobs', '--template', '--filter',
+  '--server-option', '--bundle-uri', '--revision', '--ref-format',
+]);
+
+/** gh actions that change what a gh command does or which login gh uses. */
+const GH_CONFIG_CHANGES: Record<string, ReadonlySet<string>> = {
+  alias: new Set(['set', 'import']),
+  auth: new Set(['login', 'logout', 'refresh', 'setup-git', 'switch']),
+};
 
 const CONFIG_SUBCOMMANDS = new Set(['set', 'unset', 'get', 'list', 'rename-section', 'remove-section', 'edit']);
 
-/** The key a `git config` call writes, lowercased (null when computed); undefined when it only reads or names none. */
-function configWriteKey(git: GitCall): string | null | undefined {
-  if (git.subcommand !== 'config' || getsConfig(git.args)) return undefined;
-  const positionals: number[] = [];
-  for (let index = 0; index < git.args.length; index += 1) {
-    const arg = git.args[index];
-    if (!arg.startsWith('-')) positionals.push(index);
-    else if (!arg.includes('=') && CONFIG_VALUED.has(arg)) index += 1;
-  }
-  const keyIndex = CONFIG_SUBCOMMANDS.has(git.args[positionals[0]] ?? '') ? positionals[1] : positionals[0];
-  if (keyIndex === undefined) return undefined;
-  return git.dynamic[keyIndex] ? null : git.args[keyIndex].toLowerCase();
+interface ConfigWrite {
+  /** It opens the config in an editor (`edit`, `-e` in a cluster too, `--edit` or an abbreviation). */
+  edit: boolean;
+  /** rename-section or remove-section: names are section names. */
+  sections: 'rename-section' | 'remove-section' | null;
+  /** Lowercased, null when computed: the key, or the sections. */
+  names: (string | null)[];
+}
+
+/**
+ * What a `git config` call that writes changes; null for one that reads. An option git config takes that this
+ * doesn't know could hide which word is the key, so then every written-out word counts as one.
+ */
+function configWrite(git: GitCall): ConfigWrite | null {
+  if (git.subcommand !== 'config' || getsConfig(git.args)) return null;
+  const { options, positionals } = readArguments(git.args, git.dynamic, CONFIG_VALUED);
+  const named = positionals[0] && !positionals[0].dynamic && CONFIG_SUBCOMMANDS.has(positionals[0].text) ? positionals.shift() : undefined;
+  const optionNamed = (full: string): boolean => options.some((option) => option.name === full || longOption(option.name, full));
+  const name = (word: Positional): string | null => (word.dynamic ? null : word.text.toLowerCase());
+  const edit = named?.text === 'edit' || options.some((option) => option.name === '-e') || optionNamed('--edit');
+  let sections: ConfigWrite['sections'] = null;
+  if (named?.text === 'rename-section' || optionNamed('--rename-section')) sections = 'rename-section';
+  else if (named?.text === 'remove-section' || optionNamed('--remove-section')) sections = 'remove-section';
+  if (sections) return { edit, sections, names: positionals.slice(0, sections === 'rename-section' ? 2 : 1).map(name) };
+  const unknownOption = options.some((option) => !CONFIG_WRITE_FLAGS.has(option.name) && !CONFIG_VALUED.has(option.name));
+  const words = unknownOption ? positionals.filter((word, order) => order === 0 || !word.dynamic) : positionals.slice(0, 1);
+  return { edit, sections, names: words.map(name) };
 }
 
 /** `--no-verify` or an abbreviation git accepts (`--no-verif`). */
@@ -699,7 +896,7 @@ function bypass(command: ShellCommand, git: GitCall | null, gh: GhCall | null): 
     return denial('R3', "don't clear the environment or change it by wildcard (env -i, exec -c, sudo without -E, Env:*): the office sets git's and gh's hooks and credentials there. Run the command without it (sudo -E keeps it).");
   }
   if (variable !== undefined) {
-    return denial('R3', `don't set or remove ${variable}: the office sets git's and gh's hooks and credentials. Run the command without changing it.`);
+    return denial('R3', `don't set or remove ${variable}: git and gh find the office's hooks, credentials and settings through it. Run the command without changing it.`);
   }
   if (git) {
     if (git.subcommand === 'send-pack' || git.subcommand === 'http-push') {
@@ -707,14 +904,44 @@ function bypass(command: ShellCommand, git: GitCall | null, gh: GhCall | null): 
     }
     const key = git.configKeys.find(guardedConfigKey);
     if (key !== undefined) {
-      return denial('R3', `git -c ${key ?? '(computed)'} changes the office's hooks, credentials or commands. Run git without it.`);
+      return denial('R3', `git -c ${key ?? '(computed)'} ${configKeyEffect(key)}. Run git without it.`);
     }
-    const written = configWriteKey(git);
-    if (written !== undefined && guardedConfigKey(written)) {
-      return denial('R3', `git config ${written ?? '(computed)'} changes the office's hooks, credentials or commands. Leave that setting alone.`);
+    const written = configWrite(git);
+    if (written?.edit) {
+      return denial('R3', 'git config --edit can change any setting, the office\'s hooks and credentials too. Set the one key you need with git config <key> <value>.');
     }
-    const commitNoVerify = git.subcommand === 'commit' && readArguments(git.args, git.dynamic, COMMIT_VALUED, COMMIT_ATTACHED).options.some((option) => option.name === '-n');
-    if (git.args.some(noVerify) || commitNoVerify) {
+    const section = written?.sections ? written.names.find((name) => name === null || GUARDED_SECTION.test(name)) : undefined;
+    if (section !== undefined) {
+      return denial('R3', `git config ${written?.sections} ${section ?? '(computed)'} moves or removes settings in a section the office guards. Leave that section alone.`);
+    }
+    const writtenKey = written?.sections ? undefined : written?.names.find(guardedConfigKey);
+    if (writtenKey !== undefined) {
+      return denial('R3', `git config ${writtenKey ?? '(computed)'} ${configKeyEffect(writtenKey)}. Leave that setting alone.`);
+    }
+    const remoteAdd = git.subcommand === 'remote' && git.args.find((arg) => !arg.startsWith('-')) === 'add';
+    if (remoteAdd && git.args.some((arg) => arg.startsWith('--') && pushMirror(arg.split('=')[0], arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : null))) {
+      return denial('R3', 'git remote add --mirror makes every push a mirror push. Add the remote without it (--mirror=fetch is fine).');
+    }
+    if (git.subcommand === 'clone') {
+      // git takes an abbreviation of a long option: --conf is --config.
+      const args = git.args.map((arg) => (longOption(arg, '--config') ? `--config${arg.slice(arg.split('=')[0].length)}` : arg));
+      const { options } = readArguments(args, git.dynamic, CLONE_VALUED);
+      const cloneKey = options
+        .filter((option) => option.name === '-c' || option.name === '--config')
+        .map((option) => (option.dynamic || option.value === null ? null : option.value.split('=')[0].toLowerCase()))
+        .find(guardedConfigKey);
+      if (cloneKey !== undefined) {
+        return denial('R3', `git clone -c ${cloneKey ?? '(computed)'} ${configKeyEffect(cloneKey)}. Clone without it.`);
+      }
+      if (options.some((option) => pushMirror(option.name, null))) {
+        return denial('R3', 'git clone --mirror makes every push from the clone a mirror push. Clone without it.');
+      }
+    }
+    // Options only: a value (`commit -m '--no-verify'`) or a path after `--` isn't one.
+    const commit = git.subcommand === 'commit';
+    const valued = own(GIT_VALUED, git.subcommand) ?? new Set<string>();
+    const { options } = readArguments(git.args, git.dynamic, valued, commit ? COMMIT_ATTACHED : new Set());
+    if (options.some((option) => noVerify(option.name) || (commit && option.name === '-n'))) {
       return denial('R3', '--no-verify skips the hooks. Run the command without it and fix what the hook reports.');
     }
     const first = git.args[0];
@@ -728,6 +955,12 @@ function bypass(command: ShellCommand, git: GitCall | null, gh: GhCall | null): 
   if (gh) {
     if (gh.rest.includes('--no-verify')) {
       return denial('R3', '--no-verify skips the hooks. Run the command without it and fix what the hook reports.');
+    }
+    const changes = own(GH_CONFIG_CHANGES, gh.group);
+    if (changes && gh.action !== null && (gh.actionDynamic || changes.has(gh.action))) {
+      return denial('R3', gh.group === 'alias'
+        ? `agents don't set gh aliases (gh alias ${gh.action}): an alias renames a command, like git's alias.*. Run the gh command itself.`
+        : `agents don't change gh's login (gh auth ${gh.action}). Use gh as it is set up for you.`);
     }
     const showsToken = gh.action === 'status' && readArguments(gh.rest, gh.restDynamic, AUTH_STATUS_VALUED).options.some((option) => option.name === '-t' || option.name === '--show-token');
     // gh auth git-credential get prints the token too, like git credential fill.
@@ -744,6 +977,15 @@ const COMMIT_VALUED = new Set([
 ]);
 /** -S[<keyid>] and -u[<mode>]: an optional value, only ever attached (--gpg-sign and --untracked-files take =). */
 const COMMIT_ATTACHED = new Set(['-S', '-u']);
+/**
+ * The options taking a value, for the subcommands --no-verify skips hooks in. Other subcommands read none, so a value
+ * can't hide the flag (rebase -m and am -m take none).
+ */
+const GIT_VALUED: Record<string, ReadonlySet<string>> = {
+  commit: COMMIT_VALUED,
+  push: PUSH_VALUED,
+  merge: new Set(['-m', '--message', '-F', '--file', '-s', '--strategy', '-X', '--strategy-option', '--into-name']),
+};
 const AUTH_STATUS_VALUED = new Set(['-h', '--hostname']);
 
 // ---------- tester ----------
@@ -763,7 +1005,7 @@ function testerRules(git: GitCall | null, gh: GhCall | null): Denial | null {
     return denial('tester', `testers don't ${git.subcommandDynamic ? 'run computed git commands' : git.subcommand}. Leave changes to the builder and put what you found in your QA verdict instead.`);
   }
   if (!gh) return null;
-  const writes = gh.group === null ? undefined : TESTER_GH_WRITES[gh.group];
+  const writes = own(TESTER_GH_WRITES, gh.group);
   if (writes === 'all' || (writes && gh.action !== null && (gh.actionDynamic || writes.has(gh.action)))) {
     const words = ['gh', gh.group, gh.action].filter(Boolean).join(' ');
     return denial('tester', `testers leave GitHub alone (${words}). Put what you found in your QA verdict instead.`);
@@ -772,7 +1014,7 @@ function testerRules(git: GitCall | null, gh: GhCall | null): Denial | null {
   if (!api) return null;
   if (api.graphql) {
     const unknown = api.fromFile || api.fields.some((field) => field.dynamic);
-    if (unknown || api.fields.some((field) => /\bmutation\b/i.test(field.value ?? ''))) {
+    if (unknown || graphqlCode(api).some((code) => /\bmutation\b/i.test(code))) {
       return denial('tester', 'testers run no GraphQL mutations. Read with a plain query and put what you found in your QA verdict instead.');
     }
     return null;
@@ -893,8 +1135,13 @@ const CONFIG_FLAGS = new Set([
   '--bool', '--int', '--path', '--bool-or-int', '--expiry-date', '--all', '--regexp', '--fixed-value', '--no-type',
   '--type', '--default', '--file', '-f', '--blob', '--url',
 ]);
-const CONFIG_VALUED = new Set(['--type', '--default', '--file', '-f', '--blob', '--url']);
+const CONFIG_VALUED = new Set(['--type', '--default', '--file', '-f', '--blob', '--url', '--comment', '--value']);
 const CONFIG_GET_MODE = new Set(['--get', '--get-all', '--get-regexp', '--get-urlmatch', '--list', '-l']);
+/** git config's options that take no value, written in full; an abbreviation or any other option counts as unknown. */
+const CONFIG_WRITE_FLAGS = new Set([
+  ...[...CONFIG_FLAGS].filter((flag) => !CONFIG_VALUED.has(flag)),
+  '--add', '--replace-all', '--unset', '--unset-all', '--rename-section', '--remove-section', '--edit', '-e', '--append',
+]);
 
 /** git config that only reads: `get` or `list`, a --get or --list mode, or one key name. */
 function getsConfig(args: string[]): boolean {

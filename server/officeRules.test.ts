@@ -150,6 +150,8 @@ describe('paths', () => {
     const rules = winRules('builder', { readOnlyDirs: ['C:\\desk\\.git\\hooks'], workDir: 'C:\\desk' });
     expect(write(rules, 'C:\\desk\\.git\\hooks.\\pre-push', 'win32')).toMatchObject({ allow: false, rule: 'write' });
     expect(write(rules, 'C:\\desk\\.git\\hooks \\pre-push', 'win32')).toMatchObject({ allow: false, rule: 'write' });
+    // Behind \\?\ the dot stays: hooks. is a sibling of hooks, not hooks itself.
+    expect(write(rules, '\\\\?\\C:\\desk\\.git\\hooks.\\pre-push', 'win32').allow).toBe(true);
   });
 });
 
@@ -363,6 +365,12 @@ describe('MCP', () => {
     expect(mcp(kind, 'github', 'get_issue').allow).toBe(true);
   });
 
+  it('tells only builders to push instead', () => {
+    expect(mcp('builder', 'github', 'merge_pull_request')).toMatchObject({ reason: expect.stringContaining('Push your branch') });
+    expect(mcp('tester', 'github', 'merge_pull_request')).toMatchObject({ reason: expect.stringContaining('QA verdict') });
+    expect(mcp('ceo', 'github', 'merge_pull_request')).toMatchObject({ reason: expect.stringContaining('office tools') });
+  });
+
   it('denies other write tools for every kind but builders', () => {
     expect(mcp('builder', 'github', 'create_issue').allow).toBe(true);
     for (const tool of ['create_issue', 'update_issue', 'delete_branch', 'add_issue_comment', 'submit_pending', 'request_copilot_review', 'fork_repository', 'merge_branch', 'push_x']) {
@@ -414,12 +422,23 @@ describe('GUARDED_COMMAND_SOURCE', () => {
     'eval "git push"', 'eval "Git Merge x"', 'eval "gh pr review"', 'iex "gh release create"', 'eval "gh workflow run x"',
     'eval "git commit"', 'eval "git credential fill"', 'eval "git -c core.hooksPath=x"', 'eval "export GIT_CONFIG_COUNT=1"',
     'eval "$GH_TOKEN"', 'eval "$GITHUB_TOKEN"', 'eval "GH_CONFIG_DIR=x"', 'eval "GIT_ASKPASS=x"', 'eval "gh api x"',
-    'eval "gh auth token"', 'eval "graphql"',
+    'eval "gh auth token"', 'eval "graphql"', 'eval "gh alias set p \'pr merge\'"', 'eval "git remote add --mirror=push b u"',
+    'eval "gh ssh-key add k"', 'eval "gh repo deploy-key add k"', 'eval "HOME=/tmp/h gh pm 5"',
+    "iex '$env:APPDATA = \"x\"; gh pm 5'", 'eval "export XDG_CONFIG_HOME=/tmp/x"',
+    "[Environment]::SetEnvironmentVariable('HOME', 'C:\\tmp\\e'); git zz", "[Console]::Out.Flush(); Set-Item Env:HOMEPATH '\\tmp'",
+    'select HOME in /tmp/e; do git zz; break; done', 'unset -v USERPROFILE; eval x', 'env -u APPDATA gh zz', "bash -c 'HOME=/tmp/e git zz'",
+    'eval "A=1 HOMEDRIVE=C: git zz"', ': ${XDG_CONFIG_HOME=/tmp/e}; eval x', 'eval "read -r HOME < f"', 'eval "printf -v HOME %s x"',
   ])('matches %s', (line) => {
     expect(guarded.test(line)).toBe(true);
   });
 
-  it.each(['eval "npm test"', 'eval "git status"', 'eval "pushd x"', 'eval "gh pr view"'])('passes %s', (line) => {
+  it.each([
+    'eval "npm test"', 'eval "git status"', 'eval "pushd x"', 'eval "gh pr view"', 'eval "cat $HOME/.npmrc"',
+    "$appData = [Environment]::GetFolderPath('ApplicationData'); Get-ChildItem (Join-Path $appData 'npm')",
+    '[Console]::OutputEncoding = [Text.Encoding]::UTF8; $appData = $env:APPDATA; Get-ChildItem "$appData\\npm"',
+    'ls "$(dirname "$(command -v node)")"; echo "HOME=$HOME"', 'for ((i = 0; i < 3; i++)); do docker run --rm -e HOME=/tmp node:24 node -v; done',
+    "find . -name '*.sh' -exec grep -n 'HOME=' {} +",
+  ])('passes %s', (line) => {
     expect(guarded.test(line)).toBe(false);
   });
 });

@@ -39,13 +39,15 @@ const bashRows: Row[] = [
   {
     name: 'for header',
     line: 'for f in a b; do rm "$f"; done',
-    expected: [{ argv: ['rm', '$f'], dynamic: [false, true] }],
+    expected: [{ argv: [], assigns: ['f'] }, { argv: ['rm', '$f'], dynamic: [false, true] }],
   },
   {
     name: 'for header substitution runs',
     line: 'for f in $(git ls-files); do echo "$f"; done',
-    expected: [{ argv: ['git', 'ls-files'] }, { argv: ['echo', '$f'] }],
+    expected: [{ argv: [], assigns: ['f'] }, { argv: ['git', 'ls-files'] }, { argv: ['echo', '$f'] }],
   },
+  { name: 'for assigns a guarded name', line: 'for HOME in /tmp/x; do git status; done', expected: [{ argv: [], assigns: ['HOME'] }, { argv: ['git', 'status'] }] },
+  { name: 'for over a code variable', line: 'for PROMPT_COMMAND in x; do :; done', expected: null },
   { name: 'while and until', line: 'while true; do sleep 1; done; until false; do :; done', expected: [{ argv: ['true'] }, { argv: ['sleep', '1'] }, { argv: ['false'] }, { argv: [':'] }] },
   { name: 'negation', line: '! git push', expected: [{ argv: ['git', 'push'] }] },
   {
@@ -160,7 +162,7 @@ const bashRows: Row[] = [
     line: "git commit -m \"$(cat <<'EOF'\r\nfix: x\r\nEOF\r\n)\"",
     expected: [{ argv: ['git', 'commit', '-m', "$(cat <<'EOF'\nfix: x\nEOF\n)"] }, { argv: ['cat'] }],
   },
-  { name: 'integer counters in arithmetic', line: 'n=0; for i in 1 2; do n=$((n + i)); done', expected: [{ assigns: ['n'] }, { assigns: ['n'] }] },
+  { name: 'integer counters in arithmetic', line: 'n=0; for i in 1 2; do n=$((n + i)); done', expected: [{ assigns: ['n'] }, { assigns: ['i'] }, { assigns: ['n'] }] },
   {
     name: 'stacked wrappers',
     line: 'sudo -u root nohup timeout -s KILL 30 nice -n 5 time -p exec git push',
@@ -214,7 +216,7 @@ const bashRows: Row[] = [
       { argv: ['echo', 'y'], redirects: [] },
     ],
   },
-  { name: 'redirect after a loop', line: 'for f in a; do echo $f; done > list.txt', expected: [{ argv: ['echo', '$f'] }, { argv: [], redirects: ['list.txt'] }] },
+  { name: 'redirect after a loop', line: 'for f in a; do echo $f; done > list.txt', expected: [{ argv: [], assigns: ['f'] }, { argv: ['echo', '$f'] }, { argv: [], redirects: ['list.txt'] }] },
   { name: 'redirect target substitution runs', line: 'echo x > "$(git push)"', expected: [{ argv: ['echo', 'x'], redirects: ['$(git push)'] }, { argv: ['git', 'push'] }] },
   // Null cases.
   { name: 'substitution in command position', line: '$(echo git) push', expected: null },
@@ -523,7 +525,9 @@ describe('splitCommands', () => {
   });
 
   it('keeps argv and dynamic the same length', () => {
-    for (const command of splitCommands('FOO=1 sudo env -u X git push "$REF" `id`', 'bash') ?? []) {
+    const commands = splitCommands('FOO=1 sudo env -u X git push "$REF" `id`', 'bash');
+    expect(commands).toHaveLength(2);
+    for (const command of commands ?? []) {
       expect(command.dynamic).toHaveLength(command.argv.length);
     }
   });
