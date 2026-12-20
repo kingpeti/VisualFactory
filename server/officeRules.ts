@@ -891,6 +891,7 @@ const GRAPHQL_SETTINGS = new RegExp(
  * in a comment or a # in a string can't hide what follows. A string left open ends at its line (GitHub refuses the
  * query anyway), which keeps the pass linear. Operation and fragment names go too (`query updateRepository { viewer }`
  * is a read): GitHub has no field called query, mutation, subscription or fragment, so the word after one is a name.
+ * So do aliases and argument names, the names before a colon (`{ updateRepository: viewer { login } }` selects viewer).
  */
 function graphqlCode(api: ApiCall): string[] {
   return api.fields
@@ -898,7 +899,8 @@ function graphqlCode(api: ApiCall): string[] {
     .filter((value) => value.split('=')[0] === 'query')
     .map((value) => value.slice('query='.length)
       .replace(/"""(?:[^"\\]|\\"""|\\(?!""")|"(?!""))*(?:"""|$)|"(?:[^"\\\n\r]|\\.)*"?|#[^\n\r]*/g, ' ')
-      .replace(/\b(query|mutation|subscription|fragment)\s+(?!on\b)[_A-Za-z]\w*|\.\.\.\s*(?!on\b)[_A-Za-z]\w*/g, '$1 '));
+      .replace(/\b(query|mutation|subscription|fragment)\s+(?!on\b)[_A-Za-z]\w*|\.\.\.\s*(?!on\b)[_A-Za-z]\w*/g, '$1 ')
+      .replace(/\b[_A-Za-z]\w*\s*:/g, ' '));
 }
 
 /** `gh pr merge` with a word computed: no later guard covers gh, so a computed group or pr action counts as a merge. */
@@ -1057,6 +1059,8 @@ interface ConfigCall {
   /** set, get, ...: only ever the first word. */
   subcommand: string | null;
   options: Option[];
+  /** An option word or value is computed: it may split into more words, a key among them (`--file $V x`). */
+  computedOption: boolean;
   /** The key (or sections) and the values after it. */
   words: Positional[];
 }
@@ -1081,7 +1085,8 @@ function configCall(git: GitCall): ConfigCall {
   const dynamic = git.dynamic.slice(leading);
   const subcommand = !leading && args.length > 0 && !dynamic[0] && CONFIG_SUBCOMMANDS.has(args[0]) ? args[0] : null;
   const options: Option[] = [];
-  let index = subcommand === null ? 0 : 1;
+  const start = subcommand === null ? 0 : 1;
+  let index = start;
   while (index < args.length && args[index].startsWith('-') && args[index] !== '-') {
     if (args[index] === '--') {
       index += 1;
@@ -1091,7 +1096,12 @@ function configCall(git: GitCall): ConfigCall {
     options.push(...read.options);
     index = read.next;
   }
-  return { subcommand, options, words: args.slice(index).map((text, offset) => ({ text, dynamic: dynamic[index + offset] })) };
+  return {
+    subcommand,
+    options,
+    computedOption: dynamic.slice(start, index).some(Boolean),
+    words: args.slice(index).map((text, offset) => ({ text, dynamic: dynamic[index + offset] })),
+  };
 }
 
 /** An option git config has; one with a computed value isn't known, as git takes the next word when it's empty. */
@@ -1103,9 +1113,14 @@ function knownConfigOption(option: Option): boolean {
 /** git config that only reads: get or list, or with options all known, a get or list mode or the key alone. */
 function readsConfig(call: ConfigCall): boolean {
   if (call.subcommand === 'get' || call.subcommand === 'list') return true;
-  if (call.subcommand !== null || !call.options.every(knownConfigOption)) return false;
+  if (call.subcommand !== null) return false;
   const names = call.options.map((option) => option.name);
   if (names.some((name) => CONFIG_WRITES.has(name))) return false;
+  // A get or list mode read before any computed or unknown option stays one: git refuses a second mode. A computed
+  // word before it could swallow it as a value or end the options with -- (`--file $V --get`).
+  const mode = names.findIndex((name) => CONFIG_READS.has(name));
+  if (mode >= 0 && call.options.slice(0, mode).every((option) => !option.dynamic && knownConfigOption(option))) return true;
+  if (!call.options.every(knownConfigOption)) return false;
   if (names.some((name) => CONFIG_READS.has(name))) return true;
   // A key alone is a read; a computed one may split into a key and a value (`git config core.$X`).
   return call.words.length <= 1 && !call.words[0]?.dynamic && (call.words[0]?.text ?? '.').includes('.');
@@ -1137,7 +1152,7 @@ function configWrite(git: GitCall): ConfigWrite | null {
   if (call.options.every(knownConfigOption)) {
     return { edit, sections, names: call.words.slice(0, sections === 'rename-section' ? 2 : 1).map(name) };
   }
-  return { edit, sections, names: call.words.map(name) };
+  return { edit, sections, names: [...(call.computedOption ? [null] : []), ...call.words.map(name)] };
 }
 
 /** `--no-verify` or an abbreviation git accepts (`--no-verif`). */
@@ -1149,7 +1164,7 @@ function noVerify(arg: string): boolean {
 function bypass(command: ShellCommand, git: GitCall | null, gh: GhCall | null): Denial | null {
   const variable = [...command.assigns, ...command.unsets].find(guardedVariable);
   if (variable === '*') {
-    return denial('R3', "don't clear the environment or change it by wildcard (env -i, exec -c, sudo without -E, Env:*): the office sets git's and gh's hooks and credentials there. Run the command without it (sudo -E keeps it).");
+    return denial('R3', "don't clear the environment or change it by wildcard or computed name (env -i, exec -c, sudo without -E, Env:*, set !X!=1): the office sets git's and gh's hooks and credentials there. Run the command without it (sudo -E keeps it).");
   }
   if (variable !== undefined) {
     return denial('R3', `don't set or remove ${variable}: git and gh find the office's hooks, credentials and settings through it. Run the command without changing it.`);

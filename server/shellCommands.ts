@@ -379,15 +379,21 @@ function environmentChanges(
   }
   if (dialect === 'cmd') {
     if (name !== 'set') return;
-    // A switch may carry what follows it: set /aHOME=5 is set /a HOME=5.
-    const switched = args.flatMap((arg) => (/^\/[ap]./is.test(arg.text)
-      ? [{ ...arg, text: arg.text.slice(0, 2) }, { ...arg, text: arg.text.slice(2) }]
-      : [arg]));
-    const words = switched.filter((arg) => !/^\/[ap]$/i.test(arg.text));
+    // set skips blanks first (space, tab, VT, FF, a caret-escaped space; not ""), and only there reads a /a or /p switch,
+    // which may carry what follows it: set /aHOME=5 is set /a HOME=5, while the /a in set X=1 /a is value text.
+    const start = args.findIndex((arg) => !/^[ \t\v\f]*$/.test(arg.text) || arg.raw.includes('"'));
+    const rest = start < 0 ? [] : [{ ...args[start], text: args[start].text.replace(/^[ \t\v\f]+/, '') }, ...args.slice(start + 1)];
+    const switchWord = rest.length > 0 ? /^\/([ap])(.*)$/is.exec(rest[0].text) : null;
+    const words = switchWord ? [...(switchWord[2] ? [{ ...rest[0], text: switchWord[2] }] : []), ...rest.slice(1)] : rest;
     const values = words.map((word) => word.text);
-    // set /a evaluates arithmetic, which can assign several variables (set /a X=1,Y+=2).
-    if (switched.some((arg) => /^\/a$/i.test(arg.text))) {
-      assigns.push(...arithmeticAssigns(values.join(' ')));
+    // A computed word may expand to blanks, a switch or NAME=value (set !E! /a HOME=5, set !X! with X=HOME=5).
+    if ((rest[0]?.dynamic && !rest[0].text.includes('=')) || (words[0]?.dynamic && !values[0].includes('='))) {
+      assigns.push('*');
+      return;
+    }
+    // set /a evaluates arithmetic, which can assign several variables (set /a X=1,Y+=2), any of them through a computed word.
+    if (switchWord?.[1].toLowerCase() === 'a') {
+      assigns.push(...(words.some((word) => word.dynamic) ? ['*'] : arithmeticAssigns(values.join(' '))));
       return;
     }
     const equals = values[0]?.indexOf('=') ?? -1;
@@ -395,7 +401,7 @@ function environmentChanges(
     const variable = values[0].slice(0, equals).trim();
     const value = [values[0].slice(equals + 1), ...values.slice(1)].join(' ').trim();
     // set !X!=1 under delayed expansion names the variable X holds.
-    (value === '' && values.length === switched.length ? unsets : assigns).push(words[0].dynamic && /[%!]/.test(variable) ? '*' : variable);
+    (value === '' && !switchWord ? unsets : assigns).push(words[0].dynamic && /[%!]/.test(variable) ? '*' : variable);
     return;
   }
   if (POWERSHELL_DRIVES.has(name)) unreadable(); // a drive of its own on the Environment provider

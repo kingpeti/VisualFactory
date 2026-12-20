@@ -486,6 +486,18 @@ export const OFFICE_RULE_SAMPLES: OfficeRuleSample[] = [
   // A computed --file may be empty and shift the key, whatever the key is: fail closed, with a reason that says so.
   { command: 'git config -f "$cfg" user.email "$EMAIL"', shell: 'bash', kind: 'builder', allow: false, rule: 'R3' },
   { command: 'git config -f /tmp/test.gitconfig user.email "$EMAIL"', shell: 'bash', kind: 'builder', allow: true },
+  // A computed option word or value may split into the key: V='.git/config core.hooksPath', X='f .git/config core.hooksPath'.
+  { command: 'git config --file $V x', shell: 'bash', kind: 'builder', allow: false, rule: 'R3' },
+  { command: 'git config -$X x', shell: 'bash', kind: 'builder', allow: false, rule: 'R3' },
+  { command: 'git config --$X x', shell: 'bash', kind: 'builder', allow: false, rule: 'R3' },
+  { command: 'git config --file "$F" --get core.editor', shell: 'bash', kind: 'builder', allow: false, rule: 'R3' },
+  { command: 'git config --$X --get core.hooksPath x', shell: 'bash', kind: 'builder', allow: false, rule: 'R3' },
+  // A get or list mode first stays a read: git refuses a second mode.
+  { command: 'git config --get --file $V core.editor', shell: 'bash', kind: 'builder', allow: true },
+  { command: 'git config --list --file "$F"', shell: 'bash', kind: 'builder', allow: true },
+  // set skips leading blanks, and a computed word there may expand to anything.
+  { command: 'cmd /c "set ^  /a HOME=5& git status"', shell: 'bash', kind: 'builder', allow: false, rule: 'R3' },
+  { command: 'cmd //d //v:on //c "set E= & set !E! /a HOME=5& git status"', shell: 'bash', kind: 'builder', allow: false, rule: 'R3' },
   // A shell named by a variable runs its -c string too; npm's start is no Start-Process.
   { command: "$SHELL -c 'HOME=/tmp/h git status'", shell: 'bash', kind: 'builder', allow: false, rule: 'R3' },
   { command: 'cmd /c "call set/a HOME=5& git status"', shell: 'bash', kind: 'tester', allow: false, rule: 'tester' },
@@ -519,6 +531,12 @@ export const OFFICE_RULE_SAMPLES: OfficeRuleSample[] = [
   { command: `gh api graphql -f query='{ repository(owner: "o", name: "r") { viewerCanUpdateTopics } }'`, shell: 'bash', kind: 'builder', allow: true },
   { command: "gh api graphql -f query='mutation { ...M } fragment M on Mutation { mergePullRequest(input: {}) { clientMutationId } }'", shell: 'bash', kind: 'builder', allow: false, rule: 'R5' },
   { command: "gh api graphql -f query='mutation mergePullRequest { updateTopics(input: {}) { clientMutationId } }'", shell: 'bash', kind: 'builder', allow: false, rule: 'R6' },
+  // An alias names no field: the field after it does.
+  { command: "gh api graphql -f query='query { updateRepository: viewer { login } }'", shell: 'bash', kind: 'builder', allow: true },
+  { command: "gh api graphql -f query='query { mutation : viewer { login } }'", shell: 'bash', kind: 'tester', allow: true },
+  { command: "gh api graphql -f query='mutation { viewer: mergePullRequest(input: {}) { clientMutationId } }'", shell: 'bash', kind: 'builder', allow: false, rule: 'R5' },
+  { command: "gh api graphql -f query='mutation { login: updateRepository(input: {}) { clientMutationId } }'", shell: 'bash', kind: 'builder', allow: false, rule: 'R6' },
+  { command: "gh api graphql -f query='mutation { viewer: addComment(input: {}) { clientMutationId } }'", shell: 'bash', kind: 'tester', allow: false, rule: 'tester' },
   { command: "gh api graphql -f query='mutation { createLinkedBranch(input: {}) { linkedBranch { id } } }'", shell: 'bash', kind: 'builder', allow: false, rule: 'R5' },
   { command: "gh api graphql -f query='mutation { updateTopics(input: {}) { clientMutationId } }'", shell: 'bash', kind: 'builder', allow: false, rule: 'R6' },
   { command: "gh api graphql -f query='mutation { removeEnterpriseAdmin(input: {}) { clientMutationId } }'", shell: 'bash', kind: 'builder', allow: false, rule: 'R6' },
