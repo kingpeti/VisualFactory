@@ -12,6 +12,7 @@ import {
   rulesFor,
   sessionRules,
   type ToolCall,
+  UNREADABLE_LINE_LIMIT,
   type Verdict,
 } from './officeRules.ts';
 import { OFFICE_RULE_SAMPLES } from './officeRules.samples.ts';
@@ -428,6 +429,53 @@ describe('GUARDED_COMMAND_SOURCE', () => {
     "[Environment]::SetEnvironmentVariable('HOME', 'C:\\tmp\\e'); git zz", "[Console]::Out.Flush(); Set-Item Env:HOMEPATH '\\tmp'",
     'select HOME in /tmp/e; do git zz; break; done', 'unset -v USERPROFILE; eval x', 'env -u APPDATA gh zz', "bash -c 'HOME=/tmp/e git zz'",
     'eval "A=1 HOMEDRIVE=C: git zz"', ': ${XDG_CONFIG_HOME=/tmp/e}; eval x', 'eval "read -r HOME < f"', 'eval "printf -v HOME %s x"',
+    'case x in x) HOME=/tmp/x git p;; esac', 'coproc HOME=/tmp/x git p', 'if HOME=/tmp/x git p; then :; fi; eval :',
+    '! HOME=/tmp/x git p; eval :', 'time HOME=/tmp/x git p; eval :', 'env --debug HOME=/tmp/x git p; eval :',
+    'env -- HOME=/tmp/x git p; eval :', 'export -- HOME=/tmp/x; git p; eval :', 'bash -lc "HOME=/tmp/x git p"; eval :',
+    "bash -c $'HOME=/tmp/x git p'; eval :", 'x=`HOME=/tmp/x git p`; eval :', 'set -a; : ${XDG_CONFIG_HOME:=/tmp/x}; git p; eval :',
+    'cmd /c "set/p HOME=<x.txt&& git p"', "Set-Item Env:/HOME C:\\x; git p; iex x", "Set-Item Environment::HOME 'C:\\x'; git p; iex x",
+    'Rename-Item Env:FOO -NewName HOME; git p; iex x', "$psi.EnvironmentVariables['HOME'] = 'C:\\x'; [Diagnostics.Process]::Start($psi)",
+    "$psi.Environment['USERPROFILE'] = 'C:\\x'; [Diagnostics.Process]::Start($psi)",
+    `eval 'unset "HOME"'`, `eval "env -u 'HOME' git p"`, `eval "read -r 'HOME' < f"`, `eval "printf -v 'HOME' %s x"`,
+    // More than 8 prefix words match rather than pass; values are read as bash reads them.
+    'A=1 B=1 C=1 D=1 E=1 F=1 G=1 H=1 I=1 J=1 HOME=/x git p; eval :', 'env -i -i -i -i -i -i -i -i -i HOME=/x git p; eval :',
+    'unset a b c d e f g h i HOME; eval :', 'env a b c d e f g h i -u HOME git p; eval :', 'read -r a b c d e f g h i HOME < f; eval :',
+    "A='x y' HOME=/z git p; eval :", 'A=$(id)x HOME=/z git p; eval :', 'A=${X:-(} HOME=/z git p; eval :', ': ${HOME:=/tmp/e}; eval x',
+    // Quoted option values, brace expansion, redirects and option values before the name, any parameter order.
+    `read -r -d ';' HOME < f; git q; eval "$Y"`, 'read -p "Dir (x): " HOME < f; git q; eval "$Y"', 'env -C "$(pwd)" -u HOME git q; eval "$Y"',
+    'export {HOME=/tmp/h,A=1}; git q; eval "$Y"', 'env {A=1,HOME=/tmp/h} git q; eval "$Y"', '</dev/null HOME=/tmp/h git q; eval "$Y"',
+    '2>&1 HOME=/x git p; eval :', 'env -u FOO HOME=/tmp/h git q; eval "$Y"', 'sudo -u root HOME=/x git p; eval :',
+    'export HOME"=/tmp/h"; git q; eval "$Y"', "Start-Process git -ArgumentList q -Environment @{HOME='C:\\x'}",
+    "$p = @{FilePath='git'; Environment=@{HOME='x'}}; Start-Process @p", 'Rename-Item -NewName HOME -Path Env:XFAKE; git q; iex $y',
+    'rni Env:XFAKE -Force -N HOME; git q; iex $y', "$psi.Environment.HOME = 'x'; [Diagnostics.Process]::Start($psi)",
+    'echo x\\\\; HOME=/x git p; eval :', 'A=$(date +%s) HOME=/x git p; eval :', 'A="$(git rev-parse HEAD)" HOME=/x git p; eval :',
+    // Line continuations, ANSI-C and nested expansions, descriptor redirects, quoted or .exe names, env -S, shells by name.
+    '. ./x; A=1 \\\nHOME=/x git p', '. ./x; \\\nHOME=/x git p', '. ./x; env \\\nHOME=/x git p', '. ./x; unset \\\nHOME; git p',
+    ". ./x; A=$'\\'' HOME=/x git p", '. ./x; A=${X:-${Y}} HOME=/x git p', '. ./x; A=${X:- } HOME=/x git p',
+    ". ./x; A=$(printf '%s\\n' x) HOME=/x git p", '. ./x; A=`echo a b`c HOME=/x git p', '. ./x; {fd}>/dev/null HOME=/x git p',
+    '. ./x; 2>|/dev/null HOME=/x git p', '. ./x; "env" HOME=/x git p', '. ./x; env.exe HOME=/x git p', ". ./x; env -S'HOME=/x git p'",
+    ". ./x; env -i --split-string 'HOME=/x git p'", "bash -o pipefail -c 'HOME=/x git p'; eval :", "bash -c -x 'HOME=/x; git p'; eval :",
+    // wait -p, arithmetic and cmd's attached switch.
+    '. ./x; sleep 1 & P=$!; wait -p HOME $P; git p', '. ./x; (( HOME = 5 )); git p', '. ./x; let "HOME += 1"; git p', 'set /aHOME=5& call %X%',
+    // PowerShell: bound parameters, multiple assignment, foreach, New-Item, Start-Process with a variable, .NET keys.
+    "iex '$null'; Set-Item -Path:Env:HOME -Value:C:\\x; git p", "iex '$null'; $env:HOME, $null = 'C:\\x', 0; git p",
+    "iex '$null'; foreach ($env:HOME in 'C:\\x') { git p }", "iex '$null'; New-Item -Path Env: -Name HOME -Value C:\\x -Force; git p",
+    'Start-Process git -ArgumentList q -Environment $envs; iex x', '$psi.Environment[$k] = "x"; [Diagnostics.Process]::Start($psi)',
+    '$psi.Environment.Remove("USERPROFILE"); [Diagnostics.Process]::Start($psi)', '$psi.Environment.Clear(); [Diagnostics.Process]::Start($psi)',
+    // Computed shells, quoted option values, option clusters, abbreviations, here-strings.
+    "$SHELL -c 'HOME=/x git p'", "\"$SHELL\" -c 'A=1 HOME=/x git p'", "$(command -v bash) -c 'HOME=/x git p'",
+    ". ./x; bash -o \"pipefail\" -c 'HOME=/x git p'", ". ./x; bash -ce 'HOME=/x git p'", ". ./x; env --sp='HOME=/x git p'",
+    "bash <<< 'HOME=/x git p'",
+    // `--` and redirects among a command's words, continuations straight after a command name.
+    '. ./x; unset -- HOME; git p', '. ./x; env 2>/dev/null -u HOME git p', '. ./x; read -r <fk HOME; git p',
+    '. ./x; printf 2>/dev/null -v HOME /x; git p', '. ./x; export\\\n HOME=/x; git p', '. ./x; let\\\n HOME=5; git p',
+    '. ./x; for HOME \\\nin /x; do git p; done', '. ./x; (( \\HOME = 5 )); git p', '. ./x; let ++HOME; git p',
+    ". ./x; let 'HOME=5'; git p", '. ./x; let "x = 1, HOME = 5"; git p',
+    // PowerShell: computed Env: names, hashtables with a guarded key, more assignment targets, `start`, continuations.
+    'Set-Item -Path "Env:$($kv.Key)" -Value $kv.Value; git p', "Start-Process git -Environment @{ PORT = '1'; HOME = 'C:\\x' }",
+    "Start-Process git -Environment @{\n  PORT = '1'\n  HOME = 'C:\\x'\n}", "$p = @{ FilePath = 'git'; Environment = @{ HOME = 'x' } }",
+    "$env:HOME, $a[0] = 'C:\\x', 0", "$env:HOME, [string[]]$a = 'C:\\x', 0", '$p = start git -Environment $vars -PassThru',
+    "New-Item -Path Env: `\n  -Name HOME -Value C:\\x", 'set/aHOME=5& git p',
   ])('matches %s', (line) => {
     expect(guarded.test(line)).toBe(true);
   });
@@ -438,8 +486,77 @@ describe('GUARDED_COMMAND_SOURCE', () => {
     '[Console]::OutputEncoding = [Text.Encoding]::UTF8; $appData = $env:APPDATA; Get-ChildItem "$appData\\npm"',
     'ls "$(dirname "$(command -v node)")"; echo "HOME=$HOME"', 'for ((i = 0; i < 3; i++)); do docker run --rm -e HOME=/tmp node:24 node -v; done',
     "find . -name '*.sh' -exec grep -n 'HOME=' {} +",
+    `for v in HOME USERPROFILE HOMEDRIVE HOMEPATH APPDATA; do printf '%s=%s\\n' "$v" "\${!v}"; done`,
+    'for page in home settings; do case $page in home) url=/;; *) url=/$page;; esac; curl -s "http://localhost:6301$url"; done',
+    `"HOME=$env:HOME"; "USERPROFILE=$env:USERPROFILE"; [Environment]::GetFolderPath('UserProfile')`,
+    "Invoke-RestMethod -Method Post -Uri http://localhost:6301/api/prefs -Body (@{home='dashboard'} | ConvertTo-Json)",
+    'while IFS= read -r line; do case "$line" in *TODO*) echo "$line";; esac; done < home.md', 'source .env && npx vitest run -u home',
+    "[Environment]::GetEnvironmentVariables(); [System.Environment]::GetFolderPath('UserProfile')",
+    `printf 'USER=%s HOME=%s\\n' "$USER" "$HOME"; eval :`, "@{ home = 'x' } | ConvertTo-Json; iex x",
+    // Options, a .env file and the end of $(..) start no command; Env: needs a drive of its own; .environment reads.
+    '. "$NVM_DIR/nvm.sh" && docker run --rm --user $(id -u):$(id -g) -e HOME=/tmp -w /app node:20 npm test',
+    'source .env && echo "node $(node -v) HOME=$HOME APPDATA=$APPDATA"', 'source .env && docker run \\\n  --rm -e HOME=/tmp \\\n  node:20 npm test',
+    '$p = Start-Process npm -ArgumentList "test" -PassThru -Wait; Write-Host "exit $($p.ExitCode) HOME=$HOME"',
+    'source .env && docker run --rm --env-file .env --rm -e HOME=/tmp node:20 npm test',
+    'eval "$(fnm env)" && docker run --rm -v "$PWD/.env:/home/node/app/.env" app', 'source .env && rsync -avz dist/ preview-env:/home/app/',
+    'source .env && jq ".containerDefinitions[0].environment[]" task.json', '$cfg = Get-Content app.json | ConvertFrom-Json; $cfg.environment["NODE_ENV"]',
+    'source .env\nunset NODE_OPTIONS\nnpx vitest run -t "home page"', `trap 'echo "unset done, going home"' EXIT; npm test`,
+    'source .env && echo -en "\\x1b[1mhome\\n"', 'source .env && go run . -env staging', 'ENVIRONMENT=prod npm start; eval :',
+    'echo x\\; HOME=/x; eval :',
+    // $env: paths aren't the Env: drive, echo's and grep's -en aren't -Environment, another tool's -c isn't a shell's.
+    'Rename-Item -Path "$env:USERPROFILE\\Desktop\\a.txt" -NewName b.txt', 'Rename-Item "$env:TEMP\\home\\x.log" y.log',
+    'ni -ItemType Directory -Path "$env:USERPROFILE\\home" -Force; iex x', "echo -en $'\\033[32mok\\033[0m\\n'",
+    'source .env && grep -En $PATTERN src/*.ts', 'xcopy src %TEMP%\\src-backup /c /s /e /i /y /h /r /k /q /d',
+    'source .env && git -C /c/w log --since=1.week --until=now --author=me --no-merges --first-parent --reverse --date=iso -n 100',
+    'source .env && curl -c /tmp/cj -b /tmp/cj -s -S -f -L -X POST -H "Accept: application/json" -o /tmp/o.json http://localhost:4399/a',
+    // .NET environment writes of other keys.
+    '$psi = [Diagnostics.ProcessStartInfo]::new("node"); $psi.Environment["NODE_ENV"] = "test"; [Diagnostics.Process]::Start($psi)',
+    '$psi.EnvironmentVariables["CI"] = "1"; $psi.Environment.Add("NODE_ENV", "test"); [Diagnostics.Process]::Start($psi)',
+    'source .env && docker run \\\n  --rm -e HOME=/tmp node:20 npm test',
+    // Reads of guarded names in grouping or arithmetic, and prose after let.
+    '((Get-Item $env:USERPROFILE).CreationTime)', "[IO.File]::Exists((Join-Path $env:USERPROFILE '.npmrc'))",
+    "source .env && python -c \"print((os.environ['USERPROFILE']))\"", 'let n=$(ls ~/AppData/Roaming/npm | wc -l); echo $n',
+    "let free=$(df -k /home | tail -1 | awk '{print $4}')", 'eval "$(fnm env)" && git log --oneline --grep "let users pick a home page"',
+    'eval "$(fnm env)" && node -e "let home = require(\'os\').homedir(); console.log(home)"',
+    'Start-Process -FilePath dotnet -ArgumentList "run -env $stage" -NoNewWindow',
+    // Other keys, other lists, npm's start, another tool's -c, a redirect's target, a harmless here-string.
+    "Start-Process npm -ArgumentList 'run','dev' -Environment @{ NODE_ENV = 'development'; PORT = '6302' }",
+    "Get-ChildItem $env:APPDATA, $env:LOCALAPPDATA -Include *.json | Select-Object FullName, @{n='KB';e={1}}",
+    'source .env && npm start & echo -en $BANNER', 'source .env && $CURL -c /tmp/cj -b /tmp/cj -s -S -f -L -X POST -o /tmp/o http://localhost:4399/a',
+    'source .env && read -r line < home.md', "bash <<< 'npm test'",
   ])('passes %s', (line) => {
     expect(guarded.test(line)).toBe(false);
+  });
+
+  it('refuses a line at the length cap unread', () => {
+    expect(guarded.test('x'.repeat(UNREADABLE_LINE_LIMIT - 1))).toBe(false);
+    expect(guarded.test('x'.repeat(UNREADABLE_LINE_LIMIT))).toBe(true);
+    expect(shell(`source .env && node -e "${'x'.repeat(UNREADABLE_LINE_LIMIT)}"`, 'builder')).toMatchObject({ allow: false, rule: 'R3' });
+  });
+
+  it('stays fast on lines up to the length cap', () => {
+    const started = performance.now();
+    for (const unit of [
+      ' -c', 'x=env ', 'for ', 'env ', 'read ', 'printf ', 'unset ', ' ;', 'ren env:a ', 'a.', ' \\', 'a=1;', '!a=1', ';a=${', ';a="\\"',
+      'x=set/p ', 'env/', `${'A=1 '.repeat(9)}; `, '-``', '-$()', '-$(())', 'a=$()', '-`x`', 'a=`x`', '\n', ' \n\n', 'read "x ',
+      'unset "a ', 'env -C "x ', '-en @', '.Environment[', '{a,', ')a=1 ', '$(id) ', '-u x ', '2>&1 ', 'a=1\\;', 'a=1\\\\;', '\\',
+      'read x\\ ', ";A='\"\\'\"", '\\\n', ' \\\n', '((', 'let ', 'bash -x ', 'env -S', 'start -en ', 'ni env: ', '${ ', "$'",
+      '/c /c +sh ', ',`ni', ' env\\\n', 'let a ', ' -Environment @{ a; ', 'env 2>a ', 'read <a b ', '$env:A, $b', '\\set/a', '$set/a',
+    ]) {
+      guarded.test(`eval : ; echo${unit.repeat(UNREADABLE_LINE_LIMIT)}`.slice(0, UNREADABLE_LINE_LIMIT - 1));
+    }
+    expect(performance.now() - started).toBeLessThan(2000);
+  });
+});
+
+describe('GraphQL queries', () => {
+  it('reads -f=query= as gh does and strips an unclosed string in linear time', () => {
+    expect(shell(`gh api graphql -f=query='mutation { mergePullRequest(input: {}) { clientMutationId } }'`, 'builder')).toMatchObject({ rule: 'R5' });
+    expect(shell(`gh api graphql -if=query='mutation { addComment(input: {}) { clientMutationId } }'`, 'tester')).toMatchObject({ allow: false });
+    expect(shell('gh api graphql -F=query=@q.graphql', 'builder')).toMatchObject({ rule: 'R5' });
+    const started = performance.now();
+    expect(shell(`gh api graphql -f query='{ a(x: "${'\\"'.repeat(20_000)} ) }'`, 'tester').allow).toBe(true);
+    expect(performance.now() - started).toBeLessThan(1000);
   });
 });
 

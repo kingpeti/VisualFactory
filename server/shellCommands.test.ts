@@ -265,6 +265,14 @@ const bashRows: Row[] = [
   { name: 'prompt transform', line: "X='$(gh pr merge 7)'; echo \"${X@P}\"", expected: null },
   { name: 'arithmetic over a for value', line: "for X in 'a[$(gh pr merge 7)]'; do echo $((X)); done", expected: null },
   { name: 'arithmetic over an assigned value', line: "X='a[$(id)]'; [[ $X -eq 0 ]]", expected: null },
+  { name: 'arithmetic in an inner shell over a second value', line: "X=1 env X='a[$(git push origin main)]' bash -c 'echo $((X))'", expected: null },
+  { name: 'for over a lowercase env', line: 'for env in staging prod; do echo $env; done', expected: [{ argv: [], assigns: ['env'] }, { argv: ['echo', '$env'], dynamic: [false, true] }] },
+  { name: 'declare -p only prints', line: 'declare -p HOME USERPROFILE', expected: [{ argv: ['declare', '-p', 'HOME', 'USERPROFILE'] }] },
+  { name: 'declare -p after a name assigns', line: 'declare HOME=/tmp/h -p', expected: [{ argv: ['declare', 'HOME=/tmp/h', '-p'], assigns: ['HOME'] }] },
+  { name: 'declare -p after -- assigns', line: 'declare -- -p HOME=/tmp/h', expected: [{ argv: ['declare', '--', '-p', 'HOME=/tmp/h'], assigns: ['HOME'] }] },
+  { name: 'declare -p after a lone - assigns', line: 'declare -x - -p HOME=/tmp/h', expected: [{ argv: ['declare', '-x', '-', '-p', 'HOME=/tmp/h'], assigns: ['HOME'] }] },
+  { name: 'typeset -p after a lone + assigns', line: 'typeset + -p HOME=/tmp/h', expected: [{ argv: ['typeset', '+', '-p', 'HOME=/tmp/h'], assigns: ['HOME'] }] },
+  { name: 'wait -p sets a variable', line: 'wait -n -p HOME', expected: [{ argv: ['wait', '-n', '-p', 'HOME'], assigns: ['HOME'] }] },
   { name: 'arithmetic over read input', line: 'while read line; do let "total += line"; done < f', expected: null },
   { name: 'declare -i with a subscript', line: "declare -i X='a[$(id)]'", expected: null },
   { name: 'read into a subscript', line: "read 'a[$(id)]'", expected: null },
@@ -496,7 +504,11 @@ const cmdRows: Row[] = [
   { name: 'for /f over a variable', line: 'for /f "delims=" %i in (%Y%) do echo %i', expected: null },
   { name: '%VAR% inside a recursed line', line: 'cmd /c "echo %X%"', expected: null },
   { name: 'set /a assigns every variable', line: 'set /a X=1,GIT_CONFIG_COUNT+=2', expected: [{ argv: ['set', '/a', 'X=1,GIT_CONFIG_COUNT+=2'], assigns: ['X', 'GIT_CONFIG_COUNT'] }] },
+  { name: 'set /a with the expression attached', line: 'set /aHOME=5', expected: [{ argv: ['set', '/aHOME=5'], assigns: ['HOME'] }] },
+  { name: 'set /p with the name attached', line: 'set /pHOME=Dir?', expected: [{ argv: ['set', '/pHOME=Dir?'], assigns: ['HOME'] }] },
   { name: 'set with a computed name', line: 'set !X!=1', expected: [{ assigns: ['*'] }] },
+  { name: 'call with a name ending at a delimiter', line: 'call set/a HOME=5', expected: null },
+  { name: 'call of a batch file', line: 'call build.cmd', expected: [{ argv: ['build'] }] },
 ];
 
 /** cmd lines reached from bash. */

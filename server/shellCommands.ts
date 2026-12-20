@@ -186,6 +186,8 @@ function onlyEnvironment(assigns: string[], unsets: string[], redirects: string[
  * (BASH_CMDS[cat]=/usr/bin/gh makes cat run gh, like hash -p) and exported functions.
  */
 const CODE_VARIABLES = /^(PS[0-4]|PROMPT_COMMAND|BASH_ENV|ENV|BASH_CMDS|BASH_ALIASES|BASH_FUNC_.*)$/i;
+/** CODE_VARIABLES as bash itself names them, case and all. */
+const BASH_CODE_VARIABLES = new RegExp(CODE_VARIABLES.source);
 
 function countEach(names: string[]): Map<string, number> {
   const counts = new Map<string, number>();
@@ -269,7 +271,9 @@ function simpleCommands(
   const invocation = innerLine(name, args);
   if (invocation) {
     if (depth >= 1) unreadable();
-    const bound = assigns.filter((variable) => !safe.includes(variable));
+    // Counted like buildCommands' bound: `X=1 env X='a[$(cmd)]' bash -c ...` gives X one value that isn't an integer.
+    const safeCounts = countEach(safe);
+    const bound = [...countEach(assigns)].filter(([variable, count]) => count > (safeCounts.get(variable) ?? 0)).map(([variable]) => variable);
     const inner = splitDialect(invocation.text, invocation.dialect, depth + 1, bound);
     if (inner.length === 0) return onlyEnvironment(assigns, unsets, redirects);
     return inner.map((command) => ({
@@ -305,12 +309,13 @@ const POWERSHELL_DRIVES = new Set(['new-psdrive', 'ndr', 'mount']);
 const POWERSHELL_ENV_PATH = /^(?:env:|(?:[\w.]+[\\/])?environment::)[\\/]?(.*)$/is;
 /** Alias:, Function: and Variable: items: setting one renames a command or sets a variable unseen (Set-Item function:git). */
 const POWERSHELL_CODE_PATH = /^(?:(?:alias|function|variable):|(?:[\w.]+[\\/])?(?:alias|function|variable)::)/i;
-/** read, mapfile and printf -v store input in variables: [options taking a value, the option naming the target, positional targets, default target]. */
+/** read, mapfile, printf -v and wait -p store values in variables: [options taking a value, the option naming the target, positional targets, default target]. */
 const BASH_READERS: Record<string, [string, string, boolean, string]> = {
   read: ['adinNptu', 'a', true, 'REPLY'],
   mapfile: ['dnOsuCc', '', true, 'MAPFILE'],
   readarray: ['dnOsuCc', '', true, 'MAPFILE'],
   printf: ['v', 'v', false, ''],
+  wait: ['p', 'p', false, ''],
 };
 
 /** export/unset (bash), set (cmd) and Env: items (PowerShell) change the environment as commands. */
@@ -326,6 +331,11 @@ function environmentChanges(
   if (dialect === 'bash') {
     if (BASH_DECLARATIONS.has(name)) {
       const target = name === 'export' && args.some((arg) => /^-[a-z]*n/.test(arg.text)) ? unsets : assigns;
+      // declare, typeset and local -p only print (`declare -p HOME`); export -p and readonly -p still set the attribute.
+      // Options end at the first name, --, or a lone - or +: `declare HOME=x -p` and `declare - -p HOME=x` assign HOME.
+      const firstOperand = args.findIndex((arg) => arg.dynamic || arg.text === '--' || !/^[-+]./.test(arg.text));
+      const options = firstOperand < 0 ? args : args.slice(0, firstOperand);
+      const printOnly = name !== 'export' && name !== 'readonly' && options.some((arg) => /^-[a-zA-Z]*p/.test(arg.text));
       const integer = args.some((arg) => /^-[a-zA-Z]*i/.test(arg.text));
       // declare -n makes a name a reference: assigning or unsetting it changes the variable it names.
       const reference = name !== 'export' && args.some((arg) => /^-[a-zA-Z]*n/.test(arg.text));
@@ -333,7 +343,7 @@ function environmentChanges(
         if (/^[-+]/.test(arg.text)) continue;
         readSubscript(arg.text, scope, assigns, safe);
         const variable = variableName(arg);
-        if (variable === null) continue;
+        if (variable === null || printOnly) continue;
         target.push(variable);
         const value = /^[^=[]*(?:\[[^\]]*\])?\+?=(.*)$/s.exec(arg.text)?.[1] ?? '';
         if (reference) {
@@ -369,10 +379,14 @@ function environmentChanges(
   }
   if (dialect === 'cmd') {
     if (name !== 'set') return;
-    const words = args.filter((arg) => !/^\/[ap]$/i.test(arg.text));
+    // A switch may carry what follows it: set /aHOME=5 is set /a HOME=5.
+    const switched = args.flatMap((arg) => (/^\/[ap]./is.test(arg.text)
+      ? [{ ...arg, text: arg.text.slice(0, 2) }, { ...arg, text: arg.text.slice(2) }]
+      : [arg]));
+    const words = switched.filter((arg) => !/^\/[ap]$/i.test(arg.text));
     const values = words.map((word) => word.text);
     // set /a evaluates arithmetic, which can assign several variables (set /a X=1,Y+=2).
-    if (args.some((arg) => /^\/a$/i.test(arg.text))) {
+    if (switched.some((arg) => /^\/a$/i.test(arg.text))) {
       assigns.push(...arithmeticAssigns(values.join(' ')));
       return;
     }
@@ -381,7 +395,7 @@ function environmentChanges(
     const variable = values[0].slice(0, equals).trim();
     const value = [values[0].slice(equals + 1), ...values.slice(1)].join(' ').trim();
     // set !X!=1 under delayed expansion names the variable X holds.
-    (value === '' && values.length === args.length ? unsets : assigns).push(words[0].dynamic && /[%!]/.test(variable) ? '*' : variable);
+    (value === '' && values.length === switched.length ? unsets : assigns).push(words[0].dynamic && /[%!]/.test(variable) ? '*' : variable);
     return;
   }
   if (POWERSHELL_DRIVES.has(name)) unreadable(); // a drive of its own on the Environment provider
@@ -631,7 +645,10 @@ function unwrap(name: string, args: Word[], dialect: Dialect, assigns: string[],
     case 'doas':
       return args.slice(skipOptions(args, { flags: 'ns', valued: 'u' }));
     case 'call':
-      return dialect === 'cmd' ? args : null;
+      if (dialect !== 'cmd') return null;
+      // call runs its words as a new command, whose name ends at the same delimiters (`call set/a HOME=5` is set).
+      if (args.length > 0 && /[/,;=+[\]]/.test(args[0].raw.replace(/"[^"]*"/g, ''))) unreadable();
+      return args;
     default:
       return null;
   }
@@ -938,12 +955,12 @@ class BashParser {
 
   /**
    * `for NAME in WORDS;` up to its `do`. The words' substitutions run, so they are kept. NAME is assigned like `NAME=x`
-   * (`for HOME in /tmp/x` changes what git reads).
+   * (`for HOME in /tmp/x` changes what git reads). Bash reads its code variables by exact name: `for env in` is no ENV.
    */
   private forHeader(): void {
     const name = this.next();
     if (name.kind !== 'word' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name.word.raw)) unreadable();
-    if (CODE_VARIABLES.test(name.word.raw)) unreadable();
+    if (BASH_CODE_VARIABLES.test(name.word.raw)) unreadable();
     this.found.push({ argv: [], dynamic: [], assigns: [name.word.raw], unsets: [], redirects: [] });
     this.scope.loops.add(name.word.raw);
     let token = this.next();

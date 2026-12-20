@@ -88,19 +88,176 @@ export function denialLine(reason: string): string {
 
 /** Variables git and gh find their global config through, common words that only count where something sets them. */
 const HOME_VARIABLES = 'HOME|XDG_CONFIG_HOME|APPDATA|HOMEDRIVE|HOMEPATH|USERPROFILE';
+/** A guarded name assigned (`HOME=x`, `HOME+=x`, `HOME:=x`). */
+const HOME_ASSIGNED = String.raw`(?:${HOME_VARIABLES})(?::?=|\+=)`;
+/** Unreadable lines this long are refused unread: the pattern's worst case grows with the square of a line's length. */
+export const UNREADABLE_LINE_LIMIT = 10_000;
+/** What ends a word outside quotes: blanks, separators, redirects and backquotes. */
+const WORD_END = String.raw`\s;&|()<>\``;
+/**
+ * Whitespace within a line, or a line continuation (bash drops the backslash and newline) after a blank or separator or
+ * before a blank (`export\` then ` HOME=x`): a newline separates commands and starts a match of its own.
+ */
+const BLANK = String.raw`(?:[^\S\r\n]|(?<![^${WORD_END}])\\\r?\n|(?<=[^${WORD_END}])\\\r?\n(?=[^\S\r\n]))`;
+/**
+ * One piece of a word as bash reads it (`x`, `"x y"`, `'x'`, `$'x'`, `\;`, `$(id -u)`, `${X:- }`), each character with
+ * one reading. Outside quotes and `$(..)`/`${..}` none is a separator, redirect or backquote: those start matches of
+ * their own, so a long word isn't read again from each of them. A line continuation inside a word, not before a blank
+ * (that one is BLANK's), joins it.
+ */
+const WORD_PIECE = String.raw`(?:[^${WORD_END}'"\\$]|\$(?![{('])|\\[^\r\n]|(?<![${WORD_END}])\\\r?\n(?![^\S\r\n])|'[^']*'`
+  + String.raw`|\$'(?:[^'\\]|\\[\s\S])*'|"(?:[^"\\]|\\[\s\S])*"|\$\{(?:[^{}\n]|\{[^{}\n]*\})*\}|\$\(\(?[^()]*\)?\))`;
+/**
+ * The rest of an option or assignment word, with at most one backquote substitution (`A=`id -u`x`): a word never runs
+ * on through backquote after backquote, each a match start of its own.
+ */
+const WORD_REST = String.raw`${WORD_PIECE}*(?:\`[^\`]*\`${WORD_PIECE}*)?`;
+/** A redirect's descriptor and first character (`2>`, `{fd}>`, `<`). */
+const REDIRECT_START = String.raw`(?:\d+|\{\w+\})?[<>]`;
+/** A redirect (`</dev/null`, `2>&1`, `>|out`, `{fd}>x`): bash takes one anywhere among a command's words. */
+const REDIRECT = String.raw`${REDIRECT_START}[<>]*[&|]?${BLANK}*${WORD_PIECE}+`;
+/** What bash takes before an assignment that starts a command: assignments and redirects. */
+const ASSIGN_WORD = String.raw`(?:\w+\+?=${WORD_REST}|${REDIRECT})${BLANK}+`;
+/** What a command takes before a name it sets (`env -u X -C . A=1 HOME=x`): options and their values, assignments, redirects. */
+const OPTION_WORD = String.raw`(?:[-/]${WORD_REST}(?:${BLANK}+(?![-/]|\w+\+?=)${WORD_PIECE}+)?|\w+\+?=${WORD_REST}|${REDIRECT})${BLANK}+`;
+
+/**
+ * Words, then target (`env -i A=1 HOME=x`). At most 8 keep each match start cheap; a ninth matches too, so a longer
+ * prefix is refused rather than passed.
+ */
+function afterPrefix(word: string, target: string): string {
+  return String.raw`(?:(?:${word}){0,8}${target}|(?:${word}){8}(?:[-/]|\w+\+?=|${REDIRECT_START}))`;
+}
+
+/** A command name where a command can start: not a file (`.env`) or an option (`--env-file`, `cross-env`). */
+function commandName(names: string): string {
+  return String.raw`(?<![\w.-])(?:${names})`;
+}
+
+/**
+ * The command, then its words, then target, no separator or redirect between (`read -r HOME`, not `read x; cat < home`
+ * or `unset X` and `home` on the next line). A word ending in the command's own name starts a match of its own, so none
+ * is crossed and each word is read once.
+ */
+function sameCommand(names: string, word: string, target: string): string {
+  // The name may follow an escaped blank or separator (`x\ read`, `\;read`) or a lone backslash (`\read`).
+  const ending = String.raw`(?:[^\s;&|<>()\\]|\\[\s;&|<>()]|\\)*${commandName(names)}(?:\s|\\\r?\n)`;
+  return String.raw`${commandName(names)}${BLANK}+(?:(?!${ending})${word}${BLANK}+)*?${target}`;
+}
+/**
+ * A name, an option or `--`, or a redirect (`unset -v -- "A" HOME`, `printf 2>/dev/null -v HOME`), and nothing else:
+ * prose with a guarded word in it isn't a command's words.
+ */
+const NAME_WORD = String.raw`(?:--?\w*|["']?\w+["']?|${REDIRECT})`;
+/** An option cluster holding c (`-c`, `-lc`, `-ce`, `/c`), read in one pass: the lookahead finds the c once. */
+const COMMAND_OPTION = String.raw`[-/](?=\w*c)\w+`;
+/** Shells and runners that take a string to run as a shell line. */
+const RUNNER_NAMES = '(?:ba|da|k|z|fi|tc|c|a|mk)?sh|su|cmd|pwsh|powershell|script|flock';
+/** A character of a runner's option, not where another runner's name starts: each match start reads up to the next. */
+const RUNNER_CHAR = String.raw`(?:(?!${commandName(`${RUNNER_NAMES}|env`)}(?![\w-]))[^${WORD_END}'"])`;
+/** Options and their values (`-o pipefail`, `/d`), as given to a shell or env before the option that matters. */
+const RUNNER_OPTIONS = String.raw`(?:${BLANK}+[-+/]${RUNNER_CHAR}*(?:${BLANK}+(?![-+/])${RUNNER_CHAR}+)?)*?`;
+/**
+ * A shell or runner given a string to run as a shell line (`bash -o pipefail -lc '..'`, `bash -ce '..'`, `cmd /d /c ..`,
+ * `su -c ..`), or one reading a here-string (`bash <<< '..'`).
+ */
+const SHELL_STRING = commandName(RUNNER_NAMES)
+  + String.raw`(?:\.exe)?["']?${RUNNER_OPTIONS}(?:${BLANK}+${COMMAND_OPTION}${BLANK}|${BLANK}*<<<)`;
+/**
+ * env's -S or --split-string, or an abbreviation of it, whose string env splits into assignments and a command
+ * (`env -S'HOME=x git p'`).
+ */
+const ENV_SPLIT = commandName('env') + String.raw`(?:\.exe)?["']?${RUNNER_OPTIONS}${BLANK}+(?:-\w*S|--s[\w-]*=?)`;
+/** Where an Env: path starts: not inside a word or a variable (`$env:HOME`), or after a bound parameter (`-Path:`). */
+const ENV_START = String.raw`(?:(?<![\w$:{.\-@/\\])|(?<=(?<![\w$])-\w+:))`;
+/** The Env: drive or the Environment provider (`Env:/HOME`, `Microsoft.PowerShell.Core\Environment::HOME`). */
+const ENV_DRIVE = String.raw`${ENV_START}(?:env:|(?:[\w.]{1,60}\\)?environment::)[\\/]?`;
+/** Rename-Item and New-Item by name or alias, which on Env: set a name given apart from the drive. */
+const ITEM_NAMING = commandName('rename-item|rni|ren|new-item|ni') + String.raw`\b`;
+/**
+ * The rest of a statement up to the next such command, so each character is read from one only. A PowerShell line
+ * continuation (a backquote, then a newline) doesn't end the statement.
+ */
+const ITEM_REST = String.raw`(?:(?!${ITEM_NAMING})(?:[^;|\n]|\`\r?\n))*?`;
+/** A guarded name as an argument of its own (`-NewName HOME`, `-N:HOME`), not in a path or a variable. */
+const HOME_ARGUMENT = String.raw`(?<![\w$\\/.-])(?<!env:)(?:${HOME_VARIABLES})\b(?![\\/.-])`;
+/** Start-Process -Environment (PowerShell 7.4) or an abbreviation; the shortest, -en, is echo's and grep's flags too. */
+const ENVIRONMENT_PARAMETER = String.raw`(?<![\w-])-en(?:v|vi|vir|viro|viron|vironm|vironme|vironmen|vironment)?[\s:]+`;
+/**
+ * Start-Process by name or alias; `start` only where a command starts or is assigned (`$p = start ..`), not npm's
+ * `npm start`.
+ */
+const START_PROCESS = String.raw`(?:${commandName('start-process|saps')}|(?<=(?:^|[;&|({=\n])\s*)start)\b`;
+/**
+ * The rest of a statement up to the next Start-Process, so each character is read from one only. A quoted string is
+ * one argument (`-ArgumentList "run -env $stage"`), with PowerShell's backquote escapes in double quotes.
+ */
+const START_REST = String.raw`(?:(?!${START_PROCESS})(?:[^;|\n'"]|'[^'\n]*'|"(?:[^"\n\`]|\`[\s\S])*"|\`\r?\n))*?`;
+/**
+ * A .NET environment key that may be a guarded name: one, quoted or not, or one computed (`$name`, `"$name"`), read up
+ * to its first `$` and never past a bracket or parenthesis.
+ */
+const HOME_KEY = String.raw`${BLANK}*(?:["']?(?:${HOME_VARIABLES})\b|["']?[^\][(),"'\n$]*\$)`;
+/** A guarded name in arithmetic, not one read (`$env:HOME`, `$x.HOME`, `/home`, `a[HOME]`, `['HOME']`). */
+const ARITHMETIC_NAME = String.raw`(?<![\w$#{:./~\[])(?<!\[["'])(?:${HOME_VARIABLES})`;
+const ASSIGN_OPERATOR = String.raw`(?:(?:[-+*/%&^|]|<<|>>)?=(?!=)|\+\+|--)`;
+/** A guarded variable assigned in arithmetic (`HOME = 5`, `HOME += 1`, `HOME++`, `--HOME`); prose (`let me check home`) is none. */
+const ARITHMETIC_SET = String.raw`(?:${ARITHMETIC_NAME}\s*${ASSIGN_OPERATOR}|(?:\+\+|--)\s*(?:${HOME_VARIABLES})\b(?![\\/.-]))`;
+/** The same in an unquoted word of let's, which a blank ends: `let home = 1` (JavaScript's too) assigns nothing. */
+const LET_SET = String.raw`(?:${ARITHMETIC_NAME}${ASSIGN_OPERATOR}|(?:\+\+|--)(?:${HOME_VARIABLES})\b(?![\\/.-]))`;
+/**
+ * A hashtable's entries up to a guarded or computed key (`@{ PORT = 1; HOME = 'x' }`, `@{ $k = 1 }`), separated by `;`
+ * or a newline, each starting at a non-blank and read up to the next `@{` at most.
+ */
+const TABLE_KEY = String.raw`\s*(?:[^\s};@](?:[^};\n@]|@(?!\{))*[;\n]\s*)*?["']?(?:(?:${HOME_VARIABLES})\b|[$(])`;
+/**
+ * Further targets of a PowerShell multiple assignment (`$env:HOME, $x = ..`): variables, maybe typed, indexed or a
+ * property, or a parenthesized one.
+ */
+const POWERSHELL_TARGETS = String.raw`(?:\s*,\s*(?:\[(?:[^\[\]=;\n]|\[[^\[\]\n]*\])*\]\s*)*`
+  + String.raw`(?:\$(?:\{[^}\n]*\}|[\w:?]+)(?:\.\w+|\[[^\]\n]*\])*|\([^()\n]*\)))+`;
 
 /**
  * Words that make an unreadable shell line worth refusing (match it with the `i` flag). Shared with the Codex hook
  * script (PR 15) and the OpenCode plugin (PR 18), which embed this source. HOME_VARIABLES count only as set or
- * removed: an assignment starting a command (`HOME=x git`, `export HOME=x`, `eval "HOME=x ..."`, `sh -c 'HOME=x ...'`,
- * cmd's `set HOME=x`, `${HOME=x}`),
- * PowerShell's `$env:HOME = x` and `Env:HOME` items, `unset`, `env -u`, `for`/`select`, `read` and `printf -v`.
+ * removed: an assignment starting a command (`HOME=x git`, after assignments or redirects, `if`/`while`/`time`/`!`/case
+ * arm/backquote first), one a command makes (`export HOME=x`, `env -u X HOME=x`, `env -S 'HOME=x git'`,
+ * `eval "HOME=x ..."`, `bash -lc 'HOME=x ...'`, `$SHELL -c ..`, `bash <<< ..`, cmd's `set HOME=x`, `export {HOME=x,A=1}`,
+ * `${HOME:=x}`, arithmetic), PowerShell's `$env:HOME = x`, `Env:HOME` and computed Env: items, Rename-Item and
+ * New-Item, Start-Process -Environment, .NET's environment setters, `unset`, `env -u`, `for`/`select`, `read`,
+ * `printf -v` and `wait -p`. Some lines cost time
+ * that grows with the square of their length, so a line of UNREADABLE_LINE_LIMIT characters or more matches unread.
  */
-export const GUARDED_COMMAND_SOURCE = String.raw`\b(?:push|merge|review|release|workflow|commit|credential|hooksPath|GH_TOKEN|GITHUB_TOKEN|GH_CONFIG_DIR|GIT_ASKPASS|graphql|mirror|(?:ssh|gpg|deploy)-key|SetEnvironmentVariable)\b|GIT_CONFIG|\bgh(?:\.exe)?\s+(?:api|auth|alias)\b`
-  + String.raw`|(?:^|[;&|({\n]|\b(?:export|declare|typeset|local|readonly|env|sudo|set|do|then|else|eval|iex)\s|\s[-/]c\s)\s*["']?(?:[-/]\w+\s+|\w+=\S*\s+)*["']?(?:${HOME_VARIABLES})\+?=`
-  + String.raw`|\$\{?env:(?:${HOME_VARIABLES})\}?\s*\+?=|(?<![\w$:{])env:\\?(?:${HOME_VARIABLES})\b`
-  + String.raw`|\b(?:unset|for|select)\s+(?:[\w-]+\s+)*?(?:${HOME_VARIABLES})\b|\benv\s+(?:\S+\s+)*?(?:-u\s*|--unset[=\s])(?:${HOME_VARIABLES})\b`
-  + String.raw`|\b(?:read|readarray|mapfile)\s+(?:\S+\s+)*?(?:${HOME_VARIABLES})\b|\bprintf\s+(?:\S+\s+)*?-v\s*(?:${HOME_VARIABLES})\b`;
+export const GUARDED_COMMAND_SOURCE = String.raw`^[\s\S]{${UNREADABLE_LINE_LIMIT}}`
+  + String.raw`|\b(?:push|merge|review|release|workflow|commit|credential|hooksPath|GH_TOKEN|GITHUB_TOKEN|GH_CONFIG_DIR|GIT_ASKPASS|graphql|mirror|(?:ssh|gpg|deploy)-key|SetEnvironmentVariable)\b|GIT_CONFIG|\bgh(?:\.exe)?\s+(?:api|auth|alias)\b`
+  + String.raw`|\.Environment(?:Variables)?(?:${BLANK}*\[${HOME_KEY}[^\][\n]*\]${BLANK}*\+?=(?!=)|\.(?:Add|Item|set_Item|Remove|TryAdd)${BLANK}*\(${HOME_KEY}`
+  + String.raw`|\.Clear${BLANK}*\(|\.(?:${HOME_VARIABLES})${BLANK}*\+?=(?!=))`
+  // A case arm's `)` starts a command; the end of `$(..)` or `$((..))` doesn't, nor a separator after an odd run of
+  // backslashes (`a\;`, not `a\\;`).
+  + String.raw`|(?:^|(?:[;&|(\n\`]|\)(?<!\$\(\(?[^()]*\)?\)))(?<!(?:^|[^\\])\\(?:\\\\)*[\s\S])|!(?=\s)|(?<!@)\{(?=\s))`
+  + String.raw`${BLANK}*${afterPrefix(ASSIGN_WORD, HOME_ASSIGNED)}`
+  + String.raw`|(?:${commandName('export|declare|typeset|local|readonly|let|env|sudo|set|if|elif|while|until|do|then|else|time|coproc|eval|iex')}`
+  + String.raw`(?:\.exe)?["']?(?:${BLANK}|(?=/\w\s))|${SHELL_STRING}|${ENV_SPLIT})${BLANK}*\$?["']?`
+  + afterPrefix(OPTION_WORD, String.raw`["']?(?:/[ap]["']?)?(?:${HOME_VARIABLES})["']?(?::?=|\+=)`)
+  // cmd's set with its switch attached (`set/aHOME=5`, `set/A"HOME=5"`): no other words come first.
+  + String.raw`|${commandName('set')}["']?/[ap]["']?${BLANK}*["']?(?:${HOME_VARIABLES})["']?(?::?=|\+=)`
+  // Any command's -c string (`$SHELL -c 'A=1 HOME=x git p'`), when an assignment starts it.
+  + String.raw`|(?<=\s)${COMMAND_OPTION}${BLANK}+(?:[-+]\w+${BLANK}+){0,8}\$?["']?${afterPrefix(ASSIGN_WORD, HOME_ASSIGNED)}`
+  + String.raw`|(?<!@)\{(?:[^\s{},]*,)*${HOME_ASSIGNED}`
+  // Arithmetic that assigns a guarded variable (`(( HOME = 5 ))`, `let "HOME += 1"`, `let ++HOME`).
+  + String.raw`|\(\([^()\n]*?${ARITHMETIC_SET}`
+  + String.raw`|${commandName('let')}${BLANK}(?:[^;&|\n]*?${LET_SET}|[^;&|\n"']*["'][^;&|\n]*?${ARITHMETIC_SET})`
+  + String.raw`|\$\{?env:(?:${HOME_VARIABLES})\}?(?:\s*\+?=|${POWERSHELL_TARGETS}\s*=(?!=))`
+  + String.raw`|\bforeach\s*\(\s*\$\{?env:(?:${HOME_VARIABLES})\}?\s+in\b`
+  // An Env: item named outright or computed (`Set-Item "Env:$name"`), or named apart by Rename-Item or New-Item.
+  + String.raw`|${ENV_DRIVE}(?:(?:${HOME_VARIABLES})\b(?![\\/.-])|\$)|${ITEM_NAMING}(?=${ITEM_REST}${ENV_DRIVE})(?=${ITEM_REST}${HOME_ARGUMENT})`
+  + String.raw`|${ENVIRONMENT_PARAMETER}@\{${TABLE_KEY}|${START_PROCESS}(?=${START_REST}${ENVIRONMENT_PARAMETER}[$(])`
+  + String.raw`|(?<![\w.$-])environment\s*=\s*@\{${TABLE_KEY}`
+  + '|' + sameCommand('unset', NAME_WORD, String.raw`["']?(?:${HOME_VARIABLES})\b`)
+  + String.raw`|\b(?:for|select)(?:\s|\\\r?\n)+(?:${HOME_VARIABLES})(?=(?:\s|\\\r?\n)+(?:in|do)\b|\s*[;\n])`
+  + '|' + sameCommand('env', `(?:${WORD_PIECE}+|${REDIRECT})`, String.raw`(?:-\w*u${BLANK}*|--unset[=\s])["']?(?:${HOME_VARIABLES})\b`)
+  + '|' + sameCommand('read|readarray|mapfile', `(?:${WORD_PIECE}+|${REDIRECT})`, String.raw`["']?(?:${HOME_VARIABLES})\b`)
+  + '|' + sameCommand('printf|wait', NAME_WORD, String.raw`-(?:v|\w*p)${BLANK}*["']?(?:${HOME_VARIABLES})\b`);
 
 const GUARDED_COMMAND = new RegExp(GUARDED_COMMAND_SOURCE, 'i');
 
@@ -273,9 +430,13 @@ function unreadableLine(kind: RulesKind, line: string): Verdict {
   if (kind === 'read-only') {
     return denial('read-only', "this command line can't be read safely. Run one plain read-only command at a time instead.");
   }
+  const rule = kind === 'tester' ? 'tester' : 'R3';
+  if (line.length >= UNREADABLE_LINE_LIMIT) {
+    return denial(rule, `this command line can't be read safely and is too long to check (${UNREADABLE_LINE_LIMIT} characters or more). Run its steps as plain commands, one at a time, instead.`);
+  }
   const match = GUARDED_COMMAND.exec(line);
   if (!match) return ALLOW;
-  return denial(kind === 'tester' ? 'tester' : 'R3', `this command line can't be read safely and it mentions "${match[0]}". Run that step as a plain command, without eval, nested substitutions or a computed command name, instead.`);
+  return denial(rule, `this command line can't be read safely and it mentions "${match[0]}". Run that step as a plain command, without eval, nested substitutions or a computed command name, instead.`);
 }
 
 function checkCommand(rules: OfficeRules, command: ShellCommand): Verdict {
@@ -617,9 +778,21 @@ const API_FIELDS = new Set(['-f', '--raw-field', '-F', '--field']);
  */
 const API_PLACEHOLDER = /:(?:owner|repo|branch)\b|\{(?:owner|repo|branch)\}/;
 
+/**
+ * A short option word as gh's flag parser (pflag) reads it: `-f=x` and `-if=x` give -f the value x, and `-i=false`
+ * gives -i its value; readOption would see the `=` as part of the value or as flags.
+ */
+function pflagWord(word: string): string {
+  const match = /^-([a-zA-Z]+)=(.+)$/s.exec(word);
+  if (!match) return word;
+  const [, letters, value] = match;
+  if ([...letters.slice(0, -1)].some((letter) => API_VALUED.has(`-${letter}`))) return word; // -fa=b is -f "a=b"
+  return API_VALUED.has(`-${letters.slice(-1)}`) ? `-${letters}${value}` : `-${letters}`;
+}
+
 function parseApi(gh: GhCall | null): ApiCall | null {
   if (gh?.group !== 'api') return null;
-  const { options, positionals } = readArguments(gh.rest, gh.restDynamic, API_VALUED);
+  const { options, positionals } = readArguments(gh.rest.map(pflagWord), gh.restDynamic, API_VALUED);
   const endpoint = (positionals[0]?.text ?? '').replace(/^https:\/\/api\.github\.com\//i, '').replace(/^\//, '');
   const fields = options
     .filter((option) => API_FIELDS.has(option.name))
@@ -672,8 +845,13 @@ function apiPath(endpoint: string): string | null {
   return segments.join('/');
 }
 
-const API_MERGE_OR_REVIEW = /(^|\/)(pulls\/[^/]+\/merge|merges|pulls\/[^/]+\/reviews|git\/refs|contents|statuses|pending_deployments)(\/|$)/i;
-const API_RELEASE_OR_DISPATCH = /(^|\/)(dispatches|releases)(\/|$)/i;
+/** A repository by name or by id: routes are read after it, so a repository or label named `statuses` is no route. */
+const API_REPOSITORY = String.raw`^(?:repos/[^/]+/[^/]+|repositories/[^/]+)/`;
+const API_MERGE_OR_REVIEW = new RegExp(
+  String.raw`${API_REPOSITORY}(?:pulls/[^/]+/(?:merge|reviews)|merges|git/refs|contents|statuses|actions/runs/[^/]+/pending_deployments)(?:/|$)`,
+  'i',
+);
+const API_RELEASE_OR_DISPATCH = new RegExp(String.raw`${API_REPOSITORY}(?:dispatches|releases|actions/workflows/[^/]+/dispatches)(?:/|$)`, 'i');
 /**
  * Settings `gh repo edit|delete|rename|archive|sync` and the settings page change: the repository itself (by name or
  * by id), who and what may access or push to it, its hooks, Actions permissions, runners and OIDC, its security
@@ -695,25 +873,32 @@ const API_SECRETS_OR_VARIABLES = new RegExp(
   + String.raw`|environments/[^/]+/(?:secrets|variables))(?:/|$)`,
   'i',
 );
-const GRAPHQL_MERGE_OR_REVIEW = /mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest|mergeBranch|addPullRequestReview|submitPullRequestReview|dismissPullRequestReview|updateRef|createRef|createCommitOnBranch|deleteRef|approveDeployments/i;
+/** GraphQL names are whole: a mutation is named from its start, so a field like `viewerCanUpdateTopics` names none. */
+const GRAPHQL_MERGE_OR_REVIEW = /\b(?:mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest|mergeBranch|addPullRequestReview|submitPullRequestReview|dismissPullRequestReview|updateRef|createRef|createLinkedBranch|createCommitOnBranch|deleteRef|approveDeployments|rejectDeployments)/i;
 /** Mutations that change what API_SETTINGS guards: repositories, and organization, enterprise and account settings. */
 const GRAPHQL_SETTINGS = new RegExp(
-  String.raw`(?:create|update|archive|unarchive|cloneTemplate)Repository|(?:create|update|delete)(?:BranchProtectionRule|RepositoryRuleset|Environment)`
+  String.raw`\b(?:(?:create|update|archive|unarchive|cloneTemplate)Repository|(?:create|update|delete)(?:BranchProtectionRule|RepositoryRuleset|Environment)`
   + String.raw`|updateTeamsRepository|setRepositoryInteractionLimit|(?:set|update)(?:Organization|Enterprise|User)\w*`
-  + String.raw`|(?:create|update|delete)IpAllowList\w*|addEnterprise\w*`,
+  + String.raw`|(?:create|update|delete)IpAllowList\w*|(?:add|create|invite|accept|cancel|remove|transfer|regenerate)Enterprise\w*`
+  + String.raw`|(?:grant|revoke)\w*MigratorRole|updateTopics|updateCheckSuitePreferences|dismissRepositoryVulnerabilityAlert`
+  + String.raw`|removeOutsideCollaborator|updateTeamReviewAssignment)`,
   'i',
 );
 
 /**
  * The GraphQL documents an api call sends (its `query` fields; other fields are variables, which name no operation),
  * without strings and comments, so `search(query: "createRef")` names no mutation. One left-to-right pass, so a quote
- * in a comment or a # in a string can't hide what follows.
+ * in a comment or a # in a string can't hide what follows. A string left open ends at its line (GitHub refuses the
+ * query anyway), which keeps the pass linear. Operation and fragment names go too (`query updateRepository { viewer }`
+ * is a read): GitHub has no field called query, mutation, subscription or fragment, so the word after one is a name.
  */
 function graphqlCode(api: ApiCall): string[] {
   return api.fields
     .map((field) => field.value ?? '')
     .filter((value) => value.split('=')[0] === 'query')
-    .map((value) => value.slice('query='.length).replace(/"""(?:[^"\\]|\\"""|\\(?!""")|"(?!""))*(?:"""|$)|"(?:[^"\\\n\r]|\\.)*"|#[^\n\r]*/g, ' '));
+    .map((value) => value.slice('query='.length)
+      .replace(/"""(?:[^"\\]|\\"""|\\(?!""")|"(?!""))*(?:"""|$)|"(?:[^"\\\n\r]|\\.)*"?|#[^\n\r]*/g, ' ')
+      .replace(/\b(query|mutation|subscription|fragment)\s+(?!on\b)[_A-Za-z]\w*|\.\.\.\s*(?!on\b)[_A-Za-z]\w*/g, '$1 '));
 }
 
 /** `gh pr merge` with a word computed: no later guard covers gh, so a computed group or pr action counts as a merge. */
@@ -854,6 +1039,77 @@ const GH_CONFIG_CHANGES: Record<string, ReadonlySet<string>> = {
 };
 
 const CONFIG_SUBCOMMANDS = new Set(['set', 'unset', 'get', 'list', 'rename-section', 'remove-section', 'edit']);
+const CONFIG_VALUED = new Set(['--file', '-f', '--blob', '--type', '-t', '--default', '--comment', '--value', '--url']);
+/** git config's long options in every mode (git 2.56), with the `--no-` forms of those it lets you negate. */
+const CONFIG_LONG = [
+  '--get', '--get-all', '--get-regexp', '--get-urlmatch', '--get-color', '--get-colorbool', '--list', '--edit',
+  '--replace-all', '--add', '--unset', '--unset-all', '--rename-section', '--remove-section',
+  '--bool', '--int', '--bool-or-int', '--bool-or-str', '--path', '--expiry-date',
+  ...['global', 'system', 'local', 'worktree', 'file', 'blob', 'null', 'name-only', 'show-origin', 'show-scope', 'show-names',
+    'type', 'default', 'comment', 'fixed-value', 'includes', 'all', 'regexp', 'value', 'url', 'append']
+    .flatMap((name) => [`--${name}`, `--no-${name}`]),
+];
+const CONFIG_SHORT = new Set(['-f', '-t', '-l', '-e', '-z']);
+const CONFIG_READS = new Set(['--get', '--get-all', '--get-regexp', '--get-urlmatch', '--get-color', '--get-colorbool', '--list', '-l']);
+const CONFIG_WRITES = new Set(['--replace-all', '--add', '--unset', '--unset-all', '--rename-section', '--remove-section', '--edit', '-e']);
+
+interface ConfigCall {
+  /** set, get, ...: only ever the first word. */
+  subcommand: string | null;
+  options: Option[];
+  /** The key (or sections) and the values after it. */
+  words: Positional[];
+}
+
+/** A long git config option as git reads it: an unambiguous abbreviation is the full name (`--fil=x` is `--file=x`). */
+function configOptionWord(word: string): string {
+  if (!word.startsWith('--') || word === '--') return word;
+  const name = word.split('=')[0];
+  if (CONFIG_LONG.includes(name)) return word;
+  const matches = CONFIG_LONG.filter((option) => option.startsWith(name));
+  return matches.length === 1 ? matches[0] + word.slice(name.length) : word;
+}
+
+/**
+ * git config's words as git reads them: a subcommand only first, then options up to the key; every later word is a
+ * value (`git config core.whitespace -trailing-space`). A leading `--` is the subcommand parser's, after which the
+ * options are still read (`git config -- -z alias.p x`).
+ */
+function configCall(git: GitCall): ConfigCall {
+  const leading = git.args[0] === '--' ? 1 : 0;
+  const args = git.args.slice(leading).map(configOptionWord);
+  const dynamic = git.dynamic.slice(leading);
+  const subcommand = !leading && args.length > 0 && !dynamic[0] && CONFIG_SUBCOMMANDS.has(args[0]) ? args[0] : null;
+  const options: Option[] = [];
+  let index = subcommand === null ? 0 : 1;
+  while (index < args.length && args[index].startsWith('-') && args[index] !== '-') {
+    if (args[index] === '--') {
+      index += 1;
+      break;
+    }
+    const read = readOption(args, dynamic, index, CONFIG_VALUED);
+    options.push(...read.options);
+    index = read.next;
+  }
+  return { subcommand, options, words: args.slice(index).map((text, offset) => ({ text, dynamic: dynamic[index + offset] })) };
+}
+
+/** An option git config has; one with a computed value isn't known, as git takes the next word when it's empty. */
+function knownConfigOption(option: Option): boolean {
+  if (option.dynamic && CONFIG_VALUED.has(option.name)) return false;
+  return CONFIG_LONG.includes(option.name) || CONFIG_SHORT.has(option.name);
+}
+
+/** git config that only reads: get or list, or with options all known, a get or list mode or the key alone. */
+function readsConfig(call: ConfigCall): boolean {
+  if (call.subcommand === 'get' || call.subcommand === 'list') return true;
+  if (call.subcommand !== null || !call.options.every(knownConfigOption)) return false;
+  const names = call.options.map((option) => option.name);
+  if (names.some((name) => CONFIG_WRITES.has(name))) return false;
+  if (names.some((name) => CONFIG_READS.has(name))) return true;
+  // A key alone is a read; a computed one may split into a key and a value (`git config core.$X`).
+  return call.words.length <= 1 && !call.words[0]?.dynamic && (call.words[0]?.text ?? '.').includes('.');
+}
 
 interface ConfigWrite {
   /** It opens the config in an editor (`edit`, `-e` in a cluster too, `--edit` or an abbreviation). */
@@ -865,23 +1121,23 @@ interface ConfigWrite {
 }
 
 /**
- * What a `git config` call that writes changes; null for one that reads. An option git config takes that this
- * doesn't know could hide which word is the key, so then every written-out word counts as one.
+ * What a `git config` call that writes changes; null for one that reads. An option this doesn't know may take the
+ * next word, so then any word could be the key (or a section): each counts, computed ones too.
  */
 function configWrite(git: GitCall): ConfigWrite | null {
-  if (git.subcommand !== 'config' || getsConfig(git.args)) return null;
-  const { options, positionals } = readArguments(git.args, git.dynamic, CONFIG_VALUED);
-  const named = positionals[0] && !positionals[0].dynamic && CONFIG_SUBCOMMANDS.has(positionals[0].text) ? positionals.shift() : undefined;
-  const optionNamed = (full: string): boolean => options.some((option) => option.name === full || longOption(option.name, full));
-  const name = (word: Positional): string | null => (word.dynamic ? null : word.text.toLowerCase());
-  const edit = named?.text === 'edit' || options.some((option) => option.name === '-e') || optionNamed('--edit');
+  if (git.subcommand !== 'config') return null;
+  const call = configCall(git);
+  if (readsConfig(call)) return null;
+  const names = call.options.map((option) => option.name);
+  const edit = call.subcommand === 'edit' || names.includes('--edit') || names.includes('-e');
   let sections: ConfigWrite['sections'] = null;
-  if (named?.text === 'rename-section' || optionNamed('--rename-section')) sections = 'rename-section';
-  else if (named?.text === 'remove-section' || optionNamed('--remove-section')) sections = 'remove-section';
-  if (sections) return { edit, sections, names: positionals.slice(0, sections === 'rename-section' ? 2 : 1).map(name) };
-  const unknownOption = options.some((option) => !CONFIG_WRITE_FLAGS.has(option.name) && !CONFIG_VALUED.has(option.name));
-  const words = unknownOption ? positionals.filter((word, order) => order === 0 || !word.dynamic) : positionals.slice(0, 1);
-  return { edit, sections, names: words.map(name) };
+  if (call.subcommand === 'rename-section' || names.includes('--rename-section')) sections = 'rename-section';
+  else if (call.subcommand === 'remove-section' || names.includes('--remove-section')) sections = 'remove-section';
+  const name = (word: Positional): string | null => (word.dynamic ? null : word.text.toLowerCase());
+  if (call.options.every(knownConfigOption)) {
+    return { edit, sections, names: call.words.slice(0, sections === 'rename-section' ? 2 : 1).map(name) };
+  }
+  return { edit, sections, names: call.words.map(name) };
 }
 
 /** `--no-verify` or an abbreviation git accepts (`--no-verif`). */
@@ -915,6 +1171,10 @@ function bypass(command: ShellCommand, git: GitCall | null, gh: GhCall | null): 
       return denial('R3', `git config ${written?.sections} ${section ?? '(computed)'} moves or removes settings in a section the office guards. Leave that section alone.`);
     }
     const writtenKey = written?.sections ? undefined : written?.names.find(guardedConfigKey);
+    if (writtenKey === null) {
+      // An empty or split computed word can shift the key: `git config -f "$F" user.name "$V"` with F unset.
+      return denial('R3', "git config with a computed key, or a computed option value before the key, may set the office's hooks, credentials or commands. Write the key and the option values out instead.");
+    }
     if (writtenKey !== undefined) {
       return denial('R3', `git config ${writtenKey ?? '(computed)'} ${configKeyEffect(writtenKey)}. Leave that setting alone.`);
     }
@@ -1083,7 +1343,7 @@ function readOnlyGit(git: GitCall): Denial | null {
   const listing = git.subcommand === 'branch' ? listsRefs(git.args, BRANCH_FLAGS, BRANCH_LIST_MODE)
     : git.subcommand === 'tag' ? listsRefs(git.args, TAG_FLAGS, TAG_LIST_MODE)
       : git.subcommand === 'remote' ? listsRemotes(git.args)
-        : git.subcommand === 'config' ? getsConfig(git.args)
+        : git.subcommand === 'config' ? readsConfig(configCall(git))
           : true;
   if (!listing) return readOnlyDenial(`git ${git.subcommand} may only list or get in a read-only session.`);
   return null;
@@ -1127,40 +1387,6 @@ function listsRemotes(args: string[]): boolean {
   const first = args.find((arg) => !arg.startsWith('-'));
   if (first === undefined) return args.every((arg) => arg === '-v' || arg === '--verbose');
   return first === 'get-url' || first === 'show';
-}
-
-const CONFIG_FLAGS = new Set([
-  '--get', '--get-all', '--get-regexp', '--get-urlmatch', '--list', '-l', '--show-origin', '--show-scope',
-  '--name-only', '-z', '--null', '--global', '--system', '--local', '--worktree', '--includes', '--no-includes',
-  '--bool', '--int', '--path', '--bool-or-int', '--expiry-date', '--all', '--regexp', '--fixed-value', '--no-type',
-  '--type', '--default', '--file', '-f', '--blob', '--url',
-]);
-const CONFIG_VALUED = new Set(['--type', '--default', '--file', '-f', '--blob', '--url', '--comment', '--value']);
-const CONFIG_GET_MODE = new Set(['--get', '--get-all', '--get-regexp', '--get-urlmatch', '--list', '-l']);
-/** git config's options that take no value, written in full; an abbreviation or any other option counts as unknown. */
-const CONFIG_WRITE_FLAGS = new Set([
-  ...[...CONFIG_FLAGS].filter((flag) => !CONFIG_VALUED.has(flag)),
-  '--add', '--replace-all', '--unset', '--unset-all', '--rename-section', '--remove-section', '--edit', '-e', '--append',
-]);
-
-/** git config that only reads: `get` or `list`, a --get or --list mode, or one key name. */
-function getsConfig(args: string[]): boolean {
-  const positionals: string[] = [];
-  const given: string[] = [];
-  for (let index = 0; index < args.length; index += 1) {
-    const arg = args[index];
-    if (!arg.startsWith('-')) {
-      positionals.push(arg);
-      continue;
-    }
-    const name = arg.split('=')[0];
-    given.push(name);
-    if (!arg.includes('=') && CONFIG_VALUED.has(name)) index += 1;
-  }
-  if (!given.every((flag) => CONFIG_FLAGS.has(flag))) return false;
-  if (positionals[0] === 'get' || positionals[0] === 'list') return true;
-  if (given.some((flag) => CONFIG_GET_MODE.has(flag))) return true;
-  return positionals.length <= 1 && (positionals[0] ?? '.').includes('.');
 }
 
 function readOnlyGh(gh: GhCall): Denial | null {
