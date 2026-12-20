@@ -891,7 +891,8 @@ const GRAPHQL_SETTINGS = new RegExp(
  * in a comment or a # in a string can't hide what follows. A string left open ends at its line (GitHub refuses the
  * query anyway), which keeps the pass linear. Operation and fragment names go too (`query updateRepository { viewer }`
  * is a read): GitHub has no field called query, mutation, subscription or fragment, so the word after one is a name.
- * So do aliases and argument names, the names before a colon (`{ updateRepository: viewer { login } }` selects viewer).
+ * So do variables and directives (`$updateRepository`, `@include`), and aliases and argument names, the names before
+ * a colon (`{ updateRepository: viewer { login } }` selects viewer). Commas are blanks in GraphQL.
  */
 function graphqlCode(api: ApiCall): string[] {
   return api.fields
@@ -899,8 +900,9 @@ function graphqlCode(api: ApiCall): string[] {
     .filter((value) => value.split('=')[0] === 'query')
     .map((value) => value.slice('query='.length)
       .replace(/"""(?:[^"\\]|\\"""|\\(?!""")|"(?!""))*(?:"""|$)|"(?:[^"\\\n\r]|\\.)*"?|#[^\n\r]*/g, ' ')
-      .replace(/\b(query|mutation|subscription|fragment)\s+(?!on\b)[_A-Za-z]\w*|\.\.\.\s*(?!on\b)[_A-Za-z]\w*/g, '$1 ')
-      .replace(/\b[_A-Za-z]\w*\s*:/g, ' '));
+      .replace(/[$@][\s,]*[_A-Za-z]\w*/g, ' ')
+      .replace(/\b(query|mutation|subscription|fragment)[\s,]+(?!on\b)[_A-Za-z]\w*|\.\.\.[\s,]*(?!on\b)[_A-Za-z]\w*/g, '$1 ')
+      .replace(/\b[_A-Za-z]\w*[\s,]*:/g, ' '));
 }
 
 /** `gh pr merge` with a word computed: no later guard covers gh, so a computed group or pr action counts as a merge. */

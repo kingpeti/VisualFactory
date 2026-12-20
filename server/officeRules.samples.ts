@@ -537,6 +537,11 @@ export const OFFICE_RULE_SAMPLES: OfficeRuleSample[] = [
   { command: "gh api graphql -f query='mutation { viewer: mergePullRequest(input: {}) { clientMutationId } }'", shell: 'bash', kind: 'builder', allow: false, rule: 'R5' },
   { command: "gh api graphql -f query='mutation { login: updateRepository(input: {}) { clientMutationId } }'", shell: 'bash', kind: 'builder', allow: false, rule: 'R6' },
   { command: "gh api graphql -f query='mutation { viewer: addComment(input: {}) { clientMutationId } }'", shell: 'bash', kind: 'tester', allow: false, rule: 'tester' },
+  // Nor do variables and directives, and commas are blanks.
+  { command: "gh api graphql -f query='query($updateRepository: String!) { search(query: $updateRepository, type: ISSUE, first: 1) { issueCount } }'", shell: 'bash', kind: 'builder', allow: true },
+  { command: "gh api graphql -f query='query($mutation: Boolean!) { viewer { login @include(if: $mutation) } }'", shell: 'bash', kind: 'tester', allow: true },
+  { command: "gh api graphql -f query='query, updateRepository { viewer { login } }'", shell: 'bash', kind: 'builder', allow: true },
+  { command: "gh api graphql -f query='mutation @skip(if: false) { m: mergePullRequest(input: {}) { clientMutationId } }'", shell: 'bash', kind: 'builder', allow: false, rule: 'R5' },
   { command: "gh api graphql -f query='mutation { createLinkedBranch(input: {}) { linkedBranch { id } } }'", shell: 'bash', kind: 'builder', allow: false, rule: 'R5' },
   { command: "gh api graphql -f query='mutation { updateTopics(input: {}) { clientMutationId } }'", shell: 'bash', kind: 'builder', allow: false, rule: 'R6' },
   { command: "gh api graphql -f query='mutation { removeEnterpriseAdmin(input: {}) { clientMutationId } }'", shell: 'bash', kind: 'builder', allow: false, rule: 'R6' },
