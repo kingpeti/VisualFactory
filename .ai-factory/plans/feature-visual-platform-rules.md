@@ -1206,7 +1206,7 @@ Pure modules (D4, D9): nothing imports them until PR 11, so office behaviour doe
 PR: `feat(clis): enforce office rules in Claude Code`. Closes #17. Branch `feature/visual-claude-office-rules`. Depends on PR 3, PR 10.
 Manager gate: real Claude Code sessions refuse forbidden calls in both runtimes before merge (Task 46).
 
-- [ ] Task 40: Translate office rules for Claude Code. (depends on PR 10) (#17)
+- [x] Task 40: Translate office rules for Claude Code. (depends on PR 10) (#17)
   Files: `server/cliRules.ts` (new), `server/cliRules.test.ts` (new).
   `claudeToolCalls(toolName: string, input: Record<string, unknown>): ToolCall[]`: Bash/PowerShell to shell calls;
   Write/Edit/MultiEdit (file_path) and NotebookEdit (notebook_path) to writes; `mcp__<server>__<tool>` split at the first
@@ -1238,7 +1238,7 @@ Manager gate: real Claude Code sessions refuse forbidden calls in both runtimes 
   rule paths on win32 and posix.
   Logging: `debugLog('rules', 'no rules, using defaults', { cwd })`; callers log decisions.
 
-- [ ] Task 41: Enforce in the terminal runtime. (depends on 40) (#17)
+- [x] Task 41: Enforce in the terminal runtime. (depends on 40) (#17)
   Files: `server/clis.ts`, `server/cliRunner.ts`, `server/agentRunner.ts` (SessionOptions only), `server/clis.test.ts`,
   `server/cliRunner.test.ts`, `server/browser.test.ts` (all edit; browser.test.ts: the `ctx: LaunchContext` literal at
   :51-65 gets `rules` built with sessionRules for a builder, or typecheck fails).
@@ -1271,7 +1271,7 @@ Manager gate: real Claude Code sessions refuse forbidden calls in both runtimes 
   Logging: `debugLog('rules', 'denied', { agentId, cli, kind, tool, rule, subagent })` (D39),
   `debugLog('rules', 'dropped saved rules', { agentId })`; never command text, paths, file contents or prompts.
 
-- [ ] Task 42: Enforce in the Agent SDK runtime. (depends on 40) (#17)
+- [x] Task 42: Enforce in the Agent SDK runtime. (depends on 40) (#17)
   Files: `server/agentRunner.ts` (edit).
   Options (:350-370): `const rules = sessionRulesOf(opts)`; spread `claudeSdkOptions(rules, process.platform, onDeny)`;
   `additionalDirectories: [...opts.additionalDirectories, ...rules.writable]`; disallowed (:346-348) adds EnterWorktree
@@ -1280,7 +1280,7 @@ Manager gate: real Claude Code sessions refuse forbidden calls in both runtimes 
   Tests: through cliRules.test.ts (claudeSdkOptions, claudeCanUseTool); no SDK session runs in tests.
   Logging: the Task 41 'denied' debugLog.
 
-- [ ] Task 43: Give every session its rules. (depends on 41) (#17)
+- [x] Task 43: Give every session its rules. (depends on 41) (#17)
   Files: `server/swarm.ts` (edit), `server/sessionRules.test.ts` (new).
   launchSession (:3136-3186), before startSession (:3165): `const linkedDirs = linked ?? (a.host === 'box' ? [] :
   this.linkedRepos(repo).map((linkedRepo) => this.backend.mainDir(linkedRepo.fullName)))` and `const machineEnv =
@@ -1297,7 +1297,7 @@ Manager gate: real Claude Code sessions refuse forbidden calls in both runtimes 
   CEO chat job gives 'ceo' with notesFile built by path.join (no hard-coded separators).
   Logging: none (Task 41 logs decisions).
 
-- [ ] Task 44: Demo parity: a refused push. (depends on 40) (#17)
+- [x] Task 44: Demo parity: a refused push. (depends on 40) (#17)
   Files: `server/demo.ts` (edit), `server/demo.test.ts` (edit).
   Export `demoDeniedPush(rules: OfficeRules, issueNumber: number, cli: AgentCli): Step[]`: [] unless `cli === 'claude'`
   (D33: no false ⛔ for CLIs that are not enforced yet) and `issueNumber % 3 === 0`; else a step
@@ -1308,7 +1308,7 @@ Manager gate: real Claude Code sessions refuse forbidden calls in both runtimes 
   shows; issue 3 with cli 'codex' gives no steps.
   Logging: none (demo).
 
-- [ ] Task 45: Document office rules. (depends on 44) (#17)
+- [x] Task 45: Document office rules. (depends on 44) (#17)
   Files: `CLAUDE.md`, `docs/how-it-works.md`, `README.md`, `docs/agents.md`, `docs/cloud.md`, `docs/fork.md` (edit).
   CLAUDE.md: rewrite the SAFETY bullet (:34-38): Claude Code agents' tool calls are checked by office rules through the
   PreToolUse hook and static deny rules; Codex, OpenCode and Box agents still rely on prompts (PRs 15, 18, Box follow-up).
@@ -1321,7 +1321,7 @@ Manager gate: real Claude Code sessions refuse forbidden calls in both runtimes 
   deny rules only. fork.md: ledger row Office rules | localloop-pro/cubefarm | idea from 1e27b69, written fresh | PR 10
   and PR 11 numbers | four kinds, per-CLI adapters | officeRules, shellCommands, cliRules tests.
 
-- [ ] Task 46: Verify and open the PR. (depends on 45) (#17)
+- [x] Task 46: Verify and open the PR. (depends on 45) (#17)
   Gates: `npm run typecheck`; `npx vitest run server/cliRules.test.ts server/clis.test.ts server/cliRunner.test.ts
   server/browser.test.ts server/demo.test.ts server/sessionRules.test.ts server/officeRules.test.ts`; full `npm test`; `npm run build`.
   Demo (port 4391), in "Real terminals" and again in the Agent SDK runtime: a builder on an issue divisible by 3 shows

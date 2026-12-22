@@ -3,6 +3,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { boxVersions, CLIS, CODEX_HOOK_EVENTS, codexHookCommand, CROSS_TURN_TOOLS, hookReviewKey, interruptions, launchArgs, localUrl, managerQuestion, oneAtATime, screenSince, signedOutScreen, startupKey, trustKey, unwrapCmdShim, type LaunchContext } from './clis.ts';
+import { sessionRules } from './officeRules.ts';
 import { LOCAL_PROVIDERS } from '../shared/models.ts';
 import { describeOfficeTool, describeTool, newScreenshots, screenshotFile, summariseResult } from './agentRunner.ts';
 import { cliChoice } from './restInput.ts';
@@ -260,6 +261,7 @@ describe('launchArgs', () => {
     codexHook: 'codex-hook.cjs',
     plugin: 'file:///plugin.mjs',
     browser: null,
+    rules: sessionRules({ role: 'agent', task: 'issue', defaultBranch: 'main', workDir: '/work/app', temp: '/tmp/machine', readOnlyDirs: [] }),
     ...patch,
   });
   it('starts Claude Code on a chosen session id, with the prompt after --', () => {
@@ -276,14 +278,19 @@ describe('launchArgs', () => {
     const { args } = launchArgs('claude', ctx({ resumeId: 'abc', role: 'ceo', files: { settings: 's', mcp: 'mcp.json', system: 'i' } }));
     expect(args.slice(0, 2)).toEqual(['--resume', 'abc']);
     expect(args).toContain('--mcp-config');
-    expect(args.slice(args.indexOf('--disallowedTools'), args.indexOf('--'))).toEqual(['--disallowedTools', 'AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode', ...CROSS_TURN_TOOLS, 'Bash', 'PowerShell', 'NotebookEdit']);
+    expect(args.slice(args.indexOf('--disallowedTools'), args.indexOf('--'))).toEqual(['--disallowedTools', 'AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode', 'EnterWorktree', 'ExitWorktree', ...CROSS_TURN_TOOLS, 'Bash', 'PowerShell', 'NotebookEdit']);
   });
 
   it('keeps tools that wait across turns away from Claude Code, but not background shells', () => {
     const { args } = launchArgs('claude', ctx());
     expect(CROSS_TURN_TOOLS).toEqual(['Monitor', 'ScheduleWakeup', 'CronCreate', 'CronDelete', 'CronList', 'RemoteTrigger']);
-    expect(args.slice(args.indexOf('--disallowedTools'), args.indexOf('--'))).toEqual(['--disallowedTools', 'AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode', ...CROSS_TURN_TOOLS]);
+    expect(args.slice(args.indexOf('--disallowedTools'), args.indexOf('--'))).toEqual(['--disallowedTools', 'AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode', 'EnterWorktree', 'ExitWorktree', ...CROSS_TURN_TOOLS]);
     for (const cli of ['codex', 'opencode'] as const) expect(launchArgs(cli, ctx()).args.some((a) => a.includes('Monitor') || a.includes('ScheduleWakeup'))).toBe(false);
+  });
+
+  it('lets Claude Code work in the linked floors and the temp folder its rules allow', () => {
+    const { args } = launchArgs('claude', ctx({ additionalDirectories: ['/srv/linked'] }));
+    expect(args.filter((_arg, index) => args[index - 1] === '--add-dir')).toEqual(['/srv/linked', '/tmp/machine']);
   });
 
   it("runs Codex without its sandbox or approvals, and resumes Codex's thread", () => {

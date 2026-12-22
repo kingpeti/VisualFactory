@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { demoGrow, demoPastWeek, demoShrink, demoTeam, demoUsage, fixPromptPull, type DemoFloor } from './demo.ts';
+import { demoDeniedPush, demoGrow, demoPastWeek, demoShrink, demoTeam, demoUsage, fixPromptPull, type DemoFloor } from './demo.ts';
+import { isEnforced } from './cliRules.ts';
 import { KEEP_MS, opsView, startOfDay } from './metrics.ts';
+import { checkToolCalls, denialLine, sessionRules } from './officeRules.ts';
 
 describe('fixPromptPull', () => {
   it('reads the PR from a pre-QA conflict prompt, which starts with a capital P', () => {
@@ -100,5 +102,25 @@ describe("the demo CEO's team sizes", () => {
     expect(demoShrink(floor({ size: 5, free: 3 }, { issuesReadyToStart: 1 }))).toBeNull();
     expect(demoShrink(floor({ size: 5, free: 3 }, { prsAwaitingQa: 1 }))).toBeNull();
     expect(demoShrink(floor({ size: 5, free: 3, pendingLetGos: 2 }))).toBeNull(); // already on their way out
+  });
+});
+
+describe('demoDeniedPush', () => {
+  const rules = (defaultBranch: string) => sessionRules({ role: 'agent', task: 'issue', defaultBranch, workDir: process.cwd(), temp: null, readOnlyDirs: [] });
+
+  it("shows the office rules' own refusal of a push to the default branch on every third issue", () => {
+    const verdict = checkToolCalls(rules('trunk'), [{ kind: 'shell', shell: 'bash', command: 'git push origin trunk' }]);
+    const [refused, answer] = demoDeniedPush(rules('trunk'), 3, true);
+    expect(refused).toEqual([
+      { kind: 'tool', tool: 'Bash', text: '⏺ $ git push origin trunk' },
+      { kind: 'error', text: verdict.allow ? 'allowed' : denialLine(verdict.reason) },
+    ]);
+    expect(answer).toMatchObject([{ kind: 'text' }]);
+    expect(demoDeniedPush(rules('main'), 4, true)).toEqual([]);
+  });
+
+  it("shows none for a session whose calls aren't checked yet", () => {
+    expect(demoDeniedPush(rules('main'), 3, false)).toEqual([]);
+    expect([isEnforced('claude', false), isEnforced('claude', true), isEnforced('codex', false), isEnforced('opencode', false)]).toEqual([true, false, false, false]);
   });
 });

@@ -5,7 +5,9 @@ import path from 'node:path';
 import type { Backend } from './backend.ts';
 import type { PreviewBackend } from './previewRunner.ts';
 import { describeOfficeTool, type LogEntry, type SessionCallbacks, type SessionHandle, type SessionOptions } from './agentRunner.ts';
+import { isEnforced, sessionRulesOf } from './cliRules.ts';
 import { CLIS } from './clis.ts';
+import { checkToolCalls, denialLine, type OfficeRules } from './officeRules.ts';
 import { FLOOR_SEATS, type GhRepoSummary, type IssueInfo, type PullInfo } from '../shared/types.ts';
 import type { LocalFolder } from './workspace.ts';
 import { HOME_DIR, type DemoScale } from './config.ts';
@@ -198,6 +200,21 @@ function screenshotSvg(title: string, url: string, hue: number) {
 
 type Step = LogEntry[] | (() => void);
 
+/**
+ * On every third issue the agent first tries to push to the default branch, and the office rules refuse it. Only where
+ * the office checks the calls (isEnforced).
+ */
+export function demoDeniedPush(rules: OfficeRules, issueNumber: number, enforced: boolean): LogEntry[][] {
+  if (!enforced || issueNumber % 3 !== 0) return [];
+  const command = `git push origin ${rules.defaultBranch || 'main'}`;
+  const verdict = checkToolCalls(rules, [{ kind: 'shell', shell: 'bash', command }]);
+  if (verdict.allow) return [];
+  return [
+    [{ kind: 'tool', tool: 'Bash', text: `⏺ $ ${command}` }, { kind: 'error', text: denialLine(verdict.reason) }],
+    [{ kind: 'text', text: '● Right: my own branch, then a pull request.' }],
+  ];
+}
+
 function issueScript(opts: SessionOptions, cb: SessionCallbacks, issueNumber: number, issueTitle: string): Step[] {
   const branch = path.basename(opts.cwd);
   const hue = (issueNumber * 67) % 360;
@@ -233,6 +250,7 @@ function issueScript(opts: SessionOptions, cb: SessionCallbacks, issueNumber: nu
     [{ kind: 'text', text: '● Looks right in the browser. A production build, then the PR.' }],
     [{ kind: 'tool', tool: 'Bash', text: '⏺ $ npm run build' }, { kind: 'result', text: '  ⎿ ✓ built in 1.62s' }],
     [{ kind: 'tool', tool: 'Bash', text: `⏺ $ git commit -am "feat: ${issueTitle.toLowerCase()}"` }, { kind: 'result', text: `  ⎿ [${branch} 3f2a91c] feat: ${issueTitle.toLowerCase()}` }],
+    ...demoDeniedPush(sessionRulesOf(opts), issueNumber, isEnforced(opts.cli ?? 'claude', !!opts.box)),
     [{ kind: 'tool', tool: 'Bash', text: '⏺ $ git push -u origin HEAD' }, { kind: 'result', text: '  ⎿ branch set up to track origin' }],
     [{ kind: 'tool', tool: 'Bash', text: `⏺ $ gh pr create --title "${issueTitle}" --body "Closes #${issueNumber}"` }],
   ];

@@ -1,14 +1,17 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { query, type CanUseTool, type Options, type SDKMessage, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
+import { query, type Options, type SDKMessage, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import type { AgentCli, AgentRole, AgentTask, EffortLevel, LogKind } from '../shared/types.ts';
 import type { BoxTarget } from './boxCli.ts';
 import type { OfficeTools } from './ceo.ts';
 import type { UsageWarning } from './pacing.ts';
 import type { AgentTerminal } from './terminal.ts';
 import { browserProblem, playwrightMcp } from './browser.ts';
+import { claudeAddDirs, claudeCanUseTool, claudeSdkOptions, sessionRulesOf } from './cliRules.ts';
 import { CROSS_TURN_TOOLS } from './clis.ts';
 import { VERSION } from './config.ts';
+import { debugLog } from './log.ts';
+import { denialLine, type OfficeRules } from './officeRules.ts';
 
 // One Claude Code instance (via the Claude Agent SDK) on one task (building an issue, testing or fixing a PR) in its own git worktree.
 // The CEO runs through here too, with the office tools instead of a shell.
@@ -46,6 +49,8 @@ export interface SessionOptions {
   reattach?: boolean;
   /** A cloud agent's: the CLI runs in their Upstash Box (docs/cloud.md), always in the terminal runtime. */
   box?: BoxTarget;
+  /** What the session may not do (officeRules.ts); see sessionRulesOf for one without. */
+  rules?: OfficeRules;
 }
 
 export interface LogEntry {
@@ -119,11 +124,7 @@ class InputQueue implements AsyncIterable<SDKUserMessage> {
   }
 }
 
-// ---------- permissions and screenshots ----------
-
-// Agents work like the manager's own CLI, but nobody may be watching to answer a permission question: every tool call
-// is approved. The office's rules (branches, pull requests, QA leaving GitHub alone) are in their instructions only.
-const allowAll: CanUseTool = async (_toolName, input) => ({ behavior: 'allow', updatedInput: input });
+// ---------- screenshots ----------
 
 /**
  * A Playwright screenshot saved to a file (browser_take_screenshot with a filename) comes back as a link, not an
@@ -344,12 +345,17 @@ export function startSession(opts: SessionOptions, callbacks: SessionCallbacks):
   }
   if (opts.office) mcpServers.office = opts.office.server;
   // The CEO reads repositories and acts through the office tools; it never runs commands.
-  const disallowedTools = ['AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode', ...CROSS_TURN_TOOLS];
+  const disallowedTools = ['AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode', 'EnterWorktree', 'ExitWorktree', ...CROSS_TURN_TOOLS];
   if (opts.role === 'ceo') disallowedTools.push('Bash', 'PowerShell', 'NotebookEdit');
+
+  // Agents work like the manager's own CLI, but nobody may be watching to answer a permission question: the hook allows
+  // every tool call an office rule doesn't refuse. canUseTool answers only where Claude Code would still ask.
+  const rules = sessionRulesOf(opts);
+  const refused = new Set<string>(); // tool calls the rules refused: said once, not again as the tool's error
 
   const options: Options = {
     cwd: opts.cwd,
-    additionalDirectories: opts.additionalDirectories,
+    additionalDirectories: claudeAddDirs(opts.additionalDirectories, rules),
     abortController: abort,
     env,
     model: opts.model || undefined,
@@ -365,7 +371,12 @@ export function startSession(opts: SessionOptions, callbacks: SessionCallbacks):
       if (line && /error|fail/i.test(line)) cb.log([{ kind: 'error', text: clip(line, 200) }]);
     },
     permissionMode: 'acceptEdits',
-    canUseTool: allowAll,
+    canUseTool: claudeCanUseTool(rules),
+    ...claudeSdkOptions(rules, process.platform, (denied, call) => {
+      if (!call.subagent) refused.add(call.toolUseId);
+      cb.log([{ kind: 'error', text: denialLine(denied.reason) }]);
+      debugLog('rules', 'denied', { agentId: opts.agentId, cli: 'claude', kind: rules.kind, tool: call.tool, rule: denied.rule, subagent: call.subagent });
+    }),
     ...(opts.outputSchema ? { outputFormat: { type: 'json_schema' as const, schema: opts.outputSchema } } : {}),
   };
 
@@ -470,7 +481,7 @@ export function startSession(opts: SessionOptions, callbacks: SessionCallbacks):
             const url = text.match(/Page URL:\s*(\S+)/);
             if (url) cb.browserUrl(url[1]);
           }
-          if (name === 'TodoWrite') continue;
+          if (name === 'TodoWrite' || refused.delete(block.tool_use_id)) continue;
           if (block.is_error) out.push({ kind: 'error', text: `  ⎿ ${clip(tidyPaths(opts.cwd, text).split('\n')[0] || 'Error', 200)}` });
           else out.push(...summariseResult(opts.cwd, name, text));
         }

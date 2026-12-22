@@ -37,6 +37,7 @@ import { PREVIEW_SLUG } from './previewRunner.ts';
 import { pruneQaShots, qaShotsDir, readQaShot, removeQaShots, saveQaShots } from './qaShots.ts';
 import { agentPromptPreview, ceoPromptPreview, devBranch, devSystemPrompt, failedLogLines, noPushNudge, ownPrLine, qaBranch, qaSystemPrompt } from './prompts.ts';
 import { QA_RESUME_PROMPT, qaRetry } from './qaRetry.ts';
+import { sessionRules } from './officeRules.ts';
 import { drainDecision, lastUpdateMessage, POSTPONE_MS, type DrainInput, type LastUpdate } from './officeUpdate.ts';
 import { clampPacingSessions, DEFAULT_PACING_SESSIONS, mayStart, PACING_MS, pacingMessage, resumeRefusal, usageLabel, usageView, waived, warningView, type UsageWarning, type Waiver, type WorkKind } from './pacing.ts';
 import { emptyHistory, loadHistory, opsView, recordChecks, recordCost, recordMerges, recordQa, type OpsFloorState, type OpsHistory } from './metrics.ts';
@@ -329,6 +330,7 @@ const CEO_EFFORT: EffortLevel = 'xhigh';
 const CEO_NAME = 'Morgan';
 // The CEO's own folder: its notes about the company live here. Repos are read through their clones.
 const CEO_DIR = path.join(HOME_DIR, 'ceo');
+const CEO_NOTES = path.join(CEO_DIR, 'NOTES.md');
 const DEFAULT_PROJECTS_DIR = defaultProjectsDir(path.resolve(import.meta.dirname, '..'));
 const MAX_ISSUES_PER_JOB = 12;
 const KEEP_MESSAGES = 200;
@@ -3161,6 +3163,8 @@ export class Swarm {
     a.status = 'working';
     this.activity.set(a.id, Date.now());
     const how = this.sessionRuntime(a, resumeSessionId);
+    const linkedDirs = linked ?? (a.host === 'box' ? [] : this.linkedRepos(repo).map((linkedRepo) => this.backend.mainDir(linkedRepo.fullName)));
+    const machineEnv = this.machineEnv(a);
     this.emitAgent(a);
     const active = (entries: LogEntry[]) => {
       if (entries.some((e) => e.kind !== 'manager')) this.activity.set(a.id, Date.now());
@@ -3173,10 +3177,11 @@ export class Swarm {
         model: this.modelFor(a, how.cli),
         effort: a.effort || this.state.settings.defaultEffort,
         browserTesting: repo.browserTesting,
-        additionalDirectories: linked ?? (a.host === 'box' ? [] : this.linkedRepos(repo).map((r) => this.backend.mainDir(r.fullName))),
+        additionalDirectories: linkedDirs,
         role: a.role,
         task: a.task,
-        env: this.machineEnv(a),
+        rules: sessionRules({ role: a.role, task: a.task, defaultBranch: repo.defaultBranch, workDir: cwd, temp: machineEnv?.TMP ?? (a.host === 'box' ? '/tmp' : null), readOnlyDirs: linkedDirs }),
+        env: machineEnv,
         outputSchema,
         ...(box ? { box } : {}),
         // An agent's CLI stays at its prompt after building or fixing, for the manager and for follow-ups; after QA it
@@ -4620,6 +4625,7 @@ export class Swarm {
     }
     // A chat carries on from the CEO's last session, so "why did you propose that?" has an answer.
     const how = this.sessionRuntime(a, job.kind === 'chat' ? (a.sessionId ?? undefined) : undefined);
+    const floorDirs = this.state.repos.filter((floorRepo) => this.repoRt.get(floorRepo.id)?.cloneStatus === 'ready').map((floorRepo) => this.backend.mainDir(floorRepo.fullName));
     rt.session = this.backend.startSession(
       {
         cwd: CEO_DIR,
@@ -4628,8 +4634,9 @@ export class Swarm {
         model: a.model || CEO_MODEL,
         effort: a.effort || CEO_EFFORT,
         browserTesting: false,
-        additionalDirectories: this.state.repos.filter((r) => this.repoRt.get(r.id)?.cloneStatus === 'ready').map((r) => this.backend.mainDir(r.fullName)),
+        additionalDirectories: floorDirs,
         role: 'ceo',
+        rules: sessionRules({ role: 'ceo', defaultBranch: '', workDir: CEO_DIR, temp: null, readOnlyDirs: floorDirs, notesFile: CEO_NOTES }),
         office: this.officeTools(),
         ...how,
       },

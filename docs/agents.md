@@ -82,6 +82,19 @@ Cloud agents work this way today ([Signing a cloud agent in](cloud.md#signing-a-
 
 Other machines elsewhere (roadmap step 3) will get their own config folders (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, OpenCode's XDG folders) with onboarding and folder trust filled in, signed in the same way.
 
+## Office rules
+
+What an agent may do follows from its task, not from who it is. Before each tool call of a Claude Code agent on this computer runs, the office checks it against the rules of the session's kind:
+
+| Kind | Sessions | May not |
+|------|----------|---------|
+| builder | building an issue, fixing a PR | push to the default branch, force-push, push tags, merge, review, release, change repository settings, write files outside its worktree and temp folder |
+| tester | QA | all of that, and commit, push, or open, edit or comment on issues and PRs |
+| read-only | none yet | run anything but reading commands, write files |
+| ceo | the CEO | use a shell, write any file but its notes |
+
+A refused call shows as `⛔ Office rule: ...` in the agent's log (in a real terminal, Claude Code shows the same reason in its own words), with what to do instead, and the agent carries on. The rules also hold for what the agent does when you type at its prompt, but not for a command you run there yourself with `!`. A CLI that was already running when the office got these rules gets them with its next task or the next prompt you type at it; a call it makes before that is refused. See the [safety model](how-it-works.md#safety-model) for what isn't covered.
+
 ## Roadmap
 
 1. **Interchangeable agents** (done): no roles, titles or QA lab; any free agent takes any task; the CEO scales teams; lobby candidates with provider, model and effort.
