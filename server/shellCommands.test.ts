@@ -259,6 +259,19 @@ const bashRows: Row[] = [
   { name: 'shell fed a pipe through /dev/stdin', line: "echo 'git push origin main' | bash /dev/stdin", expected: null },
   { name: 'shell running a process substitution', line: "bash <(echo 'gh pr merge 7')", expected: null },
   { name: 'carriage return inside a word', line: 'g\rh pr merge 7', expected: null },
+  { name: 'time before an assignment', line: 'time CI=1 git push', expected: [{ argv: ['git', 'push'], assigns: ['CI'] }] },
+  { name: 'time before a group and reserved words', line: 'time { git push; }; time -p -- ! git pull; time if a; then b; fi', expected: [{ argv: ['git', 'push'] }, { argv: ['git', 'pull'] }, { argv: ['a'] }, { argv: ['b'] }] },
+  { name: 'time before a coprocess', line: 'time coproc git push', expected: null },
+  { name: 'time alone and by path', line: 'time; /usr/bin/time -f %e env A=1 git push', expected: [{ argv: ['git', 'push'], assigns: ['A'] }] },
+  { name: 'nested braces', line: 'git {push,origin,main,{}}', expected: null },
+  { name: 'braces around no comma', line: 'x {} {{a}},{{b}} @{u}..HEAD a{b}c', expected: [{ argv: ['x', '{}', '{{a}},{{b}}', '@{u}..HEAD', 'a{b}c'] }] },
+  { name: 'compgen stores into a variable', line: 'compgen -V D -W "a b"', expected: [{ argv: ['compgen', '-V', 'D', '-W', 'a b'], assigns: ['D'] }] },
+  { name: 'printf with a computed option', line: "printf $O D 'a b'", expected: null },
+  { name: 'a value split in a declaration', line: 'export "X"=$E; command export X=$E; \\export X=$E; export X=$E', expected: [{ assigns: ['X', '*'] }, { assigns: ['X', '*'] }, { assigns: ['X', '*'] }, { assigns: ['X'] }] },
+  { name: 'a heredoc whose end closes the substitution', line: 'echo $(cat <<E\nfoo\nE)\ngit push origin main\nE\n)', expected: null },
+  { name: 'the settings the office makes', line: 'GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=always git fetch; export GH_PROMPT_DISABLED=1; env GCM_INTERACTIVE=never gh pr list', expected: [{ assigns: ['GIT_TERMINAL_PROMPT=0', 'GCM_INTERACTIVE'] }, { assigns: ['GH_PROMPT_DISABLED=1'] }, { assigns: ['GCM_INTERACTIVE=never'] }] },
+  { name: 'function substitution (bash 5.3)', line: 'echo "${ git push origin main; }"', expected: null },
+  { name: 'function substitution into REPLY', line: 'echo ${| REPLY=x; }', expected: null },
   { name: 'BASH_CMDS renames a command', line: 'BASH_CMDS[cat]=/usr/bin/gh; cat pr merge 7', expected: null },
   { name: 'exported function', line: "env 'BASH_FUNC_git%%=() { gh pr merge 7; }' bash -c 'git status'", expected: null },
   { name: 'PS4 runs under set -x', line: "PS4='$(gh pr merge 7)'; set -x; true", expected: null },
@@ -506,6 +519,9 @@ const cmdRows: Row[] = [
   { name: 'set /a assigns every variable', line: 'set /a X=1,GIT_CONFIG_COUNT+=2', expected: [{ argv: ['set', '/a', 'X=1,GIT_CONFIG_COUNT+=2'], assigns: ['X', 'GIT_CONFIG_COUNT'] }] },
   { name: 'set /a with the expression attached', line: 'set /aHOME=5', expected: [{ argv: ['set', '/aHOME=5'], assigns: ['HOME'] }] },
   { name: 'set /p with the name attached', line: 'set /pHOME=Dir?', expected: [{ argv: ['set', '/pHOME=Dir?'], assigns: ['HOME'] }] },
+  { name: "set with a setting of the office's", line: 'set "GIT_TERMINAL_PROMPT=0" && git fetch', expected: [{ assigns: ['GIT_TERMINAL_PROMPT=0'] }, {}] },
+  // Unquoted, cmd keeps a blank before && in the value, which the words don't show.
+  { name: 'the same unquoted', line: 'set GIT_TERMINAL_PROMPT=0 && git fetch', expected: [{ assigns: ['GIT_TERMINAL_PROMPT'] }, {}] },
   { name: 'set with a computed name', line: 'set !X!=1', expected: [{ assigns: ['*'] }] },
   { name: 'set with a switch only first', line: 'set !X!=value /abc', expected: [{ assigns: ['*'] }] },
   { name: 'set with /a as value text', line: 'set !X!=1 /a', expected: [{ assigns: ['*'] }] },
@@ -529,6 +545,149 @@ const cmdThroughBashRows: Row[] = [
   { name: 'for /f through cmd //c', line: "cmd //d //c \"for /f %i in (^'gh pr merge 7^') do echo %i\"", expected: null },
 ];
 
+/** splits: which words may become several when they run, and whether quotes would keep them whole. */
+const bashSplitRows: Row[] = [
+  { name: 'unquoted values', line: 'x $D "$D" a$D ${D} "a"$D --opt=$D $1 $*', expected: [{ splits: [null, 'unquoted', null, 'unquoted', 'unquoted', 'unquoted', 'unquoted', 'unquoted', 'unquoted'] }] },
+  { name: 'the values that may split', line: "x '$a'$D'b'\"$C\"${E} \"$F\"", expected: [{ splits: [null, 'unquoted', null], parts: [[], ['$D', '${E}'], []] }] },
+  { name: 'substitutions', line: 'x $(a) "$(b)" `c` "`d`" <(e)', expected: [{ splits: [null, 'unquoted', null, 'unquoted', null, null] }, {}, {}, {}, {}, {}] },
+  { name: 'lists, quoted or not', line: 'x "$@" $@ "${A[@]}" "${@:1}" "${!R}" "${1+"$@"}" "--x=$@"', expected: [{ splits: [null, 'several', 'several', 'several', 'several', 'several', 'several', 'several'] }] },
+  { name: 'lists joined to one word', line: 'x "$*" "${A[*]}" "$(echo "$@")"', expected: [{ splits: [null, null, null, null] }, {}] },
+  { name: 'numbers, literals and globs', line: "x $? $# $$ $! ${#A} $((1 + 2)) '$D' \\$D a$ *.ts", expected: [{ splits: Array(11).fill(null) }] },
+  { name: 'words from xargs', line: 'ls | xargs git push', expected: [{}, { argv: ['git', 'push', ''], splits: [null, null, 'several'] }] },
+  { name: 'a word xargs fills in', line: 'ls | xargs -I{} gh api x/{}', expected: [{}, { splits: [null, null, null], dynamic: [false, false, true] }] },
+  { name: 'an inner line', line: "bash -c 'git -C $1 status' x \"$D\"", expected: [{ argv: ['git', '-C', '$1', 'status'], splits: [null, null, 'unquoted', null] }] },
+  // A value that splits among a wrapper's own words is kept on the command's name.
+  { name: 'unquoted value before a wrapped command', line: 'timeout $T nohup git status', expected: [{ argv: ['git', 'status'], splits: ['unquoted', null] }] },
+  { name: 'unquoted value in an env assignment', line: "env A=$X bash -c 'git status; ls'", expected: [{ argv: ['git', 'status'], splits: ['unquoted', null] }, { argv: ['ls'], splits: ['unquoted'] }] },
+  { name: 'unquoted value in xargs options', line: 'ls | xargs -P $N git add', expected: [{}, { argv: ['git', 'add', ''], splits: ['unquoted', null, 'several'] }] },
+  { name: 'quoted value before a wrapped command', line: 'timeout "$T" git status', expected: [{ argv: ['git', 'status'], splits: [null, null] }] },
+  { name: 'unquoted value after a wrapped command', line: 'timeout 5 git log $R', expected: [{ argv: ['git', 'log', '$R'], splits: [null, null, 'unquoted'] }] },
+];
+
+/** Checked against Windows PowerShell 5.1: only a value that is a whole word passes an array's elements as words. */
+const powerShellSplitRows: Row[] = [
+  { name: 'a list with blanks at its commas', line: "x a, b ,c; y 'a',\n 'b'\nz a,`\n b", expected: [{ argv: ['x', 'a', 'b', 'c'] }, { argv: ['y', 'a', 'b'] }, { argv: ['z', 'a', 'b'] }] },
+  { name: 'a list without blanks', line: 'x a,b "c","d"', expected: [{ argv: ['x', 'a,b', 'c,d'] }] },
+  { name: 'a list with some blanks splits at every comma', line: 'git push origin HEAD,--force, x', expected: null },
+  { name: 'the same as a value', line: "$x = 'a','b', 'c'; git push", expected: [{ argv: ['git', 'push'] }] },
+  { name: 'the same, blank before the comma', line: 'git push origin HEAD,--force , x', expected: null },
+  { name: 'the same, blank first', line: 'git push origin x, HEAD,--force', expected: null },
+  { name: 'a backtick before a blank is a blank', line: 'x a ` b` c ` ; ` y', expected: [{ argv: ['x', 'a', 'b c'] }, { argv: ['y'] }] },
+  { name: 'text after a member or an index', line: 'git commit -m $pwd.Path--no-verify', expected: null },
+  { name: 'text after a group\'s member', line: 'x (pwd).Path"y"', expected: null },
+  { name: 'a dot before a variable', line: '$l = ls; git -C .$l status', expected: [{}, { argv: ['git', '-C', '.', '$l', 'status'], splits: [null, null, null, 'array', null] }] },
+  { name: 'a dot before a string', line: 'git -C ."push" origin main', expected: [{ argv: ['git', '-C', '.', 'push', 'origin', 'main'] }] },
+  { name: 'a path starting with a dot', line: 'x ./a .git .\\b', expected: [{ argv: ['x', './a', '.git', '.\\b'] }] },
+  { name: 'a comment mark inside a word', line: 'git commit -m x<# -n #>', expected: null },
+  { name: 'whole values', line: '$d = ls; x $d ${d} $o.P $a[0] (pwd) $(pwd) -C:$d', expected: [{ argv: ['ls'] }, { splits: [null, 'array', 'array', 'array', 'array', 'array', 'array', 'array'] }, {}, {}] },
+  { name: 'values inside a word', line: 'x "$d" --git-dir=$d -$d $d/sub $d"b" $d,b a$(pwd)', expected: [{ splits: Array(8).fill(null) }, {}] },
+  { name: 'environment variables are strings', line: 'x $env:X ${env:X}', expected: [{ splits: [null, null, null] }] },
+  { name: 'splats and array groups', line: 'x @o @(pwd)', expected: [{ splits: [null, 'several', 'several'] }, {}] },
+  // A string or group that starts a word ends it, unless a member, an index or a comma follows.
+  { name: 'text after a quoted command name', line: '& "git"push origin main', expected: [{ argv: ['git', 'push', 'origin', 'main'] }] },
+  { name: 'text after a quoted value', line: "git -C \".\"push -m 'a'--no-verify", expected: [{ argv: ['git', '-C', '.', 'push', '-m', 'a', '--no-verify'] }] },
+  { name: 'text after a group', line: 'git -C (pwd)push $(pwd)x', expected: [{ argv: ['git', '-C', '(pwd)', 'push', '$(pwd)', 'x'] }, {}, {}] },
+  { name: 'text after a here-string', line: "x @'\na\n'@b", expected: [{ argv: ['x', 'a', 'b'] }] },
+  { name: 'two strings', line: "$c = ls; x 'a'\"b\" \"a\"$c", expected: [{}, { argv: ['x', 'a', 'b', 'a', '$c'], splits: [null, null, null, null, 'array'] }] },
+  { name: 'member, index and list after a string or group', line: 'x "a".Length (pwd).Path "a","b" "a","b"c', expected: [{ argv: ['x', 'a.Length', '(pwd).Path', 'a,b', 'a,b', 'c'], splits: [null, 'array', 'array', null, null, null] }, {}] },
+];
+
+/** cmd pastes a value into the line, so quotes around it hold nothing together once it has quotes of its own. */
+const cmdSplitRows: Row[] = [
+  { name: 'for variables', line: 'for %i in (a b) do x %i "%i" %~ni', expected: [{ splits: [null, 'several', 'several', 'several'] }] },
+  { name: 'delayed variables', line: 'x !D! "!D!"', expected: [{ splits: [null, 'several', 'several'] }] },
+  { name: 'a percent or exclamation mark as text', line: 'x "100% done" & x "feat!: x"', expected: [{ splits: [null, null] }, { splits: [null, null] }] },
+  { name: 'a caret before a blank is a blank', line: 'x a^ b ^ c^&d', expected: [{ argv: ['x', 'a', 'b', 'c&d'] }] },
+  { name: 'a pasted part of a one-letter variable', line: 'git -C %D:~0,99%', expected: null },
+  { name: 'an escaped quote', line: 'git commit -m "5\\" pipe" -n -m "6\\" pipe"', expected: null },
+  { name: 'a format of git log', line: "git log --format='%h %s'", expected: [{ argv: ['git', 'log', "--format='%h", "%s'"], splits: [null, null, null, null] }] },
+  { name: 'a for variable outside a loop is text', line: 'x "use %s"', expected: [{ splits: [null, null] }] },
+];
+
+/** How the values of git's -C in a line may split. */
+const folderSplits = (line: string, shell: 'bash' | 'powershell'): (string | null)[] => {
+  const commands = splitCommands(line, shell)?.filter((command) => command.argv[0] === 'git' && command.argv[1] === '-C') ?? [];
+  expect(commands.length, 'git -C commands read').toBeGreaterThan(0);
+  return commands.map((command) => command.splits[2]);
+};
+
+describe('variables a line sets to one word', () => {
+  it.each([
+    'D=/x; git -C $D status', "D='/x'\ngit -C ${D}/sub status", 'D=~/x && git -C $D status', 'D="C:\\Users\\pat"; git -C $D status',
+    'D=/x; while IFS= read -r line; do echo "$line"; done < f; git -C $D status', 'D=/x; ls | while IFS=, read -r a b; do git -C $D status; done',
+    'D=HEAD~3; git -C $D status', 'time D=/x; git -C $D status', 'export D=/x; git -C $D status', 'local -r D=/x; git -C $D status', 'D=/x E=y; git -C $D/$E status', 'D=/x; D=/y; git -C $D status',
+    'if true; then D=/x; else D=/y; fi; git -C $D status', 'D=/x; (cd y; git -C $D status)', 'D=/x; echo "$(git -C $D status)"',
+    'D=/x; E="a b"; echo $E; git -C $D status', "bash -c 'D=/x; git -C $D status'",
+    'for D in a b; do git -C $D status; done', "for D in 1 'b' \"c\"; do :; done; git -C $D status", 'R=/x; for D in a b; do git -C $R/$D status; done',
+    'D=$(git branch --show-current); git -C $D status', 'D="$(git rev-parse --abbrev-ref HEAD)"; git -C $D status',
+    'D=`git symbolic-ref --short HEAD`; git -C $D status', 'git -C $(git branch --show-current) status', 'git -C x-`git branch --show-current` status',
+  ])('bash keeps it whole: %s', (line) => {
+    for (const splits of folderSplits(line, 'bash')) expect(splits).toBeNull();
+  });
+
+  it.each([
+    // Not set, set later, or set to something else than one word.
+    'git -C $D status', 'git -C $D status; D=/x', 'while true; do git -C $D status; D=/x; done', "D='. -c k=v'; git -C $D status",
+    'D=; git -C $D status', 'D=-ck=v; git -C $D status', "D='*'; git -C $D status", 'D=*; git -C $D status', 'D=$E; git -C $D status',
+    'D=$(pwd); git -C $D status', "D='$(git branch --show-current)'; git -C $D status", 'D=/x; git -C $D$E status', 'D=/x; git -C ${D/x/ y} status',
+    // Set another way too, wherever that stands.
+    "D='. -c k=v'; D=/x; git -C $D status", "D=/x; git -C $D status; D='. -c k=v'", "D=/x; if true; then D='. -c k=v'; fi; git -C $D status",
+    "D=/x; while true; do git -C $D status; D='. -c k=v'; done", "D=/x; (D='a b'); git -C $D status", 'D=/x; D+=y; git -C $D status',
+    'D=/x git -C $D status', "D=/x; D='a b' true; git -C $D status", 'D=/x; env D=y true; git -C $D status', "D=/x; export D='a b'; git -C $D status",
+    'D=/x; export D; git -C $D status', 'D=/x; local D=$E; git -C $D status', 'D=/x; D[0]=y; git -C $D status', 'D=/x; unset D; git -C $D status',
+    'D=/x; read -r D; git -C $D status', 'D=/x; printf -v D %s y; git -C $D status', 'D=/x; mapfile D < f; git -C $D status',
+    'D=/x; getopts x D; git -C $D status', 'D=4; : $((D = 5)); git -C $D status', 'D=4; let D=5; git -C $D status',
+    'D=4; declare -i D=5; git -C $D status', "D=/x; declare -n r=D; r='a b'; git -C $D status", 'D=/x; : ${D:=y}; git -C $D status',
+    'D=~+; git -C $D status', 'export D=x:~-; git -C $D status', 'for D in ~1; do git -C $D status; done',
+    "D=/x; time D='. -c k=v'; git -C $D status", "D=/x; time { D='. -c k=v'; }; git -C $D status", "D=/x; time for D in 'a b'; do git -C $D status; done",
+    'IFS= read -r D < f; git -C $D status', 'D=a/b; IFS=/ read -r IFS < f; git -C $D status', 'D=a/b; IFS=/ read -raIFS < f; git -C $D status',
+    'D=a/b; read -r IFS < f; git -C $D status', 'D=a/b; IFS=/ export X=1; git -C $D status', 'D=a/b; for IFS in /; do git -C $D status; done',
+    'IFS=/; git -C $(git branch --show-current) status', 'IFS=/; git -C `git branch --show-current` status', 'BASH_ARGV0=x; git -C $BASH_ARGV0 status', 'D=/x; compgen -V D -W "a b"; git -C $D status',
+    // Loops over something else than literals.
+    'for D in a *; do git -C $D status; done', 'for D in a $E; do git -C $D status; done', "for D in 'a b'; do git -C $D status; done",
+    'for D in -c x; do git -C $D status; done', 'for D; do git -C $D status; done', 'for D in; do git -C $D status; done',
+    "for D in a; do :; done; for D in 'a b'; do git -C $D status; done",
+    // IFS or a computed name changed: nothing is certain. PWD changes with cd.
+    'IFS=/; D=a/b; git -C $D status', 'D=/x; export "$E"=1; git -C $D status', 'PWD=/x; cd "a b"; git -C $PWD status',
+    "D='. -c k=v' bash -c 'true || D=/x; git -C $D status'",
+  ])('bash may split it: %s', (line) => {
+    expect(folderSplits(line, 'bash')).toContain('unquoted');
+  });
+
+  it.each([
+    'git -C $dir status', 'git -C ${dir} status', 'git -C $PWD status', "$d = 'C:\\a b'; git -C $d status", '$d = "$x\\sub"; git -C $d status',
+    '$d = 12; git -C $d status', "$D = 'a'\n$d = 'b'\ngit -C $script:d status", "if ($x) { $d = 'a' } else { $d = 'b' }; git -C $d status",
+    "$d = $e = 'a'; git -C $d status", "foreach ($d in 'a', 'b c') { git -C $d status }", 'foreach ($d in @("a","$b", 3)) { git -C $d status }',
+    "$e = 'a', 'b'; git -C $d status", "ls -Path x | tee-x -v; $d = 'a'; git -C $d status",
+  ])('PowerShell keeps it whole: %s', (line) => {
+    for (const splits of folderSplits(line, 'powershell')) expect(splits).toBeNull();
+  });
+
+  it.each([
+    "$d = '.', '-c', 'k=v'; git -C $d status", "$d = @('.'); git -C $d status", '$d = Get-Location; git -C $d status', '$d = (pwd); git -C $d status',
+    "$d = 'a' + 'b'; git -C $d status", "$d = & 'a'; git -C $d status", "$d = 'a' | Write-Output; git -C $d status", "$d = 'a' && ls; git -C $d status",
+    '$d = $e; git -C $d status', "$d = 'a'; $d += 'b'; git -C $d status", "$d = '-ck=v'; git -C $d status", "$d = '. \" -c k=v'; git -C $d status",
+    "$d = 'a'; if ($x) { $d = 'a', 'b' }; git -C $d status", "while ($x) { git -C $d status; $d = 'a', 'b' }", "$D = $e = 'a', 'b'; git -C $d status",
+    "$script:d = 'a', 'b'; git -C $d status", '$x = @"\n$($d = ls)\n"@; git -C $d status',
+    'foreach ($d in $dirs) { git -C $d status }', "foreach ($d in ('a', 'b'), 'c') { git -C $d status }", 'foreach ($d in ls) { git -C $d status }',
+    // Set without an =, or by PowerShell itself.
+    'ls -OutVariable d; git -C $d status', 'ls -ov:d; git -C $d status', 'ls -PipelineVariable d; git -C $d status', 'Set-Variable d $x; git -C $d status',
+    'ls | Tee-Object -v d; git -C $d status', "& { git -C $args status } '.' '-c' 'k=v'", 'ls | ForEach-Object { git -C $_ status }', 'git -C $function:d status',
+    'git -C $d.Path status', 'git -C $d[0] status',
+    'ls \u2013OutVariable d; git -C $d status', 'ls \u2014ov d; git -C $d status',
+  ])('PowerShell may split it: %s', (line) => {
+    expect(folderSplits(line, 'powershell').some((splits) => splits !== null)).toBe(true);
+  });
+
+  it.each([
+    ["$d = 'a', '-b'", 'several'], ["$d = 'a','b'", 'several'], ["$d = @('a',\n  'b')", 'several'], ["$d = @(); $d += '-n'", 'several'], ['$d = $a, "b"', 'several'],
+    ["if ($x) { $d = 'a', 'b' } else { $d = ls }", 'several'],
+    ['$d = ls', 'array'], ['$d = @(ls)', 'array'], ["$d = '-n'", 'array'], ["$d = 'a, b' + $x", 'array'], ['Set-Variable d a,b', 'array'],
+  ])('a list written out is several words, quoted or not: %s', (line, splits) => {
+    expect(folderSplits(`${line}; git -C $d status`, 'powershell')).toEqual([splits]);
+  });
+});
+
 describe('splitCommands', () => {
   describe.each([
     ['bash', bashRows],
@@ -536,6 +695,9 @@ describe('splitCommands', () => {
     ['powershell', powerShellEnvRows],
     ['cmd', cmdRows],
     ['bash', cmdThroughBashRows],
+    ['bash', bashSplitRows],
+    ['powershell', powerShellSplitRows],
+    ['cmd', cmdSplitRows],
   ] as const)('%s', (shell, rows) => {
     it.each(rows)('$name', (row) => {
       const result = splitCommands(row.line, shell);
@@ -547,11 +709,13 @@ describe('splitCommands', () => {
     });
   });
 
-  it('keeps argv and dynamic the same length', () => {
+  it('keeps argv, dynamic, splits and parts the same length', () => {
     const commands = splitCommands('FOO=1 sudo env -u X git push "$REF" `id`', 'bash');
     expect(commands).toHaveLength(2);
     for (const command of commands ?? []) {
       expect(command.dynamic).toHaveLength(command.argv.length);
+      expect(command.splits).toHaveLength(command.argv.length);
+      expect(command.parts).toHaveLength(command.argv.length);
     }
   });
 });

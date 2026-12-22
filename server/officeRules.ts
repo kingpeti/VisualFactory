@@ -5,7 +5,7 @@
 import path from 'node:path';
 import { z } from 'zod';
 import type { AgentRole, AgentTask } from '../shared/types.ts';
-import { type ShellCommand, splitCommands } from './shellCommands.ts';
+import { type ShellCommand, splitCommands, type WordSplit } from './shellCommands.ts';
 
 export type RulesKind = 'builder' | 'tester' | 'read-only' | 'ceo';
 
@@ -130,6 +130,11 @@ function afterPrefix(word: string, target: string): string {
   return String.raw`(?:(?:${word}){0,8}${target}|(?:${word}){8}(?:[-/]|\w+\+?=|${REDIRECT_START}))`;
 }
 
+/** A variable's name, unless the line gives it the office's own value (OFFICE_SETTINGS in shellCommands.ts). */
+function unlessSetTo(name: string, value: string): string {
+  return String.raw`${name}(?!\s*=\s*["']?${value}["']?(?:[\s;&|)}]|$))`;
+}
+
 /** A command name where a command can start: not a file (`.env`) or an option (`--env-file`, `cross-env`). */
 function commandName(names: string): string {
   return String.raw`(?<![\w.-])(?:${names})`;
@@ -217,6 +222,23 @@ const TABLE_KEY = String.raw`\s*(?:[^\s};@](?:[^};\n@]|@(?!\{))*[;\n]\s*)*?["']?
  */
 const POWERSHELL_TARGETS = String.raw`(?:\s*,\s*(?:\[(?:[^\[\]=;\n]|\[[^\[\]\n]*\])*\]\s*)*`
   + String.raw`(?:\$(?:\{[^}\n]*\}|[\w:?]+)(?:\.\w+|\[[^\]\n]*\])*|\([^()\n]*\)))+`;
+/** A character of git's own words, not where another git starts: each match start reads up to the next. */
+const GIT_CHAR = String.raw`(?:(?!${commandName('git')}(?![\w-]))[^${WORD_END}])`;
+
+/** Options, those named taking the next word as their value. */
+function gitOptions(valued: string): string {
+  return String.raw`(?:${BLANK}+(?:(?:${valued})${BLANK}+(?!-)${GIT_CHAR}+|-${GIT_CHAR}*))*`;
+}
+
+/**
+ * cmd's %NAME% in git's options, its subcommand, or git config's options and key (`git config --file %V% x`): its text
+ * is pasted in, so it can hold any of them. Elsewhere (`git add %F%`) it passes.
+ */
+const GIT_PASTED = commandName('git') + String.raw`(?:\.exe)?["']?`
+  + gitOptions('-[Cc]|--(?:git-dir|work-tree|namespace|config-env|super-prefix|attr-source|list-cmds)')
+  + String.raw`(?:${BLANK}+config(?:${BLANK}+(?:set|unset|(?:rename|remove)-section))?`
+  + gitOptions(String.raw`--(?:file|blob|type|default|comment|value|url)|-\w*[ft]`)
+  + String.raw`)?${BLANK}+${GIT_CHAR}*?%[^%${WORD_END}]+%`;
 
 /**
  * Words that make an unreadable shell line worth refusing (match it with the `i` flag). Shared with the Codex hook
@@ -226,11 +248,12 @@ const POWERSHELL_TARGETS = String.raw`(?:\s*,\s*(?:\[(?:[^\[\]=;\n]|\[[^\[\]\n]*
  * `eval "HOME=x ..."`, `bash -lc 'HOME=x ...'`, `$SHELL -c ..`, `bash <<< ..`, cmd's `set HOME=x`, `export {HOME=x,A=1}`,
  * `${HOME:=x}`, arithmetic), PowerShell's `$env:HOME = x`, `Env:HOME` and computed Env: items, Rename-Item and
  * New-Item, Start-Process -Environment, .NET's environment setters, `unset`, `env -u`, `for`/`select`, `read`,
- * `printf -v` and `wait -p`. Some lines cost time
- * that grows with the square of their length, so a line of UNREADABLE_LINE_LIMIT characters or more matches unread.
+ * `printf -v` and `wait -p`. The git guard's variables have names of their own, so a mention counts, as for GH_TOKEN.
+ * cmd's %NAME% counts where git's options or a config key stand (GIT_PASTED). Some lines cost time that grows with the
+ * square of their length, so a line of UNREADABLE_LINE_LIMIT characters or more matches unread.
  */
 export const GUARDED_COMMAND_SOURCE = String.raw`^[\s\S]{${UNREADABLE_LINE_LIMIT}}`
-  + String.raw`|\b(?:push|merge|review|release|workflow|commit|credential|hooksPath|GH_TOKEN|GITHUB_TOKEN|GH_CONFIG_DIR|GIT_ASKPASS|graphql|mirror|(?:ssh|gpg|deploy)-key|SetEnvironmentVariable)\b|GIT_CONFIG|\bgh(?:\.exe)?\s+(?:api|auth|alias)\b`
+  + String.raw`|\b(?:push|merge|review|release|workflow|commit|credential|hooksPath|(?:GH|GITHUB)_(?:ENTERPRISE_)?TOKEN|GH_CONFIG_DIR|GH_HOST|${unlessSetTo('GH_PROMPT_DISABLED', '1')}|GIT_ASKPASS|${unlessSetTo('GIT_TERMINAL_PROMPT', '0')}|GIT_SSH(?:_COMMAND|_VARIANT)?|${unlessSetTo('GCM_INTERACTIVE', 'never')}|SSH_AUTH_SOCK|SSH_ASKPASS|VSCODE_GIT_(?:ASKPASS_\w+|IPC_HANDLE)|graphql|mirror|(?:ssh|gpg|deploy)-key|SetEnvironmentVariable)\b|GIT_CONFIG|\bgh(?:\.exe)?\s+(?:api|auth|alias)\b`
   + String.raw`|\.Environment(?:Variables)?(?:${BLANK}*\[${HOME_KEY}[^\][\n]*\]${BLANK}*\+?=(?!=)|\.(?:Add|Item|set_Item|Remove|TryAdd)${BLANK}*\(${HOME_KEY}`
   + String.raw`|\.Clear${BLANK}*\(|\.(?:${HOME_VARIABLES})${BLANK}*\+?=(?!=))`
   // A case arm's `)` starts a command; the end of `$(..)` or `$((..))` doesn't, nor a separator after an odd run of
@@ -258,7 +281,8 @@ export const GUARDED_COMMAND_SOURCE = String.raw`^[\s\S]{${UNREADABLE_LINE_LIMIT
   + String.raw`|\b(?:for|select)(?:\s|\\\r?\n)+(?:${HOME_VARIABLES})(?=(?:\s|\\\r?\n)+(?:in|do)\b|\s*[;\n])`
   + '|' + sameCommand('env', `(?:${WORD_PIECE}+|${REDIRECT})`, String.raw`(?:-\w*u${BLANK}*|--unset[=\s])["']?(?:${HOME_VARIABLES})\b`)
   + '|' + sameCommand('read|readarray|mapfile', `(?:${WORD_PIECE}+|${REDIRECT})`, String.raw`["']?(?:${HOME_VARIABLES})\b`)
-  + '|' + sameCommand('printf|wait', NAME_WORD, String.raw`-(?:v|\w*p)${BLANK}*["']?(?:${HOME_VARIABLES})\b`);
+  + '|' + sameCommand('printf|wait', NAME_WORD, String.raw`-(?:v|\w*p)${BLANK}*["']?(?:${HOME_VARIABLES})\b`)
+  + '|' + GIT_PASTED;
 
 const GUARDED_COMMAND = new RegExp(GUARDED_COMMAND_SOURCE, 'i');
 
@@ -439,7 +463,7 @@ function unreadableLine(kind: RulesKind, line: string): Verdict {
   }
   const match = GUARDED_COMMAND.exec(line);
   if (!match) return ALLOW;
-  return denial(rule, `this command line can't be read safely and it mentions "${match[0]}". Run that step as a plain command, without eval, nested substitutions or a computed command name, instead.`);
+  return denial(rule, `this command line can't be read safely and it mentions "${match[0]}". Run that step as a plain command, without eval, nested substitutions, cmd's %VARIABLES% or a computed command name, instead.`);
 }
 
 function checkCommand(rules: OfficeRules, command: ShellCommand): Verdict {
@@ -456,9 +480,9 @@ function checkCommand(rules: OfficeRules, command: ShellCommand): Verdict {
     ?? mergeOrReview(gh)
     ?? releaseOrSettings(gh);
   if (universal) return universal;
-  if (rules.kind === 'tester') return testerRules(git, gh) ?? ALLOW;
-  if (rules.kind === 'read-only') return readOnlyRules(command, git, gh) ?? ALLOW;
-  return ALLOW;
+  const kindDenial = rules.kind === 'tester' ? testerRules(git, gh) : rules.kind === 'read-only' ? readOnlyRules(command, git, gh) : null;
+  // Last, so a command refused anyway keeps its own reason.
+  return kindDenial ?? wrapperSplit(rules.kind, command, git ?? gh) ?? hiddenOptions(git, gh) ?? ALLOW;
 }
 
 // ---------- options ----------
@@ -487,7 +511,9 @@ function readOption(
     const equals = word.indexOf('=');
     const name = equals < 0 ? word : word.slice(0, equals);
     if (equals >= 0) return { options: [{ name, value: word.slice(equals + 1), dynamic: dynamic[index] }], next: index + 1 };
-    if (!valued.has(name)) return { options: [{ name, value: null, dynamic: false }], next: index + 1 };
+    // git takes an abbreviation (`--mess`); gh refuses one, so reading it here hides nothing.
+    const takesValue = valued.has(name) || [...valued].some((option) => option.startsWith(name));
+    if (!takesValue) return { options: [{ name, value: null, dynamic: false }], next: index + 1 };
     return { options: [{ name, value: words[index + 1] ?? null, dynamic: dynamic[index + 1] ?? false }], next: index + 2 };
   }
   const options: Option[] = [];
@@ -512,13 +538,13 @@ interface Positional {
   dynamic: boolean;
 }
 
-/** A command's options and positional words, `--` ending the options. */
+/** A command's options and positional words, `--` ending the options; end: where it stands, or the words' count. */
 function readArguments(
   words: string[],
   dynamic: boolean[],
   valued: ReadonlySet<string>,
   attachedOnly: ReadonlySet<string> = new Set(),
-): { options: Option[]; positionals: Positional[] } {
+): { options: Option[]; positionals: Positional[]; end: number } {
   const options: Option[] = [];
   const positionals: Positional[] = [];
   let index = 0;
@@ -526,7 +552,7 @@ function readArguments(
     const word = words[index];
     if (word === '--') {
       for (let rest = index + 1; rest < words.length; rest += 1) positionals.push({ text: words[rest], dynamic: dynamic[rest] });
-      break;
+      return { options, positionals, end: index };
     }
     if (!word.startsWith('-') || word === '-') {
       positionals.push({ text: word, dynamic: dynamic[index] });
@@ -537,7 +563,18 @@ function readArguments(
     options.push(...read.options);
     index = read.next;
   }
-  return { options, positionals };
+  return { options, positionals, end: words.length };
+}
+
+/** A word with how it may become several (ShellCommand.splits) and the values in it that do. */
+interface SplitWord {
+  text: string;
+  splits: WordSplit | null;
+  parts: string[];
+}
+
+function splitWords({ argv, splits, parts }: ShellCommand): SplitWord[] {
+  return argv.map((text, index) => ({ text, splits: splits[index], parts: parts[index] }));
 }
 
 // ---------- git ----------
@@ -549,6 +586,9 @@ interface GitCall {
   /** The words after the subcommand. */
   args: string[];
   dynamic: boolean[];
+  words: SplitWord[];
+  /** The words before the subcommand: global options and their values. */
+  lead: SplitWord[];
   /** The global options given (`-C`, `-c`, `--exec-path`, ...). */
   globals: string[];
   /** Keys set with -c or --config-env, lowercased; null for a computed one. */
@@ -565,7 +605,8 @@ function parseGit(command: ShellCommand): GitCall | null {
   const globals: string[] = [];
   const configKeys: (string | null)[] = [];
   let index = 1;
-  while (index < argv.length && argv[index].startsWith('-')) {
+  // Windows PowerShell drops an empty word (`git "" push`); git refuses one as a subcommand elsewhere.
+  while (index < argv.length && (argv[index].startsWith('-') || (argv[index] === '' && !dynamic[index]))) {
     const word = argv[index];
     const equals = word.startsWith('--') ? word.indexOf('=') : -1;
     const name = equals > 0 ? word.slice(0, equals) : word;
@@ -592,6 +633,8 @@ function parseGit(command: ShellCommand): GitCall | null {
     subcommandDynamic: dynamic[index] ?? false,
     args: argv.slice(index + 1),
     dynamic: dynamic.slice(index + 1),
+    words: splitWords(command).slice(index + 1),
+    lead: splitWords(command).slice(1, index),
     globals,
     configKeys,
   };
@@ -706,6 +749,9 @@ interface GhCall {
   /** Every word but the group (`gh api`'s options and endpoint, wherever they stand). */
   rest: string[];
   restDynamic: boolean[];
+  restWords: SplitWord[];
+  /** An option value before the action (or a repo setting's own) that may become several words: `gh pr -R $R view`. */
+  lead: SplitWord | null;
 }
 
 /** Flags gh knows take no value while it looks for the subcommand (-h isn't one below the top). */
@@ -726,9 +772,11 @@ function parseGh(command: ShellCommand): GhCall | null {
   if (argv[0] !== 'gh') return null;
   const words = argv.slice(1);
   const wordsDynamic = dynamic.slice(1);
+  const wordsSplit = splitWords(command).slice(1);
   const found: Positional[] = [];
   let groupIndex: number | undefined;
   let computedFlag = false;
+  let splitValue: SplitWord & { found: number } | null = null;
   let index = 0;
   while (index < words.length && found.length < 3) {
     const word = words[index];
@@ -742,9 +790,11 @@ function parseGh(command: ShellCommand): GhCall | null {
     }
     if (wordsDynamic[index]) computedFlag = true;
     const takesValue = !word.includes('=') && !GH_BOOLEAN_FLAGS.has(word) && (word.startsWith('--') ? word.length > 2 : word.length === 2);
+    if (takesValue && wordsSplit[index + 1]?.splits) splitValue ??= { ...wordsSplit[index + 1], found: found.length };
     index += takesValue ? 2 : 1;
   }
   const [group, action, subAction] = found;
+  const actionWords = group?.text === 'repo' && own(GH_REPO_SETTINGS, action?.text ?? null) ? 3 : 2;
   return {
     group: group?.text ?? null,
     action: action?.text ?? null,
@@ -753,6 +803,8 @@ function parseGh(command: ShellCommand): GhCall | null {
     subAction: subAction ?? null,
     rest: words.filter((_word, wordIndex) => wordIndex !== groupIndex),
     restDynamic: wordsDynamic.filter((_dynamic, wordIndex) => wordIndex !== groupIndex),
+    restWords: wordsSplit.filter((_word, wordIndex) => wordIndex !== groupIndex),
+    lead: splitValue && splitValue.found < actionWords ? splitValue : null,
   };
 }
 
@@ -991,10 +1043,13 @@ function releaseOrSettings(gh: GhCall | null): Denial | null {
  * Variables nobody sets or removes (D34): the office's hook and credentials live in them, and git and gh find their
  * global config (aliases, push refspecs) through HOME_VARIABLES (Git for Windows builds HOME from HOMEDRIVE and
  * HOMEPATH, or USERPROFILE, when it is unset). `*` ends a prefix. Names match in any case: a Windows program reads
- * them so, and a lowercase `xdg_config_home` exported from Git Bash reaches git.
+ * them so, and a lowercase `xdg_config_home` exported from Git Bash reaches git. The other names are those the git
+ * guard sets or removes (gitGuard.ts), and what else picks git's ssh.
  */
 const GUARDED_VARIABLES: readonly string[] = [
   'GIT_CONFIG', 'GIT_CONFIG_*', 'GH_CONFIG_DIR', 'GH_TOKEN', 'GITHUB_TOKEN', 'GIT_ASKPASS', ...HOME_VARIABLES.split('|'),
+  'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN', 'GH_HOST', 'GH_PROMPT_DISABLED', 'GIT_TERMINAL_PROMPT', 'GCM_INTERACTIVE',
+  'GIT_SSH', 'GIT_SSH_COMMAND', 'GIT_SSH_VARIANT', 'SSH_AUTH_SOCK', 'SSH_ASKPASS', 'VSCODE_GIT_ASKPASS_*', 'VSCODE_GIT_IPC_HANDLE',
 ];
 
 function guardedVariable(name: string): boolean {
@@ -1268,6 +1323,80 @@ const GIT_VALUED: Record<string, ReadonlySet<string>> = {
 };
 const AUTH_STATUS_VALUED = new Set(['-h', '--hostname']);
 
+// ---------- words that become several ----------
+
+/**
+ * Subcommands an added option matters in (--no-verify, clone's -c and --mirror, remote add --mirror), with their
+ * options that take a value. merge, rebase and the like take --no-verify too, but skip only the repository's own hooks
+ * with it.
+ */
+const ADDED_OPTION_COMMANDS: Record<string, ReadonlySet<string>> = {
+  commit: COMMIT_VALUED,
+  push: PUSH_VALUED,
+  clone: CLONE_VALUED,
+  remote: new Set(),
+};
+/** An option's name holding a computed part (`--no-$X`, `-$X`, cmd's `-%i` and `-!X!`): it could be any option. */
+const COMPUTED_OPTION = /[$`%!]/;
+
+/**
+ * A word that may hide an option the rules refuse, for a command they allow as written: one that may become several
+ * when it runs (`D='. -c core.hooksPath=/x'; git -C $D status`), or an option whose name is computed. Only where an
+ * added option matters: `git log $range` and `gh pr view $N` pass.
+ */
+function hiddenOptions(git: GitCall | null, gh: GhCall | null): Denial | null {
+  if (git) {
+    const lead = git.lead.filter((word) => word.splits !== null);
+    if (lead.length > 0) return splitDenial('R3', lead);
+    const valued = own(ADDED_OPTION_COMMANDS, git.subcommand);
+    const action = git.args.findIndex((arg) => !arg.startsWith('-'));
+    const matters = valued !== undefined && (git.subcommand !== 'remote' || git.args[action] === 'add' || Boolean(git.words[action]?.splits));
+    const { options, end } = readArguments(git.args, git.dynamic, valued ?? new Set(), git.subcommand === 'commit' ? COMMIT_ATTACHED : undefined);
+    // 'array' is let through here: `$branch = git ...; git push origin $branch` is how PowerShell is written.
+    const words = git.words.slice(0, end).filter(({ splits }) => splits === 'unquoted' || splits === 'several');
+    if (matters && words.length > 0) return splitDenial('R3', words, ', or put file and ref names after --');
+    const computed = [...git.globals, ...(matters ? options.map((option) => option.name) : [])].find((name) => COMPUTED_OPTION.test(name));
+    return computed === undefined ? null : computedOption('R3', `git ${computed}`);
+  }
+  if (!gh) return null;
+  if (gh.group !== 'api' && gh.group !== 'auth') return gh.lead ? splitDenial('R5', [gh.lead]) : null;
+  const rule = gh.group === 'api' ? 'R5' : 'R3';
+  const { options, end } = readArguments(gh.rest.map(pflagWord), gh.restDynamic, gh.group === 'api' ? API_VALUED : AUTH_STATUS_VALUED);
+  const words = gh.restWords.slice(0, end).filter(({ splits }) => splits !== null);
+  if (words.length > 0) return splitDenial(rule, words);
+  const computed = options.find((option) => COMPUTED_OPTION.test(option.name));
+  return computed ? computedOption(rule, `gh ${gh.group} ${computed.name}`) : null;
+}
+
+/** A wrapper's value that may become several words before git or gh, where an added assignment or command matters. */
+function wrapperSplit(kind: RulesKind, command: ShellCommand, guarded: GitCall | GhCall | null): Denial | null {
+  if (!command.splits[0] || (!guarded && kind !== 'read-only')) return null;
+  // Its text is the command's name: what splits stands before it.
+  const [{ splits, parts }] = splitWords(command);
+  return splitDenial(kind === 'read-only' ? 'read-only' : 'R3', [{ text: `a value before ${command.argv[0]}`, splits, parts }]);
+}
+
+function computedOption(rule: RuleId, option: string): Denial {
+  return denial(rule, `a computed option could be one the office refuses (${option}). Write the option out instead.`);
+}
+
+/**
+ * Names the values to quote, not their words: quotes around `.login=="'$ME'"` would leave $ME outside. others: further
+ * ways out.
+ */
+function splitDenial(rule: RuleId, words: SplitWord[], others = ''): Denial {
+  const cut = (text: string): string => (text.length > 60 ? `${text.slice(0, 57)}...` : text);
+  const several = words.find((word) => word.splits === 'several');
+  if (several) {
+    return denial(rule, `${cut(several.text) || "xargs' input"} can become several words, quoted or not, and add an option the office refuses. Write the words out instead${others}.`);
+  }
+  // In a PowerShell string a group, a member or an index needs $(...).
+  const nested = (part: string): string => (/^\$(?:\(|\w+$|\{[^}]*\}$)|^-/.test(part) ? part : part.startsWith('(') ? `$${part}` : `$(${part})`);
+  const quoted = new Map(words.flatMap((word) => word.parts.map((part) => [cut(part), `"${cut(word.splits === 'array' ? nested(part) : part)}"`])));
+  const [verb, subject, target] = quoted.size === 1 ? ["isn't", 'it', 'it'] : ["aren't", 'they', 'each'];
+  return denial(rule, `${[...quoted.keys()].join(', ')} ${verb} quoted, so ${subject} can become several words and add an option the office refuses. Put double quotes around ${target} (${[...quoted.values()].join(', ')}) instead${others}.`);
+}
+
 // ---------- tester ----------
 
 const TESTER_GH_WRITES: Record<string, ReadonlySet<string> | 'all'> = {
@@ -1293,8 +1422,8 @@ function testerRules(git: GitCall | null, gh: GhCall | null): Denial | null {
   const api = parseApi(gh);
   if (!api) return null;
   if (api.graphql) {
-    const unknown = api.fromFile || api.fields.some((field) => field.dynamic);
-    if (unknown || graphqlCode(api).some((code) => /\bmutation\b/i.test(code))) {
+    // A computed query is refused already (mergeOrReview); any other field is a variable, which names no operation.
+    if (graphqlCode(api).some((code) => /\bmutation\b/i.test(code))) {
       return denial('tester', 'testers run no GraphQL mutations. Read with a plain query and put what you found in your QA verdict instead.');
     }
     return null;
