@@ -16,6 +16,15 @@ const node = (script: string, args: string[], input = '', env: Record<string, st
 
 const events = (file: string) => new EventLines(0).push(fs.readFileSync(file, 'utf8'));
 
+describe('git-guard.cjs', () => {
+  it("refuses a tester's push and lets a builder's own branch through", () => {
+    const line = `HEAD ${'a'.repeat(40)} refs/heads/swarm/issue-1 ${'0'.repeat(40)}\n`;
+    const push = (kind: string) => node('git-guard.cjs', ['pre-push', kind, 'main', 'origin', 'https://example.test/x.git'], line);
+    expect(push('tester')).toMatchObject({ status: 1, stderr: expect.stringContaining('Office rule:') });
+    expect(push('builder')).toMatchObject({ status: 0, stderr: '' });
+  });
+});
+
 describe('hook.cjs', () => {
   it('writes each hook to the events file as one ASCII line, and approves tool calls', () => {
     const file = path.join(dir, 'hook-events.jsonl');

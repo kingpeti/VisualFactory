@@ -13,7 +13,7 @@ import { AgentTerminal } from './terminal.ts';
 // The office rules in a running terminal session: settings, the hook's answers, the log, and a CLI kept over a restart.
 
 const keeper = vi.hoisted(() => ({
-  started: [] as { args: string[]; meta: { token: string; rules?: unknown } }[],
+  started: [] as { args: string[]; env: Record<string, string>; meta: { token: string; rules?: unknown } }[],
   kept: [] as unknown[],
   typed: [] as string[],
   killed: 0,
@@ -37,8 +37,8 @@ vi.mock('./ptyClient.ts', () => {
     discardPty: () => undefined,
     startKeeper: async () => keeper.kept,
     adoptPty: () => pty((meta) => { keeper.adoptedMeta = meta as { rules?: unknown }; }),
-    spawnPty: (_file: string, args: string[], _options: unknown, meta: { token: string; rules?: unknown }) => {
-      const cli = { args, meta };
+    spawnPty: (_file: string, args: string[], options: { env: Record<string, string> }, meta: { token: string; rules?: unknown }) => {
+      const cli = { args, env: options.env, meta };
       keeper.started.push(cli);
       return pty((next) => { cli.meta = next as { token: string; rules?: unknown }; });
     },
@@ -70,7 +70,10 @@ beforeEach(() => {
   setOfficeUrl('http://localhost:1');
 });
 
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+});
 
 describe('a Claude Code session in a terminal', () => {
   it('answers its calls by its rules, from its settings to the log', () => {
@@ -88,13 +91,28 @@ describe('a Claude Code session in a terminal', () => {
     expect(decisionOn(meta.token, 'git push origin main')).toBe('deny');
     expect(cb.tool).toHaveBeenLastCalledWith(null);
     expect(decisionOn(meta.token, 'gh pr merge 5', 'PreSkillShellCommand')).toBe('deny');
-    const refusals = cb.log.mock.calls.flat(2).filter((entry) => entry.kind === 'error');
+    const refusals = cb.log.mock.calls.flat(2).filter((entry) => entry.kind === 'error' && !entry.text.startsWith('⚠')); // not an old git's warning
     expect(refusals.map((entry) => entry.text)).toEqual([expect.stringContaining('Office rule: '), expect.stringContaining('Office rule: ')]);
 
     cb.log.mockImplementation(() => { throw new Error('boom'); });
     expect(decisionOn(meta.token, 'git push origin topic')).toBe('deny'); // an office that fails refuses
     cb.log.mockImplementation(() => undefined);
     handle.stop();
+  });
+
+  it("has git's guard in its environment, and GitHub only in a builder's", () => {
+    vi.stubEnv('GH_TOKEN', 'the-managers');
+    const guardOf = (env: Record<string, string>) => Object.values(env).find((value) => value.includes("'pre-push'"));
+    const builder = start(new AgentTerminal(), callbacks());
+    const tester = start(new AgentTerminal(), callbacks(), { task: 'qa', rules: rulesFor('qa') });
+    const [builderEnv, testerEnv] = keeper.started.map((started) => started.env);
+    expect(guardOf(builderEnv)).toMatch(/'pre-push' 'builder' 'main'$/);
+    expect(builderEnv.GH_TOKEN).toBe('the-managers');
+    expect(guardOf(testerEnv)).toMatch(/'pre-push' 'tester' 'main'$/);
+    expect(testerEnv.GH_TOKEN).toBe('no-github-in-this-session');
+    expect(testerEnv.GIT_TERMINAL_PROMPT).toBe('0');
+    builder.stop();
+    tester.stop();
   });
 
   it("is started with the machine's temp folder, and its question about it is answered", async () => {

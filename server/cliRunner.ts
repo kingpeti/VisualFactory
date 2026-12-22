@@ -29,6 +29,7 @@ import {
 } from './agentRunner.ts';
 import type { OfficeTools } from './ceo.ts';
 import { CLAUDE_ALLOW, claudeAddDirs, claudeGuard, claudeHooks, claudeRuleSettings, isEnforced, noDecisionAnswer, sessionRulesOf } from './cliRules.ts';
+import { boxGitGuardEnv, gitGuardProblem, localGitGuardEnv, prepareGitGuard } from './gitGuard.ts';
 import { debugLog } from './log.ts';
 import { denialLine, officeRulesSchema, type OfficeRules } from './officeRules.ts';
 import type { AgentTerminal } from './terminal.ts';
@@ -880,6 +881,8 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
   const browser = !opts.browserTesting ? null : box ? (box.browser ? { command: `${BOX_CLI_BIN}/playwright-mcp`, args: ['--cdp-endpoint', BOX_CDP, '--output-dir', `${dir}/browser`] } : null) : playwrightMcp(path.join(dir, 'browser'));
   const browserIssue = !opts.browserTesting ? null : box ? (box.browser ? null : "⚠ This cloud machine has no browser, so this session can't test in one.") : browserProblem(browser);
   if (browserIssue) log([{ kind: 'error', text: browserIssue }]);
+  const guardIssue = box ? null : gitGuardProblem(prepareGitGuard(), rules.kind);
+  if (guardIssue) log([{ kind: 'error', text: guardIssue }]);
   let prompt = opts.prompt;
   if (opts.outputSchema) {
     prompt += `\n\nWhen you are done, end your final message with your report as one JSON object in a \`\`\`json block, matching this JSON schema:\n${JSON.stringify(opts.outputSchema)}`;
@@ -946,17 +949,19 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
   // Code's billing to the API) and nothing inherited from a Claude Code session the office itself was started from.
   // In a Box nothing of the office's own environment goes along (a Windows PATH, the manager's other secrets): only
   // what a Box needs and the credentials this CLI signs in with.
-  const env: Record<string, string> = {};
-  if (box) Object.assign(env, BOX_ENV, box.env, launch.env, { CUBEFARM_STATUS: statusLine });
+  const baseEnv: Record<string, string> = {};
+  if (box) Object.assign(baseEnv, BOX_ENV, box.env, launch.env, { CUBEFARM_STATUS: statusLine });
   else {
-    for (const [k, v] of Object.entries(process.env)) {
-      if (v === undefined) continue;
-      if (/^(ANTHROPIC_|CLAUDE)/i.test(k) && k !== 'CLAUDE_CONFIG_DIR') continue;
-      if (/^(NO_COLOR|FORCE_COLOR|TERM_PROGRAM|TERM_PROGRAM_VERSION|CODEX_THREAD_ID|OPENCODE_CONFIG_CONTENT)$/i.test(k)) continue;
-      env[k] = v;
+    for (const [name, value] of Object.entries(process.env)) {
+      if (value === undefined) continue;
+      if (/^(ANTHROPIC_|CLAUDE)/i.test(name) && name !== 'CLAUDE_CONFIG_DIR') continue;
+      if (/^(NO_COLOR|FORCE_COLOR|TERM_PROGRAM|TERM_PROGRAM_VERSION|CODEX_THREAD_ID|OPENCODE_CONFIG_CONTENT)$/i.test(name)) continue;
+      baseEnv[name] = value;
     }
-    Object.assign(env, { TERM: 'xterm-256color', COLORTERM: 'truecolor' }, opts.env, launch.env);
+    Object.assign(baseEnv, { TERM: 'xterm-256color', COLORTERM: 'truecolor' }, opts.env, launch.env);
   }
+  const env = box ? boxGitGuardEnv(baseEnv, rules) : localGitGuardEnv(baseEnv, rules); // git's own guard, for every CLI
+  debugLog('gitguard', 'session env', { agentId: opts.agentId, cli, kind: rules.kind, defaultBranch: rules.defaultBranch, box: !!box });
 
   if (cli === 'claude' && opts.resumeSessionId) cb.sessionId(sessionId);
   const header = `── ${label}${opts.label ? ` · ${opts.label}` : ''}${box ? ' · ☁ cloud machine' : ''} ──`;

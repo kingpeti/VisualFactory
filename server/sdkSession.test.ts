@@ -1,7 +1,9 @@
+import fs from 'node:fs';
 import type { HookCallback, Options } from '@anthropic-ai/claude-agent-sdk';
 import { expect, it, vi } from 'vitest';
 import { startSession, type SessionCallbacks, type SessionOptions } from './agentRunner.ts';
 import { claudeRuleSettings } from './cliRules.ts';
+import { GIT_GUARD_SOURCE } from './gitGuard.ts';
 import { sessionRules } from './officeRules.ts';
 
 // The office rules in an Agent SDK session: the options it starts with, and one line in the log for each refusal.
@@ -51,8 +53,25 @@ it('starts with the rules, and says each refusal once', async () => {
   expect(lines.filter((line) => line.includes("agents don't push to main"))).toHaveLength(2); // the agent's and its subagent's
   expect(lines.join('\n')).toContain('boom');
   expect(sdk.options?.settings).toEqual(claudeRuleSettings(rules, process.platform));
+  expect(Object.values(sdk.options?.env ?? {})).toContainEqual(expect.stringMatching(/git-guard\.cjs' 'pre-push' 'builder' 'main'$/));
   expect(sdk.options?.additionalDirectories).toEqual(['/srv/linked', '/tmp/machine']);
   expect(sdk.options?.disallowedTools).toEqual(expect.arrayContaining(['EnterWorktree', 'ExitWorktree']));
   const context = { signal: new AbortController().signal } as Parameters<NonNullable<Options['canUseTool']>>[2];
   expect(await sdk.options?.canUseTool?.('Bash', { command: 'gh pr merge 5' }, context)).toMatchObject({ behavior: 'deny' });
+});
+
+it('gives a QA session no GitHub login, and every session a guard that is there', async () => {
+  vi.stubEnv('GH_TOKEN', 'the-managers');
+  const rules = sessionRules({ role: 'agent', task: 'qa', defaultBranch: 'main', workDir: process.cwd(), temp: null, readOnlyDirs: [] });
+  const quiet = { log: vi.fn(), tool: vi.fn(), sessionId: vi.fn(), browserUrl: vi.fn(), screenshot: vi.fn() };
+  await new Promise<unknown>((resolve) => {
+    startSession({ cwd: process.cwd(), prompt: 'go', systemAppend: '', model: '', effort: 'high', browserTesting: false, additionalDirectories: [], role: 'agent', task: 'qa', rules } as unknown as SessionOptions, { ...quiet, finished: resolve } as unknown as SessionCallbacks);
+  });
+  vi.unstubAllEnvs();
+  const env = sdk.options?.env ?? {};
+  expect(env.GH_TOKEN).toBe('no-github-in-this-session');
+  expect(env.GH_HOST).toMatch(/\.invalid$/);
+  const command = Object.values(env).find((value) => value?.includes("'pre-push' 'tester' 'main'"));
+  const script = /'([^']*git-guard\.cjs)'/.exec(command ?? '')?.[1];
+  expect(fs.readFileSync(script ?? '', 'utf8')).toBe(GIT_GUARD_SOURCE);
 });

@@ -121,6 +121,12 @@ function checks() {
 
   const git = sh('git', ['--version']);
   out.push({ name: 'git', ok: git.status === 0, detail: git.stdout?.trim().replace(/^git version /, ''), fix: 'install git: https://git-scm.com/downloads', required: true });
+  if (git.status === 0) {
+    // The office's pre-push hook comes from git's config variables, which git runs from 2.54 on (server/gitGuard.ts).
+    const [major, minor] = (/(\d+)\.(\d+)/.exec(git.stdout) ?? []).slice(1).map(Number);
+    const ok = major > 2 || (major === 2 && minor >= 54);
+    out.push({ name: 'Push guard', ok, detail: `this git ${ok ? 'refuses' : "can't refuse"} agents' pushes to your main branch`, fix: "update git to 2.54 or later: until then only the office's own checks and the agents' instructions keep them off your main branch" });
+  }
 
   if (sh('gh', ['--version']).status !== 0) {
     out.push({ name: 'GitHub CLI', ok: false, fix: 'install it from https://cli.github.com, then run: gh auth login' });

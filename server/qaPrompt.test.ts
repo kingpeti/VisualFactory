@@ -110,10 +110,21 @@ describe('qaInstructions: re-tests', () => {
     const retest = qaInstructions(input({ round: 3, fixReason: 'conflict', lastTestedSha: OLD, defaultBranch: 'develop' })).retest;
     expect(retest).toContain('updated with develop to resolve merge conflicts');
     expect(retest).toContain(`git show --remerge-diff on the merge commit(s) (git log --merges ${OLD}..HEAD ^origin/develop)`);
-    expect(retest).toContain("confirm GitHub's checks are green on the new head");
+    expect(retest).toContain('check the GitHub checks line above for the new head');
     expect(retest).toContain("smoke-test this PR's feature plus whatever the conflicting files touch");
     expect(retest).not.toContain('Re-check everything');
-    expect(qaInstructions(input({ round: 3, fixReason: 'conflict' })).retest).toContain('on the merge commit(s), confirm');
+    expect(qaInstructions(input({ round: 3, fixReason: 'conflict' })).retest).toContain('on the merge commit(s), check the');
+  });
+
+  it('never sends a session without a GitHub login to GitHub', () => {
+    for (const fixReason of ['qa', 'checks', 'conflict', 'manager', null] as const) {
+      for (const lastTestedSha of [OLD, null]) {
+        for (const checks of ['passing', 'failing', 'pending', 'none'] as const) {
+          const { checks: checksLine, testStep, retest } = qaInstructions(input({ round: 2, fixReason, lastTestedSha, checks }));
+          expect([checksLine, testStep, retest].join('\n')).not.toMatch(/\bgh |confirm GitHub/);
+        }
+      }
+    }
   });
 
   it("a conflict fix: the fix's own non-merge commits get a full review", () => {
