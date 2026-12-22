@@ -874,10 +874,12 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
       fs.mkdirSync(dir, { recursive: true });
     }
     const boxHook = `node ${BOX_BIN}/hook.cjs ${events}`;
+    // Only the office's own copy: an older Claude Code stops at an event it doesn't know.
+    const guardsSkills = enforced && bundledClaude() !== null;
+    if (enforced && !guardsSkills) debugLog('rules', "commands written into skills aren't checked: not the Agent SDK's Claude Code", { agentId: opts.agentId });
     const settings = {
       ...claudeRuleSettings(rules, box ? 'linux' : process.platform),
-      // An older Claude Code than the office's own stops at an event it doesn't know.
-      hooks: claudeHooks(!box && bundledClaude() ? [...HOOK_EVENTS, 'PreSkillShellCommand'] : HOOK_EVENTS, box ? { type: 'command', command: boxHook, timeout: 30 } : { type: 'http', url: hookUrl, timeout: keeper ? 120 : 30 }),
+      hooks: claudeHooks(guardsSkills ? [...HOOK_EVENTS, 'PreSkillShellCommand'] : HOOK_EVENTS, box ? { type: 'command', command: boxHook, timeout: 30 } : { type: 'http', url: hookUrl, timeout: keeper ? 120 : 30 }),
       statusLine: box
         ? { type: 'command', command: `node ${BOX_BIN}/statusline.cjs ${events}`, padding: 0 }
         : { type: 'command', command: `${shellArg(process.execPath)} ${shellArg(path.join(BIN_DIR, 'statusline.cjs'))} ${shellArg(hookUrl)}`, padding: 0 },

@@ -1,4 +1,6 @@
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SessionCallbacks, SessionOptions } from './agentRunner.ts';
 import { claudeRuleSettings } from './cliRules.ts';
@@ -101,7 +103,8 @@ describe('a Claude Code session in a terminal', () => {
 
   it("is taken back with its saved rules, and gets the next task's", async () => {
     const terminal = new AgentTerminal();
-    keeper.kept = [{ id: 1, pid: 1, exit: null, meta: { agentId: 'agent-1', cli: 'claude', token: 'kept', dir: process.cwd(), resumeId: 'session-1', busy: false, rules: rulesFor('issue') } }];
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kept-cli-')); // the office deletes a CLI's folder with it: never a real one
+    keeper.kept = [{ id: 1, pid: 1, exit: null, meta: { agentId: 'agent-1', cli: 'claude', token: 'kept', dir, resumeId: 'session-1', busy: false, rules: rulesFor('issue') } }];
     await reconnectClis(() => terminal);
     expect(decisionOn('kept', 'git push origin topic')).toBe('allow');
     expect(decisionOn('kept', 'git push origin main')).toBe('deny');
