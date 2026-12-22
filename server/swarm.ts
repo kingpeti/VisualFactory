@@ -2796,9 +2796,7 @@ export class Swarm {
     if (!BUSY.includes(a.status)) return;
     a.status = 'stopped';
     a.lastError = 'Interrupted in the terminal';
-    const waiting = !!this.agentRt.get(a.id)?.terminal?.releaseIdle; // its CLI is still at its prompt
-    const next = waiting ? ' Type there to carry on.' : a.task === 'qa' ? '' : ' Send a message to carry on.';
-    this.appendLog(a, [{ kind: 'manager', text: `■ Interrupted in the terminal.${next}` }]);
+    this.appendLog(a, [{ kind: 'manager', text: '■ Interrupted in the terminal. Type there to carry on.' }]);
   }
 
   resetAgent(id: string) {

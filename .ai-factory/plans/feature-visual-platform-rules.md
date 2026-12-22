@@ -254,7 +254,7 @@ are the planner's calls on the drafters' open points.
   enforced. LiveCli and CliMeta record `rulesAdapter: 1` when a CLI was launched with its adapter's flags (Codex in PR
   15, OpenCode in PR 18); canAdopt refuses a Codex or OpenCode CLI without it, so the task starts fresh with a terminal
   line saying why. metaOf writes `rulesAdapter` and reconnectClis restores it. A kept CLI started without the rules is
-  closed as in PR 11 (`mayWait`), never treated as a builder. Box CLIs are exempt and keep today's same-Box rule (D13). The check is a pure
+  closed as in PR 11 (reconnectClis), never treated as a builder. Box CLIs are exempt and keep today's same-Box rule (D13). The check is a pure
   helper with tests.
 - D39: Debug events use one field set: `debugLog('rules', 'denied', { agentId, cli, kind, tool, rule, subagent })`.
   Every denial reason starts with "Office rule:" and says what to do instead, the hook scripts' local fallback
@@ -1257,8 +1257,8 @@ Manager gate: real Claude Code sessions refuse forbidden calls in both runtimes 
   (subagent calls too), `cb.tool(null)` when not a subagent, debugLog, return the deny answer; else CLAUDE_ALLOW.
   idleHook (:444-457): its decision moves into an exported pure helper `idleGuard(enforced: boolean, rules:
   OfficeRules | undefined, body)`, which returns `{ answer, refusal }` (a refusal goes to the agent's log); for an enforced CLI it decides PreToolUse with `live.rules`, so what the manager types
-  is checked (D8); without `live.rules` it denies. As built, a CLI from before the update isn't kept (`mayWait`): one waiting
-  at its prompt is closed at the restart, a busy one after its turn, and the follow-up resumes in a fresh CLI. The adopt branch (:785-797) sets
+  is checked (D8); without `live.rules` it denies. As built, a CLI from before the update (no saved rules) isn't taken back:
+  reconnectClis closes it, waiting or busy, and its work or the next message goes on in a fresh CLI. The adopt branch (:785-797) sets
   `live.rules = rules` and calls remember, so a kept-alive CLI gets rules at its next office task. reconnectClis
   (:272-291) restores rules with `officeRulesSchema.safeParse(meta.rules)`, dropping invalid ones.
   handleHook (:76-85): unknown token gives `noDecisionAnswer(body, "Office rule: this session isn't running in the office
@@ -1827,7 +1827,7 @@ Manager gate: real Codex checks (Task 79) on codex-cli 0.166.0 and on the latest
   starts fresh with a terminal line saying why. CliMeta already keeps `rules` across reconnectClis (PR 11). metaOf writes
   `rulesAdapter`, and reconnectClis restores it (`meta.rulesAdapter === 1 ? 1 : undefined`). Box CLIs (prev.box set) skip
   the rules-kind and rulesAdapter checks and keep today's same-Box rule, because Box tool calls aren't checked yet (D13).
-  A kept CLI started without the rules is closed as in PR 11 (cliRunner.ts `mayWait`), never treated as a builder. Log enforcementLine after `term.note` (:903); it replaces PR 14's ℹ "No OS
+  A kept CLI started without the rules is closed as in PR 11 (reconnectClis), never treated as a builder. Log enforcementLine after `term.note` (:903); it replaces PR 14's ℹ "No OS
   sandbox for Codex on this computer" line, which is deleted from cliRunner.ts. The /hooks hint (:923-926) stays (CEO and cloud agents only). Header comment :38-41.
   Tests: canAdopt refuses another kind, CLI or Box, refuses a Codex CLI without `rulesAdapter` and accepts the same;
   a CliMeta JSON round trip keeps rulesAdapter; a Box Codex CLI without rules or rulesAdapter is adopted by a follow-up
@@ -2131,7 +2131,7 @@ Manager gate: a real OpenCode check on Windows after `npm install -g @opencode/c
   `⏺ Edit <path>`, then PR 11's ⛔ line) and an allow skips busy, turns and cb.tool. Log enforcementLine for a new
   OpenCode CLI after `term.note`. A new OpenCode CLI records `rulesAdapter: 1` in LiveCli and CliMeta (D38; the field and
   the Codex check come from PR 15), and `canAdopt` also refuses an OpenCode CLI without it (launched by PR 16's
-  flags, so unenforced): the task starts fresh with a terminal line saying why; a kept CLI started without the rules is closed (`mayWait`) as in
+  flags, so unenforced): the task starts fresh with a terminal line saying why; a kept CLI started without the rules is closed (reconnectClis) as in
   PR 11, never treated as a builder.
   Demo: demoRulesLine (Task 78) covers OpenCode. `demoDeniedPush(rules, issueNumber, cli)` (D33) now gives every CLI the ⛔
   branch: delete PR 12's git-guard-text branch and its demo.test.ts rows (gitGuard.test.ts still covers the guard text),

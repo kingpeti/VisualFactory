@@ -93,7 +93,7 @@ What an agent may do follows from its task, not from who it is. Before each tool
 | read-only | none yet | run anything but reading commands, write files |
 | ceo | the CEO | use a shell, write any file but its notes |
 
-A refused call shows as `⛔ Office rule: ...` in the agent's log (in a real terminal, Claude Code shows the same reason in its own words), with what to do instead, and the agent carries on. The rules also hold for what the agent does when you type at its prompt, but not for a command you run there yourself with `!`. A CLI that was already running when the office got these rules can't take all of them on: one waiting at its prompt is closed, one at work finishes its turn (its tool calls checked, commands written into skills not) and then closes. A message to the agent, or a fix to their own PR, goes on with the conversation in a fresh CLI. See the [safety model](how-it-works.md#safety-model) for what isn't covered.
+A refused call shows as `⛔ Office rule: ...` in the agent's log (in a real terminal, Claude Code shows the same reason in its own words), with what to do instead, and the agent carries on. The rules also hold for what the agent does when you type at its prompt, but not for a command you run there yourself with `!`. A CLI that was already running when the office got these rules can't take them all on, so the office closes it when it starts: work it was doing goes on in a fresh CLI, as after any cut-off (a PR under test goes back in line), and so does the conversation when you send a message. See the [safety model](how-it-works.md#safety-model) for what isn't covered.
 
 ## Roadmap
 

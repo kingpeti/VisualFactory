@@ -12,8 +12,7 @@ import type { AgentTerminal } from './terminal.ts';
 type Internals = {
   state: { agents: { id: string; name: string }[]; repos: { id: string; defaultBranch: string }[]; qa: object[] };
   repoRt: Map<string, { cloneStatus: string }>;
-  agentRt: Map<string, { log: LogEntry[]; terminal: AgentTerminal | null }>;
-  interrupted(agent: unknown): void;
+  agentRt: Map<string, { log: LogEntry[] }>;
   schedule(): void;
   ensureCeo(interrupted: unknown[]): void;
   startCeoWork(): void;
@@ -93,21 +92,6 @@ describe("a session's office rules", () => {
     const { internals, agent } = await office();
     internals.newTerminal(agent.id).onIdleRefusal?.('Office rule: no.');
     expect(internals.agentRt.get(agent.id)?.log.at(-1)).toMatchObject({ kind: 'error', text: denialLine('Office rule: no.') });
-  });
-
-  it('say how to carry on after an interrupt: in the terminal only while its CLI waits there', async () => {
-    const { internals, agent } = await office();
-    const rt = internals.agentRt.get(agent.id);
-    if (!rt) throw new Error('the agent has no runtime');
-    const said = () => {
-      Object.assign(agent, { status: 'working', task: 'issue' });
-      internals.interrupted(agent);
-      return rt.log.at(-1)?.text;
-    };
-    expect(said()).toContain('Send a message to carry on.');
-    rt.terminal = internals.newTerminal(agent.id);
-    rt.terminal.releaseIdle = async () => undefined;
-    expect(said()).toContain('Type there to carry on.');
   });
 
   it("are a tester's while testing a PR", async () => {

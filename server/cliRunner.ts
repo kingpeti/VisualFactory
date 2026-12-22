@@ -184,10 +184,8 @@ interface LiveCli {
   idleTimer?: NodeJS.Timeout;
   /** The cloud agent's Box it runs in (absent: this computer). */
   box?: { api: BoxApi; boxId: string };
-  /** Its last session's rules. Absent for a CLI from before the office had them, until its session is followed again. */
+  /** Its last session's rules. */
   rules?: OfficeRules;
-  /** It was started with the office rules in its settings (hooks and static rules). See mayWait. */
-  guarded?: boolean;
 }
 const lives = new Map<AgentTerminal, LiveCli>();
 /** How to trust Codex's hooks was said once this run (Codex asks at the start of every session until they are). */
@@ -234,17 +232,11 @@ interface CliMeta {
   resumeId: string | null;
   /** An office session was driving it (not waiting at its prompt). */
   busy: boolean;
+  /** Absent for a CLI started before the office had rules (reconnectClis closes it). */
   rules?: OfficeRules;
-  guarded?: boolean;
 }
 
-const metaOf = (live: LiveCli): CliMeta => ({ agentId: live.agentId, cli: live.cli, token: live.token, dir: live.dir, resumeId: live.resumeId, busy: !!live.session, rules: live.rules, guarded: live.guarded });
-
-/**
- * Whether a CLI may stay at its prompt for a follow-up. One started without the office rules never gets their hooks and
- * static rules, so it closes when its turn is over, and the follow-up resumes its conversation in a fresh one.
- */
-const mayWait = (live: LiveCli): boolean => !!live.guarded || !isEnforced(live.cli, !!live.box);
+const metaOf = (live: LiveCli): CliMeta => ({ agentId: live.agentId, cli: live.cli, token: live.token, dir: live.dir, resumeId: live.resumeId, busy: !!live.session, rules: live.rules });
 const remember = (l: LiveCli) => l.proc?.setMeta(metaOf(l));
 
 /** A CLI is running in its terminal: its output, its keys and its hooks are connected. */
@@ -289,6 +281,7 @@ export interface ReconnectedCli {
 export async function reconnectClis(terminalFor: (agentId: string) => AgentTerminal | null): Promise<ReconnectedCli[]> {
   const held = await startKeeper(HOME_DIR, handleHook);
   const back: ReconnectedCli[] = [];
+  const closing: Promise<void>[] = [];
   for (const h of held) {
     const meta = (h.meta ?? {}) as Partial<CliMeta>;
     const term = meta.agentId ? terminalFor(meta.agentId) : null;
@@ -299,20 +292,20 @@ export async function reconnectClis(terminalFor: (agentId: string) => AgentTermi
     }
     const rules = officeRulesSchema.safeParse(meta.rules).data;
     if (meta.rules && !rules) debugLog('rules', 'dropped saved rules', { agentId: meta.agentId });
-    const l: LiveCli = { agentId: meta.agentId, cli: meta.cli, term, proc: adoptPty(h), token: meta.token, dir: meta.dir, resumeId: meta.resumeId ?? null, statusLine: '🏢 cubefarm', shots: new Set(), session: null, rules, guarded: !!meta.guarded && !!rules };
+    const l: LiveCli = { agentId: meta.agentId, cli: meta.cli, term, proc: adoptPty(h), token: meta.token, dir: meta.dir, resumeId: meta.resumeId ?? null, statusLine: '🏢 cubefarm', shots: new Set(), session: null, rules };
     wire(l);
-    waitAtPrompt(l);
-    // Still at work until the office follows it: a start cut short here must not leave it recorded as waiting.
-    if (meta.busy) l.proc?.setMeta({ ...metaOf(l), busy: true });
-    // Resizing makes the CLI draw its whole screen again, over whatever the saved copy of the terminal missed.
-    setTimeout(() => quietly(() => (l.proc?.resize(term.cols - 1, term.rows), l.proc?.resize(term.cols, term.rows))), 500);
-    if (!meta.busy && !mayWait(l)) {
-      debugLog('rules', 'closed a waiting CLI started without the rules', { agentId: l.agentId });
-      void endLive(l);
+    if (isEnforced(l.cli, false) && !rules) {
+      // Its hooks and static rules are launch settings, which it can't take on any more: a fresh CLI goes on with its work.
+      debugLog('rules', 'closed a CLI started without the rules', { agentId: l.agentId, busy: !!meta.busy });
+      closing.push(endLive(l));
       continue;
     }
+    waitAtPrompt(l);
+    // Resizing makes the CLI draw its whole screen again, over whatever the saved copy of the terminal missed.
+    setTimeout(() => quietly(() => (l.proc?.resize(term.cols - 1, term.rows), l.proc?.resize(term.cols, term.rows))), 500);
     back.push({ agentId: l.agentId, cli: l.cli, resumeId: l.resumeId, busy: !!meta.busy });
   }
+  await Promise.all(closing);
   return back;
 }
 
@@ -612,7 +605,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
     const close = () => {
       if (l && lives.get(term) === l) {
         l.session = null;
-        if (keep && opts.keepAlive && l.proc && mayWait(l)) waitAtPrompt(l);
+        if (keep && opts.keepAlive && l.proc) waitAtPrompt(l);
         else endLive(l);
       }
       cb.tool(null);
@@ -969,7 +962,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
   const header = `── ${label}${opts.label ? ` · ${opts.label}` : ''}${box ? ' · ☁ cloud machine' : ''} ──`;
   term.note(header);
   const resumeId = cli === 'claude' ? sessionId : (opts.resumeSessionId ?? null);
-  const l: LiveCli = { agentId: opts.agentId ?? '', cli, term, proc: null, token, dir, resumeId, statusLine, shots: new Set(), session: { hook, exited }, rules, guarded: enforced, ...(box ? { box: { api: box.api, boxId: box.boxId } } : {}) };
+  const l: LiveCli = { agentId: opts.agentId ?? '', cli, term, proc: null, token, dir, resumeId, statusLine, shots: new Set(), session: { hook, exited }, rules, ...(box ? { box: { api: box.api, boxId: box.boxId } } : {}) };
 
   // Starting up: answer the folder-trust question for the office's own worktrees (the answer that trusts it), and say
   // so when a CLI is waiting on something only the manager can do (signing in). Each --add-dir folder can add one more
