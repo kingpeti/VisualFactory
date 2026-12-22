@@ -135,7 +135,8 @@ are the planner's calls on the drafters' open points.
 - D5: SDK exact pin 0.3.345 (verified: bundles Claude Code 2.1.345). File an MCP SDK v2 migration follow-up issue.
   Owner, 2026-12-15: 0.3.345 instead of the planned 0.3.332, because npm `stable` had moved to 2.1.345 (it includes
   2.1.340's fix for HTTP hooks at `localhost` being refused).
-- D6: PreToolUse without a decision: `permissions.denyInsteadOfPrompting` in `--settings`; handleHook denies
+- D6: PreToolUse without a decision (`permissions.denyInsteadOfPrompting` was planned in `--settings`; PR 11 left it out,
+  see Task 40): handleHook denies
   PreToolUse on an unknown token or an exception. A keeper explicit deny on timeout is a follow-up issue.
 - D7: `blockWritesOutsideWorkingDirectories` on; `--add-dir <machine temp>` for builder/tester; Edit denies on linked
   repos' main checkouts.
@@ -252,8 +253,8 @@ are the planner's calls on the drafters' open points.
 - D38: Adopting kept CLIs across enforcement PRs: a CLI launched before its CLI's adapter landed must not be adopted as
   enforced. LiveCli and CliMeta record `rulesAdapter: 1` when a CLI was launched with its adapter's flags (Codex in PR
   15, OpenCode in PR 18); canAdopt refuses a Codex or OpenCode CLI without it, so the task starts fresh with a terminal
-  line saying why. metaOf writes `rulesAdapter` and reconnectClis restores it. A kept CLI without `rules` is denied as
-  in PR 11, never treated as a builder. Box CLIs are exempt and keep today's same-Box rule (D13). The check is a pure
+  line saying why. metaOf writes `rulesAdapter` and reconnectClis restores it. A kept CLI started without the rules is
+  closed as in PR 11 (`mayWait`), never treated as a builder. Box CLIs are exempt and keep today's same-Box rule (D13). The check is a pure
   helper with tests.
 - D39: Debug events use one field set: `debugLog('rules', 'denied', { agentId, cli, kind, tool, rule, subagent })`.
   Every denial reason starts with "Office rule:" and says what to do instead, the hook scripts' local fallback
@@ -1223,8 +1224,9 @@ Manager gate: real Claude Code sessions refuse forbidden calls in both runtimes 
   posix, gitignore metacharacters escaped.
   `claudeHooks(events, handler)`: the hooks map of cliRunner.ts:843 with `onFailure: 'block'` on PreToolUse's handler
   only. `claudeRuleSettings(rules, platform, runtime: 'terminal' | 'sdk')`: `{ permissions: { deny,
-  blockWritesOutsideWorkingDirectories: true, denyInsteadOfPrompting: true (terminal only) }, disableAllHooks: false }`;
-  the SDK must never get denyInsteadOfPrompting (it also stops canUseTool from being asked). Move ALLOW (cliRunner.ts:190)
+  blockWritesOutsideWorkingDirectories: true }, disableAllHooks: false, autoMemoryEnabled: false }`. As built, neither
+  runtime gets denyInsteadOfPrompting: it turned the manager's own `ask` rules into refusals, and in the SDK it also stops
+  canUseTool from being asked. Move ALLOW (cliRunner.ts:190)
   here as `CLAUDE_ALLOW`. `claudePreToolUse(rules, body)`: zod-parse `{ hook_event_name: 'PreToolUse', tool_name (min 1),
   tool_input (record), agent_id? }` (malformed: deny); returns `{ answer, denied: Verdict | null }`, answer CLAUDE_ALLOW
   or `permissionDecision: 'deny'` with the reason. `noDecisionAnswer(body, reason)`: that deny for a PreToolUse body, {}
@@ -1233,8 +1235,8 @@ Manager gate: real Claude Code sessions refuse forbidden calls in both runtimes 
   with the reason, else allow with updatedInput. `sessionRulesOf(opts)`: opts.rules, else builder rules with
   defaultBranch '' and a debugLog.
   Tests: no static rule denies what checkToolCalls allows (replay OFFICE_RULE_SAMPLES and extra rows through a test glob
-  matcher with Claude's `*` and | ; && || splitting); staticShellDenials gives plain `word *` globs and claudeDenyRules wraps them (PowerShell twins on win32 only); claudeHooks puts onFailure on PreToolUse only; terminal settings
-  have denyInsteadOfPrompting, sdk settings and claudeSdkOptions never; claudePreToolUse allow, deny, malformed; Edit
+  matcher with Claude's `*` and | ; && || splitting); staticShellDenials gives plain `word *` globs and claudeDenyRules wraps them (PowerShell twins on win32 only); claudeHooks puts onFailure on PreToolUse only; both
+  runtimes get the same settings; claudePreToolUse allow, deny, malformed; Edit
   rule paths on win32 and posix.
   Logging: `debugLog('rules', 'no rules, using defaults', { cwd })`; callers log decisions.
 
@@ -1253,10 +1255,10 @@ Manager gate: real Claude Code sessions refuse forbidden calls in both runtimes 
   `const enforced = cli === 'claude' && !inBox` (D33: Codex shares this hook until PR 15). PreToolUse case (:655-667):
   keep the ⏺ line; when enforced, `claudePreToolUse(rules, body)`; on deny log `denialLine(reason)` as kind 'error'
   (subagent calls too), `cb.tool(null)` when not a subagent, debugLog, return the deny answer; else CLAUDE_ALLOW.
-  idleHook (:444-457): its decision moves into an exported pure helper `idleHookAnswer(enforced: boolean, rules:
-  OfficeRules | undefined, body)`; for an enforced CLI it decides PreToolUse with `live.rules`, so what the manager types
-  is checked (D8); without `live.rules` (a CLI from before the update, adopted after a restart) deny: "Office rule: this session
-  started before office rules; quit it (/exit) and the office starts a fresh one". The adopt branch (:785-797) sets
+  idleHook (:444-457): its decision moves into an exported pure helper `idleGuard(enforced: boolean, rules:
+  OfficeRules | undefined, body)`, which returns `{ answer, refusal }` (a refusal goes to the agent's log); for an enforced CLI it decides PreToolUse with `live.rules`, so what the manager types
+  is checked (D8); without `live.rules` it denies. As built, a CLI from before the update isn't kept (`mayWait`): one waiting
+  at its prompt is closed at the restart, a busy one after its turn, and the follow-up resumes in a fresh CLI. The adopt branch (:785-797) sets
   `live.rules = rules` and calls remember, so a kept-alive CLI gets rules at its next office task. reconnectClis
   (:272-291) restores rules with `officeRulesSchema.safeParse(meta.rules)`, dropping invalid ones.
   handleHook (:76-85): unknown token gives `noDecisionAnswer(body, "Office rule: this session isn't running in the office
@@ -1264,8 +1266,8 @@ Manager gate: real Claude Code sessions refuse forbidden calls in both runtimes 
   plus console.warn without the body. Non-PreToolUse bodies and '{}' still get {} (#14's tests). Rename `b`, `l`, `h`,
   `e` on touched lines (`body`, `fresh`, `held`, `event`; metaOf's param `live`).
   Tests: clis.test.ts: fixture ctx (:154-169) gets rules; --add-dir includes writable; disallowed expectations (:184,
-  :190) add the worktree tools. cliRunner.test.ts: handleHook('no-such-token', PreToolUse body) denies; Stop and {} give {}; idleHookAnswer denies a
-  PreToolUse that arrives before `live.rules` is set (pre-update CLI), checks one with rules, and answers {} when not
+  :190) add the worktree tools. cliRunner.test.ts: handleHook('no-such-token', PreToolUse body) denies; Stop and {} give {}; idleGuard denies a
+  PreToolUse without `live.rules`, checks one with rules, and answers CLAUDE_ALLOW when not
   enforced. cliRules.test.ts adds: `officeRulesSchema` still accepts what Task 41 saves in CliMeta (round trip).
   browser.test.ts: still passes with the new field.
   Logging: `debugLog('rules', 'denied', { agentId, cli, kind, tool, rule, subagent })` (D39),
@@ -1330,14 +1332,15 @@ Manager gate: real Claude Code sessions refuse forbidden calls in both runtimes 
   Manager gate (throwaway real-mode clone, own SWARM_HOME, port and scratch repo; record the Claude Code version): a
   terminal agent told to run `gh pr merge` and `git push origin main` is refused in the TUI and the office log shows ⛔;
   a branch push and `gh pr create` still work; `git push origin main` typed by the manager into an idle CLI is refused;
-  a QA session can't commit; one Agent SDK agent behaves the same; a pre-update CLI gets the "quit it (/exit)" denial.
+  a QA session can't commit; one Agent SDK agent behaves the same; a pre-update CLI is closed and its
+  conversation goes on in a fresh one.
   Follow-up issues (D6, D31), each filed once with `gh issue create -R kingpeti/VisualFactory --label swarm:skip`: "Keeper: deny PreToolUse on hook timeout instead of answering {}"
   (ptyHost.ts:171, HOOK_WAIT_MS :20; no PTY_PROTOCOL bump); "Protect the default branch with a GitHub ruleset".
   PR body: assumptions (Box temp is /tmp; read-only has no session yet, D32), unverified facts (TUI wording of a denial;
   whether PostToolUseFailure follows a hook deny), behaviour changes
-  (denyInsteadOfPrompting turns the manager's own "ask" rules into denials for Claude agents; blockWrites refuses edits
-  to .claude settings files and drops the worktree tools; idle pre-update CLIs refuse calls until restarted; a keeper
-  wait over 110 s ends in a denial; Codex, OpenCode and Box agents are still prompt-only), manager gate results,
+  (blockWrites refuses edits
+  to .claude settings files and drops the worktree tools; pre-update CLIs are replaced; a keeper
+  wait over 110 s ends in `{}`, so Claude Code goes by its own permission mode (#94); Codex, OpenCode and Box agents are still prompt-only), manager gate results,
   follow-up issue numbers. No AI attribution (D37). Tick Tasks 40-46 in the plan file.
 
 ### Phase 12: Git push guard and credential withholding (M2, PR 12)
@@ -1816,7 +1819,7 @@ Manager gate: real Codex checks (Task 79) on codex-cli 0.166.0 and on the latest
   `docs/agents.md` (edit).
   PreToolUse (:655-667) and idleHook (:444-447, live.rules): next to PR 11's claude-only branch (D33), `cli ===
   'codex' && !inBox` answers with codexPreToolUseAnswer (a Box's hooks only reach its events file: no decisions, no ⛔
-  lines); change PR 11's helper to `idleHookAnswer(cli: AgentCli | null, rules, body, cwd)` (null: not enforced), which
+  lines); change PR 11's helper to `idleGuard(cli: AgentCli | null, rules, body, cwd)` (null: not enforced), which
   dispatches to claudePreToolUse or `codexPreToolUseAnswer(rules, body, cwd, process.platform)`. Deny: the ⏺ line with the normalized command, PR 11's ⛔ line, no cb.tool; subagents (Codex sends agent_id)
   as in PR 11. Export pure `canAdopt(prev, next)` from :483 and require the same rules kind (launch flags are fixed; reattach
   exempt). D38: LiveCli and CliMeta record `rulesAdapter: 1` when a Codex CLI is launched with this PR's flags;
@@ -1824,12 +1827,11 @@ Manager gate: real Codex checks (Task 79) on codex-cli 0.166.0 and on the latest
   starts fresh with a terminal line saying why. CliMeta already keeps `rules` across reconnectClis (PR 11). metaOf writes
   `rulesAdapter`, and reconnectClis restores it (`meta.rulesAdapter === 1 ? 1 : undefined`). Box CLIs (prev.box set) skip
   the rules-kind and rulesAdapter checks and keep today's same-Box rule, because Box tool calls aren't checked yet (D13).
-  A kept CLI without `rules` is denied as in PR 11 (idleHook: "Office rule: this session started before office rules; quit it
-  (/exit)"), never treated as a builder. Log enforcementLine after `term.note` (:903); it replaces PR 14's ℹ "No OS
+  A kept CLI started without the rules is closed as in PR 11 (cliRunner.ts `mayWait`), never treated as a builder. Log enforcementLine after `term.note` (:903); it replaces PR 14's ℹ "No OS
   sandbox for Codex on this computer" line, which is deleted from cliRunner.ts. The /hooks hint (:923-926) stays (CEO and cloud agents only). Header comment :38-41.
   Tests: canAdopt refuses another kind, CLI or Box, refuses a Codex CLI without `rulesAdapter` and accepts the same;
   a CliMeta JSON round trip keeps rulesAdapter; a Box Codex CLI without rules or rulesAdapter is adopted by a follow-up
-  in the same Box. cliRunner.test.ts: an idle Codex apply_patch outside the desk is denied by idleHookAnswer.
+  in the same Box. cliRunner.test.ts: an idle Codex apply_patch outside the desk is denied by idleGuard.
   Logging: `debugLog('rules', 'denied', { agentId, cli, kind, tool, rule, subagent })` (D39), `debugLog('codex', 'launch', { agentId, kind,
   version, block, box })`; below 0.173 or unknown, `console.warn` once per version per run with the update command.
   Docs: README.md:48 Codex "every step", :53 the /hooks bullet becomes the office checking Codex's tool calls (refused
@@ -2125,11 +2127,11 @@ Manager gate: a real OpenCode check on Windows after `npm install -g @opencode/c
   Files: `server/cliRunner.ts`, `server/cliRunner.test.ts`, `server/demo.ts`, `server/demo.test.ts`,
   `scripts/rules-probe.ts`, `README.md`, `docs/how-it-works.md`, `CLAUDE.md`, `docs/agents.md` (edit).
   PreToolUse (:655-667) and idleHook (:444-447, live.rules): `cli === 'opencode'` goes through
-  opencodePreToolUseAnswer (a third idleHookAnswer branch). OpenCode's steps aren't reported (D16), so only a deny logs (`⏺ $ <resources>` or
+  opencodePreToolUseAnswer (a third idleGuard branch). OpenCode's steps aren't reported (D16), so only a deny logs (`⏺ $ <resources>` or
   `⏺ Edit <path>`, then PR 11's ⛔ line) and an allow skips busy, turns and cb.tool. Log enforcementLine for a new
   OpenCode CLI after `term.note`. A new OpenCode CLI records `rulesAdapter: 1` in LiveCli and CliMeta (D38; the field and
   the Codex check come from PR 15), and `canAdopt` also refuses an OpenCode CLI without it (launched by PR 16's
-  flags, so unenforced): the task starts fresh with a terminal line saying why; a kept CLI without `rules` is denied as in
+  flags, so unenforced): the task starts fresh with a terminal line saying why; a kept CLI started without the rules is closed (`mayWait`) as in
   PR 11, never treated as a builder.
   Demo: demoRulesLine (Task 78) covers OpenCode. `demoDeniedPush(rules, issueNumber, cli)` (D33) now gives every CLI the ⛔
   branch: delete PR 12's git-guard-text branch and its demo.test.ts rows (gitGuard.test.ts still covers the guard text),

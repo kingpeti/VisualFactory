@@ -45,6 +45,8 @@ export class AgentTerminal {
   releaseIdle: (() => Promise<void>) | null = null;
   /** Something the manager typed at that waiting prompt: the office takes it on as a follow-up (true) or refuses. */
   onIdlePrompt: ((text: string) => boolean) | null = null;
+  /** The office refused a tool call from that waiting CLI: the reason, for the agent's log. */
+  onIdleRefusal: ((reason: string) => void) | null = null;
   /** Keys a viewer typed, after they went to the CLI (the runtime watches for Esc interrupting a turn). */
   onInput: ((data: string) => void) | null = null;
   private term = new Terminal({ cols: TERM_COLS, rows: TERM_ROWS, scrollback: SCROLLBACK, allowProposedApi: true, scrollOnEraseInDisplay: true });

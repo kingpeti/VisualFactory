@@ -37,7 +37,7 @@ import { PREVIEW_SLUG } from './previewRunner.ts';
 import { pruneQaShots, qaShotsDir, readQaShot, removeQaShots, saveQaShots } from './qaShots.ts';
 import { agentPromptPreview, ceoPromptPreview, devBranch, devSystemPrompt, failedLogLines, noPushNudge, ownPrLine, qaBranch, qaSystemPrompt } from './prompts.ts';
 import { QA_RESUME_PROMPT, qaRetry } from './qaRetry.ts';
-import { sessionRules } from './officeRules.ts';
+import { denialLine, sessionRules } from './officeRules.ts';
 import { drainDecision, lastUpdateMessage, POSTPONE_MS, type DrainInput, type LastUpdate } from './officeUpdate.ts';
 import { clampPacingSessions, DEFAULT_PACING_SESSIONS, mayStart, PACING_MS, pacingMessage, resumeRefusal, usageLabel, usageView, waived, warningView, type UsageWarning, type Waiver, type WorkKind } from './pacing.ts';
 import { emptyHistory, loadHistory, opsView, recordChecks, recordCost, recordMerges, recordQa, type OpsFloorState, type OpsHistory } from './metrics.ts';
@@ -2796,7 +2796,9 @@ export class Swarm {
     if (!BUSY.includes(a.status)) return;
     a.status = 'stopped';
     a.lastError = 'Interrupted in the terminal';
-    this.appendLog(a, [{ kind: 'manager', text: '■ Interrupted in the terminal. Type there to carry on.' }]);
+    const waiting = !!this.agentRt.get(a.id)?.terminal?.releaseIdle; // its CLI is still at its prompt
+    const next = waiting ? ' Type there to carry on.' : a.task === 'qa' ? '' : ' Send a message to carry on.';
+    this.appendLog(a, [{ kind: 'manager', text: `■ Interrupted in the terminal.${next}` }]);
   }
 
   resetAgent(id: string) {
@@ -2902,6 +2904,10 @@ export class Swarm {
     t.onIdlePrompt = (text) => {
       void this.message(agentId, text, true).catch(() => undefined);
       return !!this.agentRt.get(agentId)?.session;
+    };
+    t.onIdleRefusal = (reason) => {
+      const agent = this.state.agents.find((candidate) => candidate.id === agentId);
+      if (agent) this.appendLog(agent, [{ kind: 'error', text: denialLine(reason) }]);
     };
     return t;
   }

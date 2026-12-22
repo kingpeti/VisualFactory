@@ -184,8 +184,10 @@ interface LiveCli {
   idleTimer?: NodeJS.Timeout;
   /** The cloud agent's Box it runs in (absent: this computer). */
   box?: { api: BoxApi; boxId: string };
-  /** Its last session's rules. Absent for a CLI from before the office had them, until its next task. */
+  /** Its last session's rules. Absent for a CLI from before the office had them, until its session is followed again. */
   rules?: OfficeRules;
+  /** It was started with the office rules in its settings (hooks and static rules). See mayWait. */
+  guarded?: boolean;
 }
 const lives = new Map<AgentTerminal, LiveCli>();
 /** How to trust Codex's hooks was said once this run (Codex asks at the start of every session until they are). */
@@ -233,9 +235,16 @@ interface CliMeta {
   /** An office session was driving it (not waiting at its prompt). */
   busy: boolean;
   rules?: OfficeRules;
+  guarded?: boolean;
 }
 
-const metaOf = (live: LiveCli): CliMeta => ({ agentId: live.agentId, cli: live.cli, token: live.token, dir: live.dir, resumeId: live.resumeId, busy: !!live.session, rules: live.rules });
+const metaOf = (live: LiveCli): CliMeta => ({ agentId: live.agentId, cli: live.cli, token: live.token, dir: live.dir, resumeId: live.resumeId, busy: !!live.session, rules: live.rules, guarded: live.guarded });
+
+/**
+ * Whether a CLI may stay at its prompt for a follow-up. One started without the office rules never gets their hooks and
+ * static rules, so it closes when its turn is over, and the follow-up resumes its conversation in a fresh one.
+ */
+const mayWait = (live: LiveCli): boolean => !!live.guarded || !isEnforced(live.cli, !!live.box);
 const remember = (l: LiveCli) => l.proc?.setMeta(metaOf(l));
 
 /** A CLI is running in its terminal: its output, its keys and its hooks are connected. */
@@ -290,11 +299,18 @@ export async function reconnectClis(terminalFor: (agentId: string) => AgentTermi
     }
     const rules = officeRulesSchema.safeParse(meta.rules).data;
     if (meta.rules && !rules) debugLog('rules', 'dropped saved rules', { agentId: meta.agentId });
-    const l: LiveCli = { agentId: meta.agentId, cli: meta.cli, term, proc: adoptPty(h), token: meta.token, dir: meta.dir, resumeId: meta.resumeId ?? null, statusLine: '🏢 cubefarm', shots: new Set(), session: null, rules };
+    const l: LiveCli = { agentId: meta.agentId, cli: meta.cli, term, proc: adoptPty(h), token: meta.token, dir: meta.dir, resumeId: meta.resumeId ?? null, statusLine: '🏢 cubefarm', shots: new Set(), session: null, rules, guarded: !!meta.guarded && !!rules };
     wire(l);
     waitAtPrompt(l);
+    // Still at work until the office follows it: a start cut short here must not leave it recorded as waiting.
+    if (meta.busy) l.proc?.setMeta({ ...metaOf(l), busy: true });
     // Resizing makes the CLI draw its whole screen again, over whatever the saved copy of the terminal missed.
     setTimeout(() => quietly(() => (l.proc?.resize(term.cols - 1, term.rows), l.proc?.resize(term.cols, term.rows))), 500);
+    if (!meta.busy && !mayWait(l)) {
+      debugLog('rules', 'closed a waiting CLI started without the rules', { agentId: l.agentId });
+      void endLive(l);
+      continue;
+    }
     back.push({ agentId: l.agentId, cli: l.cli, resumeId: l.resumeId, busy: !!meta.busy });
   }
   return back;
@@ -450,19 +466,29 @@ export function detachBoxClis() {
   for (const l of lives.values()) if (l.box) (l.proc as BoxPty | null)?.detach();
 }
 
-/** A tool call from a CLI waiting at its prompt: its last session's rules still hold. */
-export function idleHookAnswer(enforced: boolean, rules: OfficeRules | undefined, body: Record<string, unknown>): Record<string, unknown> {
-  if (!enforced) return CLAUDE_ALLOW;
-  if (!rules) return noDecisionAnswer(body, 'Office rule: this session started before the office had rules. Quit it (/exit) and the office starts a fresh one.');
-  return claudeGuard(rules, body).answer;
+/** The answer to a tool call from a CLI waiting at its prompt, and why it's refused: its last session's rules still hold. */
+export function idleGuard(enforced: boolean, rules: OfficeRules | undefined, body: Record<string, unknown>): { answer: Record<string, unknown>; refusal: string | null } {
+  if (!enforced) return { answer: CLAUDE_ALLOW, refusal: null };
+  if (!rules) {
+    const refusal = "Office rule: the office has no rules for this session yet, so it can't check this call. Try it again in a moment.";
+    return { answer: noDecisionAnswer(body, refusal), refusal };
+  }
+  const { answer, denied } = claudeGuard(rules, body);
+  return { answer, refusal: denied?.reason ?? null };
 }
 
 /** A CLI waiting at its prompt: what the manager types there becomes a follow-up. */
 function idleHook(live: LiveCli, b: Record<string, unknown>): Record<string, unknown> {
   switch (String(b.hook_event_name ?? '')) {
     case 'PreToolUse':
-    case 'PreSkillShellCommand':
-      return idleHookAnswer(isEnforced(live.cli, !!live.box), live.rules, b);
+    case 'PreSkillShellCommand': {
+      const { answer, refusal } = idleGuard(isEnforced(live.cli, !!live.box), live.rules, b);
+      if (refusal) {
+        debugLog('rules', 'denied at the prompt', { agentId: live.agentId, cli: live.cli, tool: b.tool_name });
+        live.term.onIdleRefusal?.(refusal);
+      }
+      return answer;
+    }
     case 'UserPromptSubmit': {
       const text = String(b.prompt ?? '').trim();
       if (!text || live.term.onIdlePrompt?.(text)) return {};
@@ -586,7 +612,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
     const close = () => {
       if (l && lives.get(term) === l) {
         l.session = null;
-        if (keep && opts.keepAlive && l.proc) waitAtPrompt(l);
+        if (keep && opts.keepAlive && l.proc && mayWait(l)) waitAtPrompt(l);
         else endLive(l);
       }
       cb.tool(null);
@@ -943,7 +969,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
   const header = `── ${label}${opts.label ? ` · ${opts.label}` : ''}${box ? ' · ☁ cloud machine' : ''} ──`;
   term.note(header);
   const resumeId = cli === 'claude' ? sessionId : (opts.resumeSessionId ?? null);
-  const l: LiveCli = { agentId: opts.agentId ?? '', cli, term, proc: null, token, dir, resumeId, statusLine, shots: new Set(), session: { hook, exited }, rules, ...(box ? { box: { api: box.api, boxId: box.boxId } } : {}) };
+  const l: LiveCli = { agentId: opts.agentId ?? '', cli, term, proc: null, token, dir, resumeId, statusLine, shots: new Set(), session: { hook, exited }, rules, guarded: enforced, ...(box ? { box: { api: box.api, boxId: box.boxId } } : {}) };
 
   // Starting up: answer the folder-trust question for the office's own worktrees (the answer that trusts it), and say
   // so when a CLI is waiting on something only the manager can do (signing in). Each --add-dir folder can add one more
