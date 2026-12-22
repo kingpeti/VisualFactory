@@ -5,6 +5,8 @@ import { run } from './exec.ts';
 import { localModel, type LocalProvider } from '../shared/models.ts';
 import type { AgentCli, CliView, EffortLevel } from '../shared/types.ts';
 import type { BoxVersions } from './boxScripts.ts';
+import { claudeAddDirs } from './cliRules.ts';
+import type { OfficeRules } from './officeRules.ts';
 
 // The coding-agent CLIs an agent can run in its terminal, how to find them on this machine, and how to start one on
 // a task. Claude Code is fully wired in: its hooks report every tool call to the office.
@@ -76,7 +78,7 @@ export function unwrapCmdShim(shimPath: string, text: string): { file: string; a
  */
 let bundled: string | null | undefined;
 
-function bundledClaude(): string | null {
+export function bundledClaude(): string | null {
   if (bundled !== undefined) return bundled;
   bundled = null;
   let sdk: string;
@@ -155,6 +157,7 @@ export interface LaunchContext {
   node?: string;
   /** The CLI runs on Linux (a cloud agent's Box), whatever this computer is. */
   posix?: boolean;
+  rules: OfficeRules;
 }
 
 /** Pinned for cloud agents' Boxes (docs/cloud.md); Claude Code and Playwright's MCP follow the office's own (boxVersions). */
@@ -243,12 +246,13 @@ export const CROSS_TURN_TOOLS = ['Monitor', 'ScheduleWakeup', 'CronCreate', 'Cro
 export function launchArgs(id: AgentCli, ctx: LaunchContext): Launch {
   switch (id) {
     case 'claude': {
-      const disallowed = ['AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode', ...CROSS_TURN_TOOLS, ...(ctx.role === 'ceo' ? ['Bash', 'PowerShell', 'NotebookEdit'] : [])];
+      // EnterWorktree and ExitWorktree would move the session off its desk.
+      const disallowed = ['AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode', 'EnterWorktree', 'ExitWorktree', ...CROSS_TURN_TOOLS, ...(ctx.role === 'ceo' ? ['Bash', 'PowerShell', 'NotebookEdit'] : [])];
       const args = [
         ...(ctx.resumeId ? ['--resume', ctx.resumeId] : ['--session-id', ctx.sessionId]),
         ...(ctx.model ? ['--model', ctx.model] : []),
         ...(ctx.effort ? ['--effort', ctx.effort] : []),
-        // The office's PreToolUse hook answers every permission question (allow, or deny with an office rule).
+        // The office's PreToolUse hook answers every permission question: allow, or deny by an office rule (cliRules.ts).
         '--permission-mode',
         'acceptEdits',
         // On top of the manager's own setup (settings, skills, plugins, MCP servers): the office's hooks and servers.
@@ -259,7 +263,7 @@ export function launchArgs(id: AgentCli, ctx: LaunchContext): Launch {
         ctx.files.system,
         '--name',
         ctx.name,
-        ...ctx.additionalDirectories.flatMap((d) => ['--add-dir', d]),
+        ...claudeAddDirs(ctx.additionalDirectories, ctx.rules).flatMap((dir) => ['--add-dir', dir]),
         '--disallowedTools',
         ...disallowed,
         '--',

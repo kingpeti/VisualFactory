@@ -42,7 +42,8 @@ export function localMachines(keep: () => OfficeProcesses): MachineProvider {
     env: (machine) => {
       const tmp = workspace.machineTmp(machine);
       fs.mkdirSync(tmp, { recursive: true });
-      return { TMP: tmp, TEMP: tmp, TMPDIR: tmp };
+      // Claude Code's own scratch folder is /tmp on macOS whatever TMPDIR says.
+      return { TMP: tmp, TEMP: tmp, TMPDIR: tmp, CLAUDE_CODE_TMPDIR: tmp };
     },
     release: (machine, fullName, port) => workspace.releaseMachine(machine, fullName, port, keep()),
     trimDesk: (machine, fullName, stillIdle) => workspace.trimMachineDesk(machine, fullName, stillIdle),

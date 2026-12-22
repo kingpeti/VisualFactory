@@ -363,7 +363,7 @@ describe('MCP', () => {
     expect(mcp(kind, 'github', 'push_files')).toMatchObject({ allow: false, rule: 'R5' });
     expect(mcp(kind, 'github', 'create_or_update_file')).toMatchObject({ allow: false, rule: 'R5' });
     expect(mcp(kind, 'github', 'delete_file')).toMatchObject({ allow: false, rule: 'R5' });
-    expect(mcp(kind, 'github', 'get_issue').allow).toBe(true);
+    for (const tool of ['get_issue', 'get_pull_request_reviews', 'list_pull_request_review_comments']) expect(mcp(kind, 'github', tool).allow, tool).toBe(true);
   });
 
   it('tells only builders to push instead', () => {
@@ -383,6 +383,13 @@ describe('MCP', () => {
 });
 
 describe('checkToolCalls', () => {
+  it.each(['', '  \n'])('refuse a call that names no command or file (%j)', (empty) => {
+    for (const kind of ['builder', 'tester', 'read-only', 'ceo'] as const) {
+      expect(shell(empty, kind)).toMatchObject({ allow: false });
+      expect(write(posixRules(kind), empty, 'linux')).toMatchObject({ allow: false });
+    }
+  });
+
   it('returns the first denial and allows other tools', () => {
     const calls: ToolCall[] = [
       { kind: 'other', name: 'WebFetch' },

@@ -3,6 +3,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { browserProblem, chromePaths, playwrightMcp, playwrightMcpCli, playwrightMcpCommand } from './browser.ts';
 import { launchArgs, type LaunchContext } from './clis.ts';
+import { sessionRules } from './officeRules.ts';
 
 const pkg = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, '..', 'package.json'), 'utf8')) as { dependencies: Record<string, string> };
 
@@ -62,6 +63,7 @@ describe('the Playwright MCP server', () => {
       codexHook: 'h.cjs',
       plugin: 'file:///p.mjs',
       browser,
+      rules: sessionRules({ role: 'agent', task: 'issue', defaultBranch: 'main', workDir: 'C:\\w', temp: null, readOnlyDirs: [] }),
     };
     const codex = launchArgs('codex', ctx).args.find((a) => a.startsWith('mcp_servers.playwright='))!;
     expect(codex).toBe(`mcp_servers.playwright={command=${JSON.stringify(browser.command)},args=[${browser.args.map((a) => JSON.stringify(a)).join(',')}]}`);

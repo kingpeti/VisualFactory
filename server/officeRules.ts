@@ -25,16 +25,17 @@ export interface OfficeRules {
 }
 
 export type ToolCall =
+  // An adapter that finds no command or path in a call leaves it empty: such a call is refused.
   | { kind: 'shell'; shell: 'bash' | 'powershell'; command: string }
   | { kind: 'write'; path: string }
   | { kind: 'mcp'; server: string; tool: string }
   | { kind: 'other'; name: string };
 
-export type RuleId = 'R1' | 'R2' | 'R3' | 'R4' | 'R5' | 'R6' | 'tester' | 'read-only' | 'ceo' | 'write';
+export type RuleId = 'R1' | 'R2' | 'R3' | 'R4' | 'R5' | 'R6' | 'tester' | 'read-only' | 'ceo' | 'write' | 'unreadable';
 
 export type Verdict = { allow: true } | { allow: false; reason: string; rule: RuleId };
 
-type Denial = Extract<Verdict, { allow: false }>;
+export type Denial = Extract<Verdict, { allow: false }>;
 
 // Frozen: every caller gets this same object back.
 const ALLOW: Verdict = Object.freeze({ allow: true });
@@ -360,6 +361,7 @@ function checkWrite(rules: OfficeRules, target: string, platform: NodeJS.Platfor
   if (rules.kind === 'read-only') {
     return denial('read-only', `read-only sessions change no files (${target}). Describe the change in your reply instead.`);
   }
+  if (!target.trim()) return denial('unreadable', 'this call names no file. Say which file to write.');
   const resolved = resolveTarget(target, rules.workDir, platform);
   if (rules.kind === 'ceo') {
     const notes = rules.notesFile === null ? null : resolveTarget(rules.notesFile, rules.workDir, platform);
@@ -376,12 +378,12 @@ function checkWrite(rules: OfficeRules, target: string, platform: NodeJS.Platfor
     return denial('write', `${target} is in a read-only folder (${locked}). Change files in your checkout (${rules.workDir}) instead.`);
   }
   if ([rules.workDir, ...rules.writable].some(under)) return ALLOW;
-  return denial('write', `${target} is outside your checkout. Write inside ${rules.workDir} or the machine's temp folder instead.`);
+  return denial('write', `${target} is outside your checkout. Write inside ${[rules.workDir, ...rules.writable].join(' or ')} instead.`);
 }
 
 // ---------- MCP ----------
 
-const MCP_MERGE_OR_REVIEW = /merge_pull_request|pull_request_review/;
+const MCP_MERGE_OR_REVIEW = /^(?!(?:get|list|search|read)_).*(?:merge_pull_request|pull_request_review)/; // reading reviews is fine
 const MCP_CONTENT_WRITES = new Set(['push_files', 'create_or_update_file', 'delete_file']);
 const MCP_WRITE_PREFIXES = ['create_', 'update_', 'delete_', 'merge_', 'push_', 'add_', 'submit_', 'request_', 'fork_'];
 
@@ -416,6 +418,7 @@ function checkShell(rules: OfficeRules, line: string, shell: 'bash' | 'powershel
   if (rules.kind === 'ceo') {
     return denial('ceo', 'the CEO has no shell. Use the office tools (mcp__office__*) instead.');
   }
+  if (!line.trim()) return denial('unreadable', 'this call names no command. Say which command to run.');
   const commands = splitCommands(line, shell);
   if (commands === null) return unreadableLine(rules.kind, line);
   for (const command of commands) {
