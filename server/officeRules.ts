@@ -538,29 +538,24 @@ interface Positional {
   dynamic: boolean;
 }
 
-/**
- * A command's options and positional words, `--` ending the options; end: where it stands, or the words' count; places:
- * where the positional words before it stand.
- */
+/** A command's options and positional words, `--` ending the options; end: where it stands, or the words' count. */
 function readArguments(
   words: string[],
   dynamic: boolean[],
   valued: ReadonlySet<string>,
   attachedOnly: ReadonlySet<string> = new Set(),
-): { options: Option[]; positionals: Positional[]; places: number[]; end: number } {
+): { options: Option[]; positionals: Positional[]; end: number } {
   const options: Option[] = [];
   const positionals: Positional[] = [];
-  const places: number[] = [];
   let index = 0;
   while (index < words.length) {
     const word = words[index];
     if (word === '--') {
       for (let rest = index + 1; rest < words.length; rest += 1) positionals.push({ text: words[rest], dynamic: dynamic[rest] });
-      return { options, positionals, places, end: index };
+      return { options, positionals, end: index };
     }
     if (!word.startsWith('-') || word === '-') {
       positionals.push({ text: word, dynamic: dynamic[index] });
-      places.push(index);
       index += 1;
       continue;
     }
@@ -568,7 +563,7 @@ function readArguments(
     options.push(...read.options);
     index = read.next;
   }
-  return { options, positionals, places, end: words.length };
+  return { options, positionals, end: words.length };
 }
 
 /** A word with how it may become several (ShellCommand.splits) and the values in it that do. */
@@ -1350,29 +1345,26 @@ const COMPUTED_OPTION = /[$`%!]/;
  * added option matters: `git log $range` and `gh pr view $N` pass.
  */
 function hiddenOptions(git: GitCall | null, gh: GhCall | null): Denial | null {
-  // A text that starts with a dash adds nothing where it is an option's value (git commit -m $m).
-  const mayAdd = (words: SplitWord[], { places, end }: ReturnType<typeof readArguments>, passes: WordSplit | null): SplitWord[] =>
-    words.slice(0, end).filter(({ splits }, index) => splits !== null && splits !== passes && (splits !== 'dashed' || places.includes(index)));
   if (git) {
     const lead = git.lead.filter((word) => word.splits !== null);
     if (lead.length > 0) return splitDenial('R3', lead);
     const valued = own(ADDED_OPTION_COMMANDS, git.subcommand);
     const action = git.args.findIndex((arg) => !arg.startsWith('-'));
     const matters = valued !== undefined && (git.subcommand !== 'remote' || git.args[action] === 'add' || Boolean(git.words[action]?.splits));
-    const read = readArguments(git.args, git.dynamic, valued ?? new Set(), git.subcommand === 'commit' ? COMMIT_ATTACHED : undefined);
+    const { options, end } = readArguments(git.args, git.dynamic, valued ?? new Set(), git.subcommand === 'commit' ? COMMIT_ATTACHED : undefined);
     // 'array' is let through here: `$branch = git ...; git push origin $branch` is how PowerShell is written.
-    const words = mayAdd(git.words, read, 'array');
+    const words = git.words.slice(0, end).filter(({ splits }) => splits !== null && splits !== 'array');
     if (matters && words.length > 0) return splitDenial('R3', words, ', or put file and ref names after --');
-    const computed = [...git.globals, ...(matters ? read.options.map((option) => option.name) : [])].find((name) => COMPUTED_OPTION.test(name));
+    const computed = [...git.globals, ...(matters ? options.map((option) => option.name) : [])].find((name) => COMPUTED_OPTION.test(name));
     return computed === undefined ? null : computedOption('R3', `git ${computed}`);
   }
   if (!gh) return null;
   if (gh.group !== 'api' && gh.group !== 'auth') return gh.lead ? splitDenial('R5', [gh.lead]) : null;
   const rule = gh.group === 'api' ? 'R5' : 'R3';
-  const read = readArguments(gh.rest.map(pflagWord), gh.restDynamic, gh.group === 'api' ? API_VALUED : AUTH_STATUS_VALUED);
-  const words = mayAdd(gh.restWords, read, null);
+  const { options, end } = readArguments(gh.rest.map(pflagWord), gh.restDynamic, gh.group === 'api' ? API_VALUED : AUTH_STATUS_VALUED);
+  const words = gh.restWords.slice(0, end).filter(({ splits }) => splits !== null);
   if (words.length > 0) return splitDenial(rule, words);
-  const computed = read.options.find((option) => COMPUTED_OPTION.test(option.name));
+  const computed = options.find((option) => COMPUTED_OPTION.test(option.name));
   return computed ? computedOption(rule, `gh ${gh.group} ${computed.name}`) : null;
 }
 
@@ -1398,8 +1390,8 @@ function splitDenial(rule: RuleId, words: SplitWord[], others = ''): Denial {
   if (several) {
     return denial(rule, `${cut(several.text) || "xargs' input"} can become several words, quoted or not, and add an option the office refuses. Write the words out instead${others}.`);
   }
-  const option = words.find((word) => word.splits === 'option' || word.splits === 'dashed');
-  if (option) return denial(rule, `${cut(option.text)} holds an option. Write it out instead, so the office can check it.`);
+  const option = words.find((word) => word.splits === 'option');
+  if (option) return denial(rule, `${cut(option.text)} starts with a dash, so it may be read as an option. Write the text out in the command instead, so the office can check it.`);
   // In a PowerShell string a group, a member or an index needs $(...).
   const nested = (part: string): string => (/^\$(?:\(|\w+$|\{[^}]*\}$)|^-/.test(part) ? part : part.startsWith('(') ? `$${part}` : `$(${part})`);
   const quoted = new Map(words.flatMap((word) => word.parts.map((part) => [cut(part), `"${cut(word.splits === 'array' ? nested(part) : part)}"`])));

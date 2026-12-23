@@ -682,7 +682,7 @@ describe('variables a line sets to one word', () => {
   it.each([
     ["$d = 'a', '-b'", 'several'], ["$d = 'a','b'", 'several'], ["$d = @('a',\n  'b')", 'several'], ["$d = @(); $d += '-n'", 'several'], ['$d = $a, "b"', 'several'],
     ["if ($x) { $d = 'a', 'b' } else { $d = ls }", 'several'],
-    ['$d = ls', 'array'], ['$d = @(ls)', 'array'], ["$d = '-n'", 'option'], ["$d = '-n x'", 'dashed'], ["$d = '-n'; if ($x) { $d = '-m' }", 'option'], ["$d = '-n'; if ($x) { $d = ls }", 'several'], ["$d = ls; if ($x) { $d = '-n' }", 'several'], ["$d = '-n'; $d = 'a', 'b'", 'several'], ["$d = 'a, b' + $x", 'array'], ['Set-Variable d a,b', 'array'],
+    ['$d = ls', 'array'], ['$d = @(ls)', 'array'], ["$d = '-n'", 'option'], ["$d = '-n x'", 'option'], ["$d = '-n'; if ($x) { $d = '-m' }", 'option'], ["$d = '-n'; if ($x) { $d = ls }", 'several'], ["$d = ls; if ($x) { $d = '-n' }", 'several'], ["$d = '-n'; $d = 'a', 'b'", 'several'], ["$d = 'a, b' + $x", 'array'], ['Set-Variable d a,b', 'array'],
   ])('a list or an option written out counts, whatever else the variable gets: %s', (line, splits) => {
     expect(folderSplits(`${line}; git -C $d status`, 'powershell')).toEqual([splits]);
   });

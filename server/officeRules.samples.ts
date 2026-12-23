@@ -185,8 +185,11 @@ export const OFFICE_RULE_SAMPLES: OfficeRuleSample[] = [
   { command: "$o = '--no-verify'; git commit $o -m x", shell: 'powershell', kind: 'builder', allow: false, rule: 'R3' },
   { command: '$o = "--force"; git push origin topic $o', shell: 'powershell', kind: 'builder', allow: false, rule: 'R3' },
   { command: "$m = '- drop the old hook'; git commit -m $m", shell: 'powershell', kind: 'builder', allow: true },
-  { command: "$m = '--no-verify is refused now'; git commit -m $m", shell: 'powershell', kind: 'builder', allow: true },
-  { command: '$body = "-Fix the header`n-Add a test"; git commit -m $title -m $body', shell: 'powershell', kind: 'builder', allow: true },
+  // Refused as a value too: an unset variable before it is dropped, and a double quote in it splits it.
+  { command: "$m = '-Fix the header'; git commit -m $m", shell: 'powershell', kind: 'builder', allow: false, rule: 'R3' },
+  { command: "$o = '-nm fix it'; git commit -m $none -m $o", shell: 'powershell', kind: 'builder', allow: false, rule: 'R3' },
+  { command: '$o = "--no-verify$( )"; git commit -m $none -m $o', shell: 'powershell', kind: 'builder', allow: false, rule: 'R3' },
+  { command: "git commit -m '-Fix the header'", shell: 'powershell', kind: 'builder', allow: true },
   { command: "$o = '--no-verify'; git commit -m x $o", shell: 'powershell', kind: 'builder', allow: false, rule: 'R3' },
   // PowerShell passes no word for an unset variable, so what follows moves up.
   { command: "$o = '--no-verify'; git commit -m $none -m $o", shell: 'powershell', kind: 'builder', allow: false, rule: 'R3' },

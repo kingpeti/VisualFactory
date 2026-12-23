@@ -48,11 +48,14 @@ const refuse = (lines) => {
 const git = (args) => spawnSync('git', args, { encoding: 'utf8', windowsHide: true });
 const zero = (sha) => /^0+$/.test(sha);
 
-/** A folder on this computer, told from host:path the way git does. */
+/** A folder on this computer, told from host:path the way git does. A network share is on another one. */
 function isLocal(address) {
-  if (/^file:\/\//i.test(address)) return true;
-  if (process.platform === 'win32' && /^[a-z]:/i.test(address)) return true;
-  return !/^[^\/]*:/.test(address);
+  const folder = address.replace(/^file:\/\/(localhost(?=\/))?/i, '');
+  if (process.platform === 'win32') {
+    if (/^[\\\/]{2}/.test(folder)) return false;
+    if (/^[a-z]:/i.test(folder)) return true;
+  }
+  return folder === address ? !/^[^\/]*:/.test(address) : folder.startsWith('/');
 }
 
 /** Why a builder may not push this ref, or null. */

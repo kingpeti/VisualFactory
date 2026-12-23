@@ -65,8 +65,8 @@ describe('the guard script', { timeout: 60_000 }, () => {
 
   it("leaves a push to a folder on this computer alone: a project's own tests make those", () => {
     const pushTo = (kind: string, url: string) => guard(['pre-push', kind, 'main', 'origin', url], `HEAD ${SHA} refs/heads/main ${NONE}\n`).status;
-    const folders = ['.', './origin.git', '../a b/origin.git', '/srv/a:b.git', 'file:///srv/x.git', ...(process.platform === 'win32' ? ['C:/x.git', 'c:\\x.git', '\\\\server\\x.git'] : [])];
-    const hosts = ['https://github.com/o/r.git', 'git@github.com:o/r.git', 'github.com:o/r', 'ssh://git@github.com/o/r', 'git://example.test/r', 'ext::git %s /srv/x.git'];
+    const folders = ['.', './origin.git', '../a b/origin.git', '/srv/a:b.git', 'file:///srv/x.git', 'file://localhost/srv/x.git', ...(process.platform === 'win32' ? ['C:/x.git', 'c:\\x.git', 'file:///C:/x.git', 'file://C:/x.git'] : [])];
+    const hosts = ['https://github.com/o/r.git', 'git@github.com:o/r.git', 'github.com:o/r', 'ssh://git@github.com/o/r', 'git://example.test/r', 'ext::git %s /srv/x.git', 'file://server/share/x.git', ...(process.platform === 'win32' ? ['\\\\server\\share\\x.git', '//server/share/x.git', 'file:////server/share/x.git'] : [])];
     for (const kind of ['builder', 'tester']) {
       expect(folders.filter((folder) => pushTo(kind, folder) !== 0)).toEqual([]);
       expect(hosts.filter((host) => pushTo(kind, host) !== 1)).toEqual([]);
@@ -344,6 +344,7 @@ describe("real git's logins", { timeout: 60_000 }, () => {
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const host = `127.0.0.1:${(server.address() as AddressInfo).port}`;
     setUp(clone, 'config', `http.http://${host}/.extraHeader`, 'Authorization: Basic FAKE_HEADER');
+    setUp(clone, 'config', 'http.extraHeader', 'Authorization: Basic FAKE_EVERYWHERE');
     // One organisation's own: git takes the closest address's settings only.
     setUp(clone, 'config', `http.http://${host}/acme/.extraHeader`, 'Authorization: Basic FAKE_SCOPED');
     // The same settings, for this server instead of GitHub. execFile: the server answers from this process.
