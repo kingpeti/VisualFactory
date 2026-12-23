@@ -318,14 +318,32 @@ describe('re-QA when a passed PR moves', () => {
     expect(swarm.snapshot().agents.find(({ name }) => name === 'Quinn')).toMatchObject({ status: 'idle', prNumber: null });
   });
 
-  it("start over when GitHub doesn't say whether the branch moved", async () => {
+  it("try again when GitHub doesn't say whether the branch moved, and wait a while the second time", async () => {
     const { swarm, backend, internals, repo, rec, repoId } = await floor(true, MOVED);
-    const office = internals as unknown as QaInternals;
+    const office = internals as unknown as QaInternals & { state: { messages: { text: string }[] }; startPipelineWork(repo: unknown): boolean };
     vi.spyOn(office, 'schedule').mockImplementation(() => undefined);
-    Object.assign(rec, { status: 'queued' });
-    backend.prDetails = vi.fn(async () => details(7, MOVED)).mockResolvedValueOnce(details(7, MOVED)).mockRejectedValueOnce(new Error('HTTP 502'));
-    expect(await qaPromptFor(swarm, office, repoId, repo, rec)).toBe('undefined'); // no session
-    expect(rec).toMatchObject({ status: 'queued', qaAgentId: null, testedSha: PASSED });
+    const startSession = vi.spyOn(office, 'startAgentSession').mockImplementation(() => undefined);
+    let lookups = 0;
+    backend.prDetails = vi.fn(async () => {
+      lookups += 1;
+      if (lookups % 2 === 0) throw new Error('HTTP 502'); // the one after the checkout
+      return details(7, MOVED);
+    });
+    swarm.hireAgent(repoId, { name: 'Quinn', host: 'local' });
+    const tester = office.state.agents.find((agent) => agent.name === 'Quinn');
+    rec.status = 'queued';
+    for (const waits of [0, 1]) {
+      await office.runQa(tester, repo, rec);
+      expect(rec).toMatchObject({ status: 'queued', qaAgentId: null, testedSha: PASSED });
+      expect(office.state.messages.filter(({ text }) => text.includes('waits 10 minutes'))).toHaveLength(waits);
+    }
+    expect(startSession).not.toHaveBeenCalled();
+
+    const runQa = vi.spyOn(office, 'runQa').mockResolvedValue(undefined);
+    expect(office.startPipelineWork(repo)).toBe(false);
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 11 * 60_000);
+    expect(office.startPipelineWork(repo)).toBe(true);
+    expect(runQa).toHaveBeenCalledOnce();
   });
 });
 

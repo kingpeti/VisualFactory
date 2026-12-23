@@ -2983,7 +2983,7 @@ export class Swarm {
         prepare: () => this.machinesFor(a).prepareDesk(this.machineOf(a), repo.fullName, { defaultBranch: repo.defaultBranch, pr: base.pr }, branch, note),
       });
       this.deskAlerts.delete(a.id);
-      if (job) this.prepStrikes.delete(prepKey(repo.id, job.rec.prNumber, job.task));
+      if (job?.task === 'fix') this.prepStrikes.delete(prepKey(repo.id, job.rec.prNumber, 'fix')); // QA's desk isn't good yet (runQa)
       if (a.status !== 'preparing') return this.abandoned(a); // stopped or fired while preparing, or its issue or PR closed
       // Outside the repo's git lock, so other desks keep checking out meanwhile. A failed install never fails the task.
       const deps = await this.installDeps(a, cwd, repo);
@@ -3502,7 +3502,6 @@ export class Swarm {
 
     let pr: PrDetails;
     let issues: Parameters<typeof linkedIssuesText>[0];
-    const lastTestedSha = rec.testedSha;
     // Stopped meanwhile, by the manager or because the PR closed (then its record has left QA already).
     const stopped = () => {
       if (this.state.qa.includes(rec) && rec.status === 'testing') this.setQa(rec, { status: 'queued', qaAgentId: null });
@@ -3559,27 +3558,30 @@ export class Swarm {
         this.appendLog(a, [{ kind: 'system', text: `  ⎿ GitHub couldn't update it (${oneLine(err)}); testing it as it is.` }]);
       }
     }
-    rec.testedSha = pr.headSha;
 
-    const desk = await this.prepare(a, repo, { pr: rec.prNumber }, branch, { rec, task: 'qa' });
+    const job = { rec, task: 'qa' as const };
+    const desk = await this.prepare(a, repo, { pr: rec.prNumber }, branch, job);
     if (!desk) {
       if (this.state.qa.includes(rec) && rec.status === 'testing') this.setQa(rec, { status: 'queued', qaAgentId: null });
       return;
     }
     const { cwd } = desk;
     // QA can't look GitHub's checks up, so it gets the ones of the commit on its desk: a branch that moved meanwhile (GitHub
-    // updates one in its own time), or may have, starts over.
+    // updates one in its own time) starts over, and one nobody can tell of counts as a desk that couldn't be set up.
     const latest = await this.backend.prDetails(repo.fullName, rec.prNumber).catch(() => null);
     if (a.status !== 'preparing') return stopped();
-    if (latest && closed(latest)) return;
-    if (latest?.headSha !== pr.headSha) {
-      const why = latest ? `PR #${pr.number} got new commits during the checkout; starting over with them.` : `GitHub didn't say whether PR #${pr.number} moved during the checkout; starting over.`;
-      this.appendLog(a, [{ kind: 'system', text: why }]);
+    if (!latest) return this.jobDeskFailed(a, repo, job, `GitHub didn't say whether PR #${pr.number} moved during the checkout`);
+    if (closed(latest)) return;
+    if (latest.headSha !== pr.headSha) {
+      this.appendLog(a, [{ kind: 'system', text: `PR #${pr.number} got new commits during the checkout; starting over with them.` }]);
       this.clearTask(a);
-      this.setQa(rec, { status: 'queued', qaAgentId: null, testedSha: lastTestedSha, updatedAt: queuedAt }); // keeps its place in line
+      this.setQa(rec, { status: 'queued', qaAgentId: null, updatedAt: queuedAt }); // keeps its place in line
       setTimeout(() => this.schedule(), 200);
       return;
     }
+    this.prepStrikes.delete(prepKey(repo.id, rec.prNumber, 'qa'));
+    const lastTestedSha = rec.testedSha;
+    rec.testedSha = pr.headSha;
 
     const dev = rec.devAgentId ? this.state.agents.find((x) => x.id === rec.devAgentId) : null;
     // A last-round fail sent back for a merge fix (QA never passed it): QA's findings first, then a full re-check.
