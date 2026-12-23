@@ -3263,8 +3263,12 @@ export class Swarm {
       const cli = this.sessionRuntime(a, resumeSessionId).cli ?? 'claude';
       const note = (text: string) => this.appendLog(a, [{ kind: 'system', text }]);
       void Promise.resolve(rt.desk)
-        .then(() => this.boxTarget(a, cli, repo.browserTesting, mode !== 'typed'))
+        .then(() => {
+          if (!stillOn()) throw new Error('let go'); // and maybe moved: getting a Box ready would make a new one
+          return this.boxTarget(a, cli, repo.browserTesting, mode !== 'typed');
+        })
         .then(async (box) => {
+          if (!stillOn()) return letGo();
           const linked = await this.boxMachines.linkRepos(this.machineOf(a), this.linkedRepos(repo).map((r) => r.fullName), note).catch(() => []);
           if (!stillOn()) return letGo();
           this.launchSession(a, repo, cwd, prompt, systemAppend, resumeSessionId, outputSchema, mode, box, linked);
@@ -3789,10 +3793,10 @@ export class Swarm {
     else {
       // They stay at work until the verdict is in: free, they could be let go or tidied up by the watchdog, and the PR tested again.
       const run = this.runOf(a);
-      const { shots: taken } = rt; // stopped, they may have the next task, with a list of its own
+      const counts = () => this.runOf(a) === run && BUSY.includes(a.status) && this.stillHas(a, run, { rec, task: 'qa' });
       const shots = await saveQaShots(
         qaShotsDir(QA_SHOTS_DIR, repo.id, rec.prNumber),
-        taken.map((s, i) => ({ data: s.data, mime: s.mime, page: s.url, caption: report.screenshots[i] ?? `Screenshot ${i + 1}` })),
+        rt.shots.map((s, i) => ({ data: s.data, mime: s.mime, page: s.url, caption: report.screenshots[i] ?? `Screenshot ${i + 1}` })),
       ).catch((err) => {
         console.warn(`could not keep QA's screenshots of PR #${rec.prNumber}: ${oneLine(err)}`);
         return [];
@@ -3805,19 +3809,23 @@ export class Swarm {
       const pull = !pass ? await this.backend.prDetails(repo.fullName, rec.prNumber).catch(() => null) : null;
       const next = qaOutcome(pass, rec, pull);
       try {
-        this.appendLog(a, [{ kind: 'system', text: '📎 Uploading evidence and posting the QA report on the PR…' }]);
-        const body = await this.renderQaComment(a, repo, rec, report, taken, next);
-        commentUrl = (await this.backend.commentPull(repo.fullName, rec.prNumber, body)) || null;
-        this.appendLog(a, [{ kind: 'system', text: `  ⎿ ${commentUrl ?? 'comment posted'}` }]);
+        if (counts()) this.appendLog(a, [{ kind: 'system', text: '📎 Uploading evidence and posting the QA report on the PR…' }]);
+        const body = counts() ? await this.renderQaComment(a, repo, rec, report, rt.shots, next) : null;
+        if (body && counts()) {
+          commentUrl = (await this.backend.commentPull(repo.fullName, rec.prNumber, body)) || null;
+          this.appendLog(a, [{ kind: 'system', text: `  ⎿ ${commentUrl ?? 'comment posted'}` }]);
+        }
       } catch (err) {
         this.appendLog(a, [{ kind: 'error', text: `  ⎿ Could not post the QA report: ${(err as Error).message}` }]);
       }
-      if (this.runOf(a) === run && BUSY.includes(a.status)) a.status = 'done';
-      if (!this.stillHas(a, run, { rec, task: 'qa' })) {
-        // A newer run may be testing another commit by now, which this verdict must not sign off.
-        this.appendLog(a, [{ kind: 'system', text: `PR #${rec.prNumber} went back in line meanwhile, so this verdict doesn't count.` }]);
+      if (!counts()) {
+        // Stopped before it was in: the PR is the manager's to decide, unless it went back in line or a newer run has it.
+        if (this.stillHas(a, run, { rec, task: 'qa' })) this.qaStopped(rec);
+        this.appendLog(a, [{ kind: 'system', text: `QA of PR #${rec.prNumber} was let go before its verdict was in, so it doesn't count.` }]);
+        this.abandoned(a); // its PR closed or merged meanwhile: their desk is cleared
         return;
       }
+      a.status = 'done';
       const qaRounds = rec.round - rec.retests; // rounds QA itself asked for
       const nextStatus = next === 'conflict' ? 'failed' : next;
       const fixInstructions = report.fixInstructions ?? report.checks.filter((c) => c.result === 'fail').map((c) => `${c.name}: ${c.details}`).join('\n');

@@ -174,6 +174,7 @@ describe('an install whose task was let go', () => {
 
   it('is stopped with everything npm runs', { timeout: 60_000 }, async () => {
     for (const name of Object.keys(process.env)) if (/^npm_/i.test(name)) vi.stubEnv(name, undefined); // npx passes its own settings on
+    vi.stubEnv('npm_config_ignore_scripts', 'false'); // whatever this computer's .npmrc says
     const dir = await checkout({ pkg: '{"name":"app","scripts":{"preinstall":"node wait.cjs"}}', lock: '{"name":"app","lockfileVersion":3,"requires":true,"packages":{"":{"name":"app"}}}' });
     await fs.writeFile(path.join(dir, 'wait.cjs'), "require('fs').writeFileSync('pid', String(process.pid)); setInterval(() => {}, 1000);");
     const stop = new AbortController();

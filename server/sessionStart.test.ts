@@ -10,10 +10,10 @@ import { Swarm } from './swarm.ts';
 type Agent = RestartAgent & { id: string; name: string; host: string; needsSignIn?: boolean; lastError: string | null; startedAt: number | null };
 type Internals = {
   state: { agents: Agent[]; repos: { id: string }[]; qa: { prNumber: number }[]; ops: object; progress: object };
-  agentRt: Map<string, { log: { text: string }[]; session: object | null; currentTool: string | null; terminal: object | null; shots: object[] }>;
+  agentRt: Map<string, { log: { text: string }[]; session: object | null; currentTool: string | null; terminal: object | null; shots: object[]; desk?: Promise<unknown> }>;
   signIns: Map<string, { held: (() => void) | null }>;
   cloud: { credentials(cli: string): Promise<unknown> };
-  boxMachines: { prepareDesk(...args: unknown[]): Promise<string>; linkRepos(...args: unknown[]): Promise<string[]>; signOut(...args: unknown[]): Promise<void> };
+  boxMachines: { prepareDesk(...args: unknown[]): Promise<string>; installDeps(...args: unknown[]): Promise<string>; release(...args: unknown[]): Promise<void>; linkRepos(...args: unknown[]): Promise<string[]>; signOut(...args: unknown[]): Promise<void> };
   schedule(): void;
   syncRepo(id: string): Promise<void>;
   renderQaComment(...args: unknown[]): Promise<string>;
@@ -21,6 +21,7 @@ type Internals = {
   signedIn(agent: unknown): void;
   newTerminal(agentId: string): { onIdlePrompt: ((text: string) => boolean) | null };
   watchdogTick(): void;
+  stopForClosure(agent: unknown, why: string): void;
   boxTarget(...args: unknown[]): Promise<object>;
   beginTask(agent: unknown, patch: object, banner: string, preparing: string): void;
   holdForSignIn(agent: unknown, cli: string, task: () => void): void;
@@ -138,8 +139,24 @@ describe("a cloud agent's session", () => {
   it.each(WAYS)("doesn't start for one %s while their Box got ready, and the PR goes back in line", async (how) => {
     const { sessions, box, agent, rec, start, letGo, after } = await qaRun('box');
     start();
+    await settled();
     letGo(how);
     box.resolve({});
+    await settled();
+    expect(sessions).toHaveLength(0);
+    expect(agent).toMatchObject(after(how));
+    expect(rec).toMatchObject(BACK_IN_LINE);
+  });
+
+  it.each(WAYS)("doesn't start for one %s while their linked repos were fetched", async (how) => {
+    const { office, sessions, box, agent, rec, start, letGo, after } = await qaRun('box');
+    const fetched = gate<string[]>();
+    vi.spyOn(office.boxMachines, 'linkRepos').mockReturnValue(fetched.promise);
+    start();
+    box.resolve({});
+    await vi.waitFor(() => expect(office.boxMachines.linkRepos).toHaveBeenCalledOnce());
+    letGo(how);
+    fetched.resolve([]);
     await settled();
     expect(sessions).toHaveLength(0);
     expect(agent).toMatchObject(after(how));
@@ -149,6 +166,7 @@ describe("a cloud agent's session", () => {
   it.each(WAYS)("leaves one %s alone when their Box doesn't get ready", async (how) => {
     const { box, agent, rec, start, letGo, after } = await qaRun('box');
     start();
+    await settled();
     letGo(how);
     box.reject(new Error('That Box is gone.'));
     await settled();
@@ -164,6 +182,7 @@ describe("a cloud agent's session", () => {
     const rt = office.agentRt.get(agent.id);
     if (rt) rt.terminal = terminal;
     start('typed');
+    await settled();
     letGo('stopped');
     if (then !== 'still waits at the prompt') terminal.releaseIdle = null;
     box.resolve({});
@@ -275,6 +294,22 @@ describe('a session that ends late', () => {
     await vi.waitFor(() => expect(sessions).toHaveLength(2));
   });
 
+  it('gets no Box ready for a follow-up that was stopped while it waited, its agent moved since', async () => {
+    const { swarm, office, box, agent, start } = await qaRun('box');
+    const cleared = gate<void>();
+    const rt = office.agentRt.get(agent.id);
+    if (rt) rt.desk = cleared.promise;
+    start();
+    swarm.stopAgent(agent.id);
+    swarm.resetAgent(agent.id);
+    swarm.updateAgent(agent.id, { host: 'local' });
+    cleared.resolve();
+    box.resolve({});
+    await settled();
+    expect(office.boxTarget).not.toHaveBeenCalled();
+    expect(agent).toMatchObject({ status: 'idle', task: null });
+  });
+
   it('takes no message while its expired login is cleared, instead of losing it', async () => {
     const { swarm, office, sessions, box, agent, start } = await qaRun('box');
     vi.spyOn(office.cloud, 'credentials').mockResolvedValue({ ownLogin: true, missing: [] });
@@ -311,6 +346,9 @@ describe("QA's verdict", () => {
   it.each([
     { meanwhile: 'nothing', outcome: { status: 'passed', passedSha: 'abc1234' } },
     { meanwhile: 'the watchdog', outcome: { status: 'passed', passedSha: 'abc1234' } }, // the tester is at it until it's in
+    { meanwhile: 'a Stop', outcome: { status: 'needs-human', passedSha: null } }, // nothing merges on a run the manager stopped
+    { meanwhile: 'a Stop and another task', outcome: { status: 'needs-human', passedSha: null } },
+    { meanwhile: 'a Stop and a new QA of the same PR', outcome: { status: 'testing', passedSha: null } },
     { meanwhile: 'a Stop and a cleared desk', outcome: { status: 'queued', passedSha: null } },
   ])('counts only while the PR is still theirs: $meanwhile', async ({ meanwhile, outcome }) => {
     const { swarm, backend, office, sessions, agent, rec, start } = await qaRun('local');
@@ -323,30 +361,53 @@ describe("QA's verdict", () => {
     await vi.waitFor(() => expect(backend.commentPull).toHaveBeenCalledOnce());
     expect(agent.status).toBe('working');
     if (meanwhile === 'the watchdog') office.watchdogTick();
-    if (meanwhile === 'a Stop and a cleared desk') {
-      swarm.stopAgent(agent.id);
-      swarm.resetAgent(agent.id);
+    if (meanwhile.startsWith('a Stop')) swarm.stopAgent(agent.id);
+    if (meanwhile === 'a Stop and a cleared desk') swarm.resetAgent(agent.id);
+    if (meanwhile === 'a Stop and another task') office.beginTask(agent, { task: 'issue', issueNumber: 5, prNumber: null }, 'Next', 'Checking out…');
+    if (meanwhile === 'a Stop and a new QA of the same PR') {
+      Object.assign(rec, { testedSha: 'def5678' });
+      office.beginTask(agent, { task: 'qa', prNumber: 7 }, 'QA again', 'Checking out…');
     }
     posted.resolve('https://example.test/comment');
     await vi.waitFor(() => expect(office.syncRepo).toHaveBeenCalled());
     expect(rec).toMatchObject(outcome);
-    expect(agent.status).toBe(outcome.status === 'passed' ? 'done' : 'idle');
+    expect(agent.status).toBe(/another task|new QA/.test(meanwhile) ? 'preparing' : meanwhile === 'a Stop' ? 'stopped' : outcome.status === 'passed' ? 'done' : 'idle');
   });
 
-  it('is posted with its own screenshots when the agent has the next task already', async () => {
-    const { swarm, backend, office, sessions, agent, start } = await qaRun('local');
-    const lookup = gate<never>();
-    backend.prDetails = vi.fn(() => lookup.promise);
-    const render = vi.spyOn(office, 'renderQaComment').mockResolvedValue('report');
+  it('clears the desk of a tester whose PR merged while the report was being posted', async () => {
+    const { backend, office, sessions, agent, start } = await qaRun('local');
+    const posted = gate<string>();
+    vi.spyOn(office, 'renderQaComment').mockResolvedValue('report');
+    backend.commentPull = vi.fn(() => posted.promise);
     start();
-    sessions[0].report.screenshot(Buffer.from('theirs'), 'image/png');
+    sessions[0].report.finished({ ok: true, text: '', structured: PASS, costUsd: 0, turns: 1, errors: [] });
+    await vi.waitFor(() => expect(backend.commentPull).toHaveBeenCalledOnce());
+    office.state.qa = [];
+    office.stopForClosure(agent, 'PR #7 was merged');
+    posted.resolve('');
+    await settled();
+    expect(agent).toMatchObject({ status: 'idle', task: null });
+  });
+
+  it.each(['looks the PR up', 'uploads the screenshots'])('is not posted once its agent is let go while the office %s', async (step) => {
+    const { swarm, backend, office, sessions, agent, rec, start } = await qaRun('local');
+    const lookup = gate<never>();
+    const uploaded = gate<string>();
+    backend.prDetails = vi.fn(() => lookup.promise);
+    backend.commentPull = vi.fn(async () => '');
+    const render = vi.spyOn(office, 'renderQaComment').mockReturnValue(uploaded.promise);
+    start();
     sessions[0].report.finished({ ok: true, text: '', structured: { ...PASS, verdict: 'fail' }, costUsd: 0, turns: 1, errors: [] });
     await vi.waitFor(() => expect(backend.prDetails).toHaveBeenCalled());
-    swarm.stopAgent(agent.id);
-    office.beginTask(agent, { task: 'issue', issueNumber: 5, prNumber: null }, 'Next', 'Checking out…');
+    if (step === 'looks the PR up') swarm.fireAgent(agent.id);
     lookup.reject(new Error('HTTP 502'));
-    await vi.waitFor(() => expect(render).toHaveBeenCalledOnce());
-    expect(render.mock.calls[0][4]).toHaveLength(1);
+    await settled();
+    expect(render).toHaveBeenCalledTimes(step === 'looks the PR up' ? 0 : 1);
+    if (step !== 'looks the PR up') swarm.fireAgent(agent.id);
+    uploaded.resolve('report');
+    await settled();
+    expect(backend.commentPull).not.toHaveBeenCalled();
+    expect(rec).toMatchObject(BACK_IN_LINE);
   });
 });
 
@@ -385,6 +446,22 @@ describe('a desk whose set-up hangs', () => {
     await Promise.all([first, second]);
     expect(prepareDesk).toHaveBeenCalledTimes(2);
     expect(sessions).toHaveLength(1);
+  });
+
+  it('has the install in a Box ended by a Stop, which does not wait for it first', async () => {
+    const { swarm, backend, office, sessions, box, agent, repo } = await qaRun('box');
+    backend.issueState = async () => 'OPEN';
+    box.resolve({});
+    const install = gate<string>();
+    vi.spyOn(office.boxMachines, 'prepareDesk').mockResolvedValue('/demo/desk');
+    const installDeps = vi.spyOn(office.boxMachines, 'installDeps').mockReturnValueOnce(install.promise).mockResolvedValue('none');
+    const first = office.runTask(agent, repo, ISSUE);
+    await vi.waitFor(() => expect(installDeps).toHaveBeenCalledOnce());
+    const release = vi.spyOn(office.boxMachines, 'release').mockImplementation(async () => install.resolve('failed')); // npm is killed
+    swarm.stopAgent(agent.id);
+    expect(release).toHaveBeenCalledOnce();
+    await Promise.all([first, office.runTask(agent, repo, ISSUE)]);
+    await vi.waitFor(() => expect(sessions).toHaveLength(1));
   });
 
   it('has its install stopped by a Stop', async () => {
