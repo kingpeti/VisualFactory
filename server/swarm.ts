@@ -251,7 +251,8 @@ interface Shot {
 
 interface AgentRuntime {
   run?: number; // counts their tasks and session starts since the office started: tells one let go from the one after it
-  desk?: Promise<unknown>; // their desk being set up, which the next task's waits for
+  install?: AbortController; // stops the install their desk is at
+  desk?: Promise<unknown>; // their desk being set up, or their login cleared, which their next task or session waits for
   log: LogLine[];
   session: SessionHandle | null;
   currentTool: string | null;
@@ -2228,7 +2229,9 @@ export class Swarm {
   /** A desk still being set up: whatever hangs in it (an install, a checkout) is stopped, so prepare() gives up and the next task needn't wait it out. */
   private cutSetUp(agent: PersistedAgent) {
     const repo = this.state.repos.find((candidate) => candidate.id === agent.repoId);
-    if (repo && agent.status === 'preparing') this.clearOut(agent, repo);
+    if (!repo || agent.status !== 'preparing') return;
+    this.agentRt.get(agent.id)?.install?.abort(); // npm's command line names no desk, so releasing it wouldn't find npm
+    this.clearOut(agent, repo);
   }
 
   /** Stop what an agent left running at their desk, before the next one is set up there. */
@@ -3169,7 +3172,10 @@ export class Swarm {
   /** The desk's dependencies, shown on the agent's card ("Installing dependencies") while npm runs. */
   private async installDeps(a: PersistedAgent, cwd: string, repo: PersistedRepo): Promise<DepsOutcome> {
     const rt = this.agentRt.get(a.id);
+    const stop = new AbortController();
+    if (rt) rt.install = stop;
     const cb = {
+      signal: stop.signal,
       log: (lines: string[]) => this.appendLog(a, lines.map((text) => ({ kind: text.startsWith('⚠') ? 'error' : 'system', text }) as LogEntry)),
       installing: () => {
         if (!rt) return;
@@ -3181,6 +3187,7 @@ export class Swarm {
       // A cloud agent's dependencies are installed in their Box, outside this computer's install limit.
       return await (a.host === 'box' ? this.boxMachines.installDeps(this.machineOf(a), repo.fullName, cb) : this.backend.installDeps(cwd, cb));
     } finally {
+      if (rt?.install === stop) rt.install = undefined;
       if (rt?.currentTool === INSTALL_STEP) {
         rt.currentTool = null;
         this.emitAgent(a);
@@ -3248,13 +3255,15 @@ export class Swarm {
       this.activity.set(a.id, Date.now());
       this.emitAgent(a);
       const stillOn = () => this.runOf(a) === run && BUSY.includes(a.status);
+      const closeCli = mode === 'typed' ? rt.terminal?.releaseIdle : null; // already at what the manager typed
       const letGo = () => {
-        if (mode === 'typed') void rt.terminal?.releaseIdle?.(); // already at what the manager typed
+        if (closeCli && rt.terminal?.releaseIdle === closeCli) void closeCli(); // else it ended, or a newer session is at it
         this.giveUpRun(a, run, prRun);
       };
       const cli = this.sessionRuntime(a, resumeSessionId).cli ?? 'claude';
       const note = (text: string) => this.appendLog(a, [{ kind: 'system', text }]);
-      void this.boxTarget(a, cli, repo.browserTesting, mode !== 'typed')
+      void Promise.resolve(rt.desk)
+        .then(() => this.boxTarget(a, cli, repo.browserTesting, mode !== 'typed'))
         .then(async (box) => {
           const linked = await this.boxMachines.linkRepos(this.machineOf(a), this.linkedRepos(repo).map((r) => r.fullName), note).catch(() => []);
           if (!stillOn()) return letGo();
@@ -3384,10 +3393,16 @@ export class Swarm {
     const run = this.runOf(a);
     const prRun = this.prRunOf(a);
     const creds = cli === 'opencode' ? null : await this.cloud.credentials(cli).catch(() => null);
-    // The login its servers turned away is forgotten, so the Box reads as signed out until the manager signs it in again.
-    if (cli !== 'opencode' && creds?.ownLogin) await this.boxMachines.signOut(this.machineOf(a), cli).catch(() => undefined);
+    const stillOn = () => this.runOf(a) === run && a.status !== 'stopped' && !this.dropping.has(a.id) && a.host === 'box';
+    if (cli !== 'opencode' && creds?.ownLogin && stillOn()) {
+      // The login its servers turned away is forgotten, so the Box reads as signed out until the manager signs it in again.
+      const signedOut = this.boxMachines.signOut(this.machineOf(a), cli).catch(() => undefined);
+      rt.desk = Promise.all([rt.desk, signedOut]); // whatever they do next looks at their login after it
+      await signedOut;
+    }
+    if (!this.state.agents.includes(a)) return; // fired
     if (this.runOf(a) !== run) return this.lateResult(a, repo, run, prRun, result);
-    if (cli === 'opencode' || !creds?.ownLogin || a.status === 'stopped' || this.dropping.has(a.id) || a.host !== 'box') {
+    if (cli === 'opencode' || !creds?.ownLogin || !stillOn()) {
       // A key from Settings that was turned away has nothing to sign in here: the session failed like any other.
       const errors = creds && !creds.ownLogin ? [`${cliLabel(cli)} turned the key it was given away: check it in Settings → Cloud agents.`] : result.errors;
       return this.onFinished(a, repo, { ...result, errors });
@@ -3764,17 +3779,20 @@ export class Swarm {
       return;
     }
 
-    a.status = 'done';
     const pass = report.verdict === 'pass';
     if (rec) this.ledger({ kind: 'qa', repoId: repo.id, pr: rec.prNumber, round: rec.round, pass, tester: a.id, author: rec.devAgentId, at: Date.now() });
     this.appendLog(a, [{ kind: pass ? 'done' : 'error', text: `${pass ? '✅ QA passed' : '❌ QA failed'} PR #${a.prNumber} · ${report.checks.length} checks · ${rt.shots.length} screenshots` }]);
 
     // Evidence + comment on the PR
     let commentUrl: string | null = null;
-    if (rec) {
+    if (!rec) a.status = 'done';
+    else {
+      // They stay at work until the verdict is in: free, they could be let go or tidied up by the watchdog, and the PR tested again.
+      const run = this.runOf(a);
+      const { shots: taken } = rt; // stopped, they may have the next task, with a list of its own
       const shots = await saveQaShots(
         qaShotsDir(QA_SHOTS_DIR, repo.id, rec.prNumber),
-        rt.shots.map((s, i) => ({ data: s.data, mime: s.mime, page: s.url, caption: report.screenshots[i] ?? `Screenshot ${i + 1}` })),
+        taken.map((s, i) => ({ data: s.data, mime: s.mime, page: s.url, caption: report.screenshots[i] ?? `Screenshot ${i + 1}` })),
       ).catch((err) => {
         console.warn(`could not keep QA's screenshots of PR #${rec.prNumber}: ${oneLine(err)}`);
         return [];
@@ -3788,11 +3806,17 @@ export class Swarm {
       const next = qaOutcome(pass, rec, pull);
       try {
         this.appendLog(a, [{ kind: 'system', text: '📎 Uploading evidence and posting the QA report on the PR…' }]);
-        const body = await this.renderQaComment(a, repo, rec, report, rt.shots, next);
+        const body = await this.renderQaComment(a, repo, rec, report, taken, next);
         commentUrl = (await this.backend.commentPull(repo.fullName, rec.prNumber, body)) || null;
         this.appendLog(a, [{ kind: 'system', text: `  ⎿ ${commentUrl ?? 'comment posted'}` }]);
       } catch (err) {
         this.appendLog(a, [{ kind: 'error', text: `  ⎿ Could not post the QA report: ${(err as Error).message}` }]);
+      }
+      if (this.runOf(a) === run && BUSY.includes(a.status)) a.status = 'done';
+      if (!this.stillHas(a, run, { rec, task: 'qa' })) {
+        // A newer run may be testing another commit by now, which this verdict must not sign off.
+        this.appendLog(a, [{ kind: 'system', text: `PR #${rec.prNumber} went back in line meanwhile, so this verdict doesn't count.` }]);
+        return;
       }
       const qaRounds = rec.round - rec.retests; // rounds QA itself asked for
       const nextStatus = next === 'conflict' ? 'failed' : next;

@@ -157,6 +157,11 @@ for (const [pid, p] of procs) {
     }
   } catch {}
 }
+// What those started goes too: npm's own command line names no folder.
+for (let before = -1; before < doomed.size; ) {
+  before = doomed.size;
+  for (const [pid, p] of procs) if (doomed.has(p.ppid) && !spare.has(pid)) doomed.add(pid);
+}
 for (const pid of doomed) { try { process.kill(pid, 'SIGKILL'); } catch {} }
 process.stdout.write(String(doomed.size));
 `;

@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
-import { createLimiter, depsCurrent, depsHash, depsPromptLine, deskDepsPlan, installDesk, MAX_DESK_INSTALLS, readDeps, writeMarker, type DepsState } from './deps.ts';
+import { createLimiter, depsCurrent, depsHash, depsPromptLine, deskDepsPlan, installDesk, MAX_DESK_INSTALLS, npmCi, readDeps, writeMarker, type DepsState } from './deps.ts';
 
 const PKG = '{"name":"app","dependencies":{"left-pad":"^1.3.0"}}';
 const LOCK = '{"lockfileVersion":3}';
@@ -138,6 +138,56 @@ describe('installDesk', () => {
     release.get(first)!();
     release.get(third)!();
     expect(await Promise.all(done)).toEqual(['installed', 'installed', 'installed']);
+  });
+});
+
+describe('an install whose task was let go', () => {
+  it('never starts when it still waits for a slot, and says nothing', async () => {
+    const release: (() => void)[] = [];
+    const holding = [];
+    for (let i = 0; i < MAX_DESK_INSTALLS; i++) holding.push(installDesk(await checkout({}), quiet, () => new Promise<void>((resolve) => release.push(resolve))));
+    await vi.waitFor(() => expect(release).toHaveLength(MAX_DESK_INSTALLS));
+    const stop = new AbortController();
+    const install = vi.fn(async () => undefined);
+    const lines: string[] = [];
+    const waiting = installDesk(await checkout({}), { log: (added) => lines.push(...added), installing: () => stop.abort(), signal: stop.signal }, install);
+    expect(await waiting).toBe('failed'); // at once, while both slots are taken
+    for (const free of release) free();
+    await Promise.all(holding);
+    expect(install).not.toHaveBeenCalled();
+    expect(lines).toEqual(['Installing dependencies…']);
+  });
+
+  it('leaves the line while others wait', async () => {
+    const limit = createLimiter(1);
+    let free = () => {};
+    const first = limit(() => new Promise<void>((resolve) => (free = resolve)));
+    const stop = new AbortController();
+    const second = limit(async () => 'second', stop.signal);
+    const third = limit(async () => 'third');
+    stop.abort();
+    await expect(second).rejects.toBe(stop.signal.reason);
+    free();
+    await first;
+    expect(await third).toBe('third');
+  });
+
+  it('is stopped with everything npm runs', { timeout: 60_000 }, async () => {
+    for (const name of Object.keys(process.env)) if (/^npm_/i.test(name)) vi.stubEnv(name, undefined); // npx passes its own settings on
+    const dir = await checkout({ pkg: '{"name":"app","scripts":{"preinstall":"node wait.cjs"}}', lock: '{"name":"app","lockfileVersion":3,"requires":true,"packages":{"":{"name":"app"}}}' });
+    await fs.writeFile(path.join(dir, 'wait.cjs'), "require('fs').writeFileSync('pid', String(process.pid)); setInterval(() => {}, 1000);");
+    const stop = new AbortController();
+    const run = npmCi(dir, stop.signal);
+    const ended = expect(run).rejects.toThrow('npm ci failed');
+    const pid = await vi.waitFor(async () => {
+      const text = await fs.readFile(path.join(dir, 'pid'), 'utf8');
+      expect(text).not.toBe('');
+      return Number(text);
+    }, { timeout: 30_000, interval: 100 });
+    stop.abort();
+    await ended;
+    await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), { timeout: 5_000 });
+    vi.unstubAllEnvs();
   });
 });
 

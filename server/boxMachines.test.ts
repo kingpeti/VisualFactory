@@ -130,6 +130,18 @@ describe('BoxMachines', () => {
     await expect(machines(api).prepareDesk('a1b2c3d4', 'acme/web', { defaultBranch: 'main' }, 'b')).rejects.toThrow(/Couldn't set up the desk.*x:•••@github/);
   });
 
+  it('starts no install for a task that was let go while it looked, and says nothing', async () => {
+    const stop = new AbortController();
+    const { api, calls } = fakeAccount([], (script) => {
+      if (script.includes('DEPS_')) stop.abort();
+      return { code: 0, output: 'DEPS_STALE' };
+    });
+    const log = vi.fn();
+    expect(await machines(api).installDeps('a1b2c3d4', 'acme/web', { log, installing: () => undefined, signal: stop.signal })).toBe('failed');
+    expect(calls.some(({ script }) => script?.includes('npm ci'))).toBe(false);
+    expect(log).not.toHaveBeenCalled();
+  });
+
   it('installs dependencies only when the lockfile changed, with no credentials', async () => {
     let installs = 0;
     const { api, calls } = fakeAccount([], (s) => {

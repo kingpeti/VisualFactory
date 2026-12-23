@@ -302,14 +302,17 @@ export class BoxMachines implements MachineProvider {
         cb.log(['Dependencies unchanged since the last install; skipping it.']);
         return 'skipped';
       }
+      cb.signal?.throwIfAborted(); // one that runs is stopped by release()
       cb.log(['Installing dependencies in the cloud machine…', '$ npm ci']);
       cb.installing();
       const r = await api.run(id, depsScript(fullName), { timeoutMs: 20 * 60_000 });
       const outcome = depsOutcome(r.output, r.code);
+      if (cb.signal?.aborted) return 'failed';
       if (outcome === 'installed') cb.log(['Dependencies installed.']);
       else cb.log([`⚠ Could not install the dependencies (${redact(r.output, this.deps.secrets()).trim().split('\n').slice(-2, -1)[0]?.slice(0, 300) ?? 'npm ci failed'}); the agent will run npm install itself.`]);
       return outcome === 'installed' ? 'installed' : 'failed';
     } catch (err) {
+      if (cb.signal?.aborted) return 'failed';
       cb.log([`⚠ Could not install the dependencies (${(err as Error).message.split('\n')[0].slice(0, 300)}); the agent will run npm install itself.`]);
       return 'failed';
     }

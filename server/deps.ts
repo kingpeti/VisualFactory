@@ -65,13 +65,24 @@ export function depsPromptLine(outcome: DepsOutcome | null | undefined): string 
   return '';
 }
 
-/** Run at most `max` tasks at once; the rest wait their turn, in order. */
+/** Run at most `max` tasks at once; the rest wait their turn, in order. One whose signal aborts leaves the line. */
 export function createLimiter(max: number) {
   let active = 0;
   const waiting: (() => void)[] = [];
-  return async function limit<T>(fn: () => Promise<T>): Promise<T> {
-    if (active >= max) await new Promise<void>((r) => waiting.push(r));
-    else active++;
+  return async function limit<T>(fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    signal?.throwIfAborted();
+    if (active >= max) {
+      await new Promise<void>((resolve, reject) => {
+        waiting.push(resolve);
+        const leave = () => {
+          const at = waiting.indexOf(resolve);
+          if (at < 0) return; // its turn came
+          waiting.splice(at, 1);
+          reject(signal?.reason);
+        };
+        signal?.addEventListener('abort', leave, { once: true });
+      });
+    } else active++;
     try {
       return await fn();
     } finally {
@@ -102,8 +113,8 @@ export function killTree(child: ChildProcess): Promise<void> {
   return Promise.resolve();
 }
 
-/** npm ci in a folder (on Windows through cmd.exe); rejects on failure, and kills the tree after `timeoutMs`. */
-export function npmCi(dir: string, timeoutMs = INSTALL_TIMEOUT_MS): Promise<void> {
+/** npm ci in a folder (on Windows through cmd.exe); rejects on failure, and kills the tree after `timeoutMs` or when `signal` aborts. */
+export function npmCi(dir: string, signal?: AbortSignal, timeoutMs = INSTALL_TIMEOUT_MS): Promise<void> {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) {
     // Same rule as the agents and previews: no Claude credentials or config, and not the office's own settings.
@@ -118,6 +129,7 @@ export function npmCi(dir: string, timeoutMs = INSTALL_TIMEOUT_MS): Promise<void
   const keep = (buf: Buffer) => (tail = (tail + buf.toString()).slice(-4000));
   child.stdout?.on('data', keep);
   child.stderr?.on('data', keep);
+  signal?.addEventListener('abort', () => void killTree(child), { once: true }); // it rejects once npm is gone
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       void killTree(child);
@@ -140,14 +152,16 @@ export interface DepsCallbacks {
   log(lines: string[]): void;
   /** An install is about to start (possibly waiting for a free slot): nothing matched. */
   installing(): void;
+  /** Aborts when the task was let go: no install starts any more, and one that runs is stopped. */
+  signal?: AbortSignal;
 }
 
 /**
  * Install a desk's dependencies before its agent starts, at most MAX_DESK_INSTALLS at once office-wide. Never throws:
  * a failure is logged and reported as 'failed', and the agent is told to install them itself.
  */
-export async function installDesk(dir: string, cb: DepsCallbacks, install: (dir: string) => Promise<void> = npmCi): Promise<DepsOutcome> {
-  const { log } = cb;
+export async function installDesk(dir: string, cb: DepsCallbacks, install: (dir: string, signal?: AbortSignal) => Promise<void> = npmCi): Promise<DepsOutcome> {
+  const { log, signal } = cb;
   try {
     const state = await readDeps(dir);
     const plan = deskDepsPlan(state);
@@ -163,13 +177,15 @@ export async function installDesk(dir: string, cb: DepsCallbacks, install: (dir:
     log(['Installing dependencies…']);
     cb.installing();
     await deskInstalls(async () => {
+      signal?.throwIfAborted();
       log(['$ npm ci']);
-      await install(dir);
-    });
+      await install(dir, signal);
+    }, signal);
     await writeMarker(dir, state.hash);
     log(['Dependencies installed.']);
     return 'installed';
   } catch (err) {
+    if (signal?.aborted) return 'failed'; // nobody waits for it, and the log may be the next task's
     log([`⚠ Could not install the dependencies (${(err as Error).message.split(/\r?\n/)[0].slice(0, 300)}); the agent will run npm install itself.`]);
     return 'failed';
   }
