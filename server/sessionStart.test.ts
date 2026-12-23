@@ -24,6 +24,7 @@ type Internals = {
   beginTask(agent: unknown, patch: object, banner: string, preparing: string): void;
   holdForSignIn(agent: unknown, cli: string, task: () => void): void;
   runTask(agent: unknown, repo: unknown, issue: object): Promise<void>;
+  installDeps(...args: unknown[]): Promise<string>;
   startAgentSession(agent: unknown, repo: unknown, cwd: string, prompt: string, systemAppend: string, resume?: string, schema?: object, mode?: 'typed'): void;
 };
 
@@ -68,7 +69,7 @@ async function qaRun(host: 'box' | 'local') {
   const repo = office.state.repos.find(({ id }) => id === repoId);
   if (!agent || !repo) throw new Error('the demo floor has no agent');
   agent.host = host;
-  const rec = { repoId, prNumber: 7, status: 'testing', qaAgentId: agent.id, devAgentId: null, round: 1, retests: 0, checks: [], updatedAt: 1, issueNumber: null, testedSha: null, passedSha: null };
+  const rec = { repoId, prNumber: 7, status: 'testing', qaAgentId: agent.id, devAgentId: null, round: 1, retests: 0, checks: [], updatedAt: 1, issueNumber: null, testedSha: null, passedSha: null, sessionFailures: 0 };
   office.state.qa.push(rec);
   office.beginTask(agent, { task: 'qa', prNumber: 7, branch: 'qa/pr-7-quinn' }, 'QA', 'Checking out…');
   const start = (mode?: 'typed') => office.startAgentSession(agent, repo, '/demo/desk', 'go', '', undefined, undefined, mode);
@@ -80,7 +81,7 @@ async function qaRun(host: 'box' | 'local') {
   return { swarm, backend, office, sessions, box, agent, repo, rec, start, letGo, after };
 }
 const BACK_IN_LINE = { status: 'queued', qaAgentId: null };
-const FOR_THE_MANAGER = { status: 'needs-human', qaAgentId: null, summary: 'QA was stopped by the manager.' };
+const FOR_THE_MANAGER = { status: 'needs-human', qaAgentId: null, summary: 'QA was stopped by the manager.', sessionFailures: 1 };
 const WAYS = ['stopped', 'given another task'];
 
 describe("a cloud agent's session", () => {
@@ -278,6 +279,52 @@ describe('a desk whose set-up hangs', () => {
     await Promise.all([first, office.runTask(agent, repo, ISSUE)]);
     expect(prepareDesk).toHaveBeenCalledTimes(2);
     expect(sessions).toHaveLength(1);
+  });
+
+  it('keeps the next checkout out until the install it was at is over', async () => {
+    const { swarm, backend, office, sessions, agent, repo } = await qaRun('local');
+    backend.issueState = async () => 'OPEN';
+    const install = gate<string>();
+    const prepareDesk = vi.spyOn(backend.machines, 'prepareDesk').mockResolvedValue('/demo/desk');
+    const installDeps = vi.spyOn(office, 'installDeps').mockReturnValueOnce(install.promise).mockResolvedValue('none');
+    const first = office.runTask(agent, repo, ISSUE);
+    await vi.waitFor(() => expect(installDeps).toHaveBeenCalledOnce());
+    swarm.stopAgent(agent.id);
+    const second = office.runTask(agent, repo, ISSUE);
+    await settled();
+    expect(prepareDesk).toHaveBeenCalledOnce();
+    install.resolve('failed');
+    await Promise.all([first, second]);
+    expect(prepareDesk).toHaveBeenCalledTimes(2);
+    expect(sessions).toHaveLength(1);
+  });
+
+  it('checks nothing out any more after a Stop', async () => {
+    const { swarm, backend, office, agent, repo } = await qaRun('local');
+    backend.issueState = async () => 'OPEN';
+    const released = gate<void>();
+    const release = vi.spyOn(backend.machines, 'release').mockReturnValue(released.promise);
+    const prepareDesk = vi.spyOn(backend.machines, 'prepareDesk').mockResolvedValue('/demo/desk');
+    const first = office.runTask(agent, repo, ISSUE);
+    await vi.waitFor(() => expect(release).toHaveBeenCalled());
+    swarm.stopAgent(agent.id);
+    released.resolve();
+    await first;
+    expect(prepareDesk).not.toHaveBeenCalled();
+  });
+
+  it('installs nothing any more after a Stop, which would hold the next task up', async () => {
+    const { swarm, backend, office, agent, repo } = await qaRun('local');
+    backend.issueState = async () => 'OPEN';
+    const checkout = gate<string>();
+    const prepareDesk = vi.spyOn(backend.machines, 'prepareDesk').mockReturnValue(checkout.promise);
+    const installDeps = vi.spyOn(office, 'installDeps').mockResolvedValue('none');
+    const first = office.runTask(agent, repo, ISSUE);
+    await vi.waitFor(() => expect(prepareDesk).toHaveBeenCalled());
+    swarm.stopAgent(agent.id);
+    checkout.resolve('/demo/desk');
+    await first;
+    expect(installDeps).not.toHaveBeenCalled();
   });
 
   it("isn't waited for once its agent moved to another machine", async () => {

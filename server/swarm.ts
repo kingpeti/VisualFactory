@@ -3080,26 +3080,28 @@ export class Swarm {
     try {
       if (this.repoRt.get(repo.id)?.cloneStatus !== 'ready') await this.cloneRepo(repo.id);
       const note = (text: string) => this.appendLog(a, [{ kind: 'system', text }]);
-      // One at a time: a run let go in the middle of its checkout must not check out over the desk of the one after it.
+      // One at a time: what a run let go still does there (a checkout, an install) must not hit the desk of the one after it.
       const rt = this.agentRt.get(a.id);
       const desk = (rt?.desk ?? Promise.resolve()).then(async () => {
         if (!this.underWay(a, run)) return null;
         const cwd = await setUpDesk(rt?.terminal, {
           release: () => this.releaseDesk(a, repo),
-          prepare: () => this.machinesFor(a).prepareDesk(this.machineOf(a), repo.fullName, { defaultBranch: repo.defaultBranch, pr: base.pr }, branch, note),
+          prepare: async () => {
+            if (!this.underWay(a, run)) throw new Error('let go'); // and maybe moved: their machine is another one by now
+            return this.machinesFor(a).prepareDesk(this.machineOf(a), repo.fullName, { defaultBranch: repo.defaultBranch, pr: base.pr }, branch, note);
+          },
         });
         this.deskAlerts.delete(a.id);
-        return { cwd, head: base.head && (await this.machinesFor(a).head(this.machineOf(a), repo.fullName)) };
+        const head = base.head && (await this.machinesFor(a).head(this.machineOf(a), repo.fullName));
+        if (!this.underWay(a, run)) return null;
+        if (head !== base.head) throw new Error(`the desk is at commit ${head?.slice(0, 7)} instead of ${base.head?.slice(0, 7)}: the PR moved meanwhile`);
+        if (job) this.prepStrikes.delete(prepKey(repo.id, job.rec.prNumber, job.task));
+        // Outside the repo's git lock, so other desks keep checking out meanwhile. A failed install never fails the task.
+        return { cwd, deps: await this.installDeps(a, cwd, repo) };
       });
       if (rt) rt.desk = desk.catch(() => undefined);
       const ready = await desk;
-      if (!ready || !this.underWay(a, run)) return this.abandoned(a); // stopped or fired while preparing, or its issue or PR closed
-      const { cwd, head } = ready;
-      if (head !== base.head) throw new Error(`the desk is at commit ${head?.slice(0, 7)} instead of ${base.head?.slice(0, 7)}: the PR moved meanwhile`);
-      if (job) this.prepStrikes.delete(prepKey(repo.id, job.rec.prNumber, job.task));
-      // Outside the repo's git lock, so other desks keep checking out meanwhile. A failed install never fails the task.
-      const deps = await this.installDeps(a, cwd, repo);
-      return this.underWay(a, run) ? { cwd, deps } : this.abandoned(a);
+      return this.underWay(a, run) ? ready : this.abandoned(a); // stopped or fired while preparing, or its issue or PR closed
     } catch (err) {
       if (!this.underWay(a, run)) return this.abandoned(a);
       // Upstash refusing or unreachable is the cloud's trouble, not the PR's: it goes back in line without a strike.
