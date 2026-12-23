@@ -86,7 +86,6 @@ export function LiveTerminal({ agentId, className, interactive = true }: { agent
       const proto = location.protocol === 'https:' ? 'wss' : 'ws';
       const socket = new WebSocket(`${proto}://${location.host}/ws/term?agent=${encodeURIComponent(agentId)}`);
       ws = socket;
-      socket.onopen = () => setConnected(true);
       socket.onmessage = (e) => {
         const m = JSON.parse(String(e.data)) as TermServerMessage;
         if (m.t === 'snapshot') {
@@ -100,6 +99,7 @@ export function LiveTerminal({ agentId, className, interactive = true }: { agent
             term.scrollToBottom();
           });
           setCli({ live: m.live, keys: m.keys });
+          setConnected(true); // only now: until here the line under the terminal would tell of the CLI before the drop
         } else if (m.t === 'data') term.write(m.data);
         else if (m.t === 'size' && (m.cols !== term.cols || m.rows !== term.rows)) term.resize(m.cols, m.rows);
         else if (m.t === 'live') setCli({ live: m.live, keys: m.keys });
