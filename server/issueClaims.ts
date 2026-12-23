@@ -7,7 +7,7 @@ import type { PullInfo } from '../shared/types.ts';
 /** How long a merged PR keeps its issues off the market, however long GitHub takes to close them. */
 export const RECENT_MERGE_MS = 6 * 60 * 60_000;
 
-export type ClaimPull = Pick<PullInfo, 'state' | 'headRefName' | 'closesIssues' | 'mergedAt'>;
+export type ClaimPull = Pick<PullInfo, 'state' | 'headRefName' | 'closesIssues' | 'isCrossRepository' | 'mergedAt'>;
 
 export interface ClaimAgent {
   role: string;
@@ -22,10 +22,13 @@ export function branchIssue(headRefName: string): number | null {
   return m ? Number(m[1]) : null;
 }
 
-/** Issues a PR resolves: the ones it formally links, plus its swarm/issue-<n>-… branch's (people's branches only link). */
-export function issuesResolvedBy(pr: Pick<PullInfo, 'headRefName' | 'closesIssues'>): number[] {
-  const n = branchIssue(pr.headRefName);
-  return [...new Set(n == null ? pr.closesIssues : [...pr.closesIssues, n])];
+/**
+ * Issues a PR resolves: its swarm/issue-<n>-… branch's first, then the ones it formally links (people's branches only
+ * link, and a fork's name the fork's issues).
+ */
+export function issuesResolvedBy(pr: Pick<PullInfo, 'headRefName' | 'closesIssues' | 'isCrossRepository'>): number[] {
+  const named = pr.isCrossRepository ? null : branchIssue(pr.headRefName);
+  return [...new Set(named == null ? pr.closesIssues : [named, ...pr.closesIssues])];
 }
 
 /** Issue n is taken (an agent is building or fixing it, or a PR is open for it) or done (a PR for it merged recently). */

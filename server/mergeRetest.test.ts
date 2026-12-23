@@ -153,7 +153,7 @@ async function qaPromptFor(swarm: Swarm, office: QaInternals, repoId: string, re
   vi.spyOn(office, 'prepare').mockResolvedValue({ cwd: process.cwd(), deps: null });
   const startSession = vi.spyOn(office, 'startAgentSession').mockImplementation(() => undefined);
   await office.runQa(tester, repo, rec);
-  return String(startSession.mock.calls[0]?.[3]);
+  return String(startSession.mock.calls.at(-1)?.[3]);
 }
 
 afterEach(() => vi.restoreAllMocks());
@@ -242,9 +242,10 @@ describe('re-QA when a passed PR moves', () => {
     const { swarm, backend, internals, repo, rec, repoId } = await floor(true, MOVED);
     const office = internals as unknown as QaInternals;
     vi.spyOn(office, 'schedule').mockImplementation(() => undefined);
-    // Its branch is behind; GitHub updates it and then doesn't answer, so the checks stay the old commit's.
-    backend.prDetails = vi.fn(async (): Promise<PrDetails> => { throw new Error('HTTP 502'); })
-      .mockResolvedValueOnce({ ...details(7, MOVED), mergeState: 'BEHIND', closesIssues: [12, 13] });
+    // Its branch is behind; GitHub doesn't answer right after the update, and the branch is still where it was later.
+    backend.prDetails = vi.fn(async () => details(7, MOVED))
+      .mockResolvedValueOnce({ ...details(7, MOVED), mergeState: 'BEHIND', closesIssues: [12, 13] })
+      .mockRejectedValueOnce(new Error('HTTP 502'));
     backend.issueDetails = async (_fullName, number) => {
       if (number === 13) throw new Error('HTTP 502');
       return { title: `Issue ${number}`, body: `Text of ${number}` };
@@ -252,7 +253,8 @@ describe('re-QA when a passed PR moves', () => {
     const prompt = await qaPromptFor(swarm, office, repoId, repo, rec);
     expect(prompt).toContain(`GitHub checks on commit ${MOVED} (`);
     expect(prompt).toContain('Linked issue #12: Issue 12\nText of 12');
-    expect(prompt).toContain("Linked issue #13: the office couldn't read it");
+    expect(prompt).toContain('Linked issue #13: the office has no text of it');
+    expect(backend.updateBranch).toHaveBeenCalledWith('demo-co/pixel-todo', 7);
     expect(prompt).toContain('Linked issue #7: Issue 7'); // its branch's
   });
 
@@ -260,8 +262,58 @@ describe('re-QA when a passed PR moves', () => {
     const { swarm, backend, internals, repo, rec, repoId } = await floor(true, MOVED);
     const office = internals as unknown as QaInternals;
     vi.spyOn(office, 'schedule').mockImplementation(() => undefined);
-    backend.prDetails = vi.fn(async () => ({ ...details(7, MOVED), isCrossRepository: true }));
+    backend.prDetails = vi.fn(async () => ({ ...details(7, MOVED), isCrossRepository: true, closesIssues: [12] }));
+    const prompt = await qaPromptFor(swarm, office, repoId, repo, rec);
+    expect(prompt).toContain('Linked issue #12');
+    expect(prompt).not.toContain('Linked issue #7');
+  });
+
+  it('quote ten issues at most, and name the others', async () => {
+    const { swarm, backend, internals, repo, rec, repoId } = await floor(true, MOVED);
+    const office = internals as unknown as QaInternals;
+    vi.spyOn(office, 'schedule').mockImplementation(() => undefined);
+    const closesIssues = Array.from({ length: 12 }, (_unused, index) => 20 + index);
+    backend.prDetails = vi.fn(async () => ({ ...details(7, MOVED), closesIssues }));
+    const issueDetails = vi.fn(async (_fullName: string, number: number) => ({ title: `Issue ${number}`, body: '' }));
+    backend.issueDetails = issueDetails;
+    const prompt = await qaPromptFor(swarm, office, repoId, repo, rec);
+    expect(issueDetails).toHaveBeenCalledTimes(10);
+    expect(prompt).toContain('Linked issue #7: Issue 7'); // its branch's comes first
+    expect(prompt).toContain('Linked issue #28: Issue 28');
+    expect(prompt).toContain('Linked issue #31: the office has no text of it');
+  });
+
+  it("quote the record's issue when the office's own PR names none, but not on a fork's", async () => {
+    const { swarm, backend, internals, repo, rec, repoId } = await floor(true, MOVED);
+    const office = internals as unknown as QaInternals;
+    vi.spyOn(office, 'schedule').mockImplementation(() => undefined);
+    Object.assign(rec, { issueNumber: 12, devAgentId: 'someone' });
+    const unnamed = { ...details(7, MOVED), headRefName: 'feature/x' };
+    backend.prDetails = vi.fn(async () => unnamed);
+    expect(await qaPromptFor(swarm, office, repoId, repo, rec)).toContain('Linked issue #12');
+    backend.prDetails = vi.fn(async () => ({ ...unnamed, isCrossRepository: true }));
     expect(await qaPromptFor(swarm, office, repoId, repo, rec)).not.toContain('Linked issue');
+  });
+
+  it('start over when the branch moved during the checkout: the checks would be another commit\'s', async () => {
+    const { swarm, backend, internals, repo, rec, repoId } = await floor(true, MOVED);
+    const office = internals as unknown as QaInternals;
+    vi.spyOn(office, 'schedule').mockImplementation(() => undefined);
+    Object.assign(rec, { status: 'queued', round: 2, retests: 1, updatedAt: 1000 });
+    backend.prDetails = vi.fn(async () => details(7, '9f8e7d6')).mockResolvedValueOnce(details(7, MOVED));
+    expect(await qaPromptFor(swarm, office, repoId, repo, rec)).toBe('undefined'); // no session
+    expect(rec).toMatchObject({ status: 'queued', qaAgentId: null, round: 2, testedSha: PASSED, updatedAt: 1000 }); // keeps its place in line
+    expect(await qaPromptFor(swarm, office, repoId, repo, rec)).toContain('GitHub checks on commit 9f8e7d6 (');
+  });
+
+  it("start over when GitHub doesn't say whether the branch moved", async () => {
+    const { swarm, backend, internals, repo, rec, repoId } = await floor(true, MOVED);
+    const office = internals as unknown as QaInternals;
+    vi.spyOn(office, 'schedule').mockImplementation(() => undefined);
+    Object.assign(rec, { status: 'queued' });
+    backend.prDetails = vi.fn(async () => details(7, MOVED)).mockResolvedValueOnce(details(7, MOVED)).mockRejectedValueOnce(new Error('HTTP 502'));
+    expect(await qaPromptFor(swarm, office, repoId, repo, rec)).toBe('undefined'); // no session
+    expect(rec).toMatchObject({ status: 'queued', qaAgentId: null, testedSha: PASSED });
   });
 });
 

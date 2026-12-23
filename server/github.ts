@@ -84,6 +84,7 @@ interface RawPull {
   isDraft: boolean;
   mergeable: string;
   reviewDecision: string | null;
+  isCrossRepository: boolean;
   closingIssuesReferences: IssueReference[] | null;
   createdAt: string;
   mergedAt: string | null;
@@ -99,7 +100,7 @@ interface RawPull {
 }
 
 const PR_FIELDS =
-  'number,title,url,headRefName,headRefOid,state,isDraft,mergeable,mergeStateStatus,reviewDecision,closingIssuesReferences,createdAt,mergedAt,additions,deletions,statusCheckRollup,labels';
+  'number,title,url,headRefName,headRefOid,state,isDraft,mergeable,mergeStateStatus,reviewDecision,isCrossRepository,closingIssuesReferences,createdAt,mergedAt,additions,deletions,statusCheckRollup,labels';
 
 type Check = NonNullable<RawPull['statusCheckRollup']>[number];
 const BAD = ['FAILURE', 'ERROR', 'CANCELLED', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE'];
@@ -137,6 +138,7 @@ function toPull(p: RawPull): PullInfo {
     isDraft: p.isDraft,
     mergeable: p.mergeable,
     reviewDecision: p.reviewDecision || null,
+    isCrossRepository: p.isCrossRepository,
     closesIssues: ownIssues(p.url, p.closingIssuesReferences),
     createdAt: p.createdAt,
     mergedAt: p.mergedAt,

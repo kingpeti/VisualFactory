@@ -149,6 +149,6 @@ With a form.
 Linked issue #8: Say why it failed
 (no description)
 
-Linked issue #9: the office couldn't read it just now. Go by the PR description, and say so in your report.`);
+Linked issue #9: the office has no text of it for you. Go by the PR description, and say so in your report.`);
   });
 });

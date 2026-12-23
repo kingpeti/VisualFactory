@@ -1,13 +1,19 @@
 import { describe, expect, it } from 'vitest';
+import type { SessionHandle } from './agentRunner.ts';
 import { createDemoBackend } from './demo.ts';
 import { HttpError } from './httpError.ts';
 import { Swarm } from './swarm.ts';
 import { MESSAGE_MAX } from '../shared/message.ts';
+import { CEO_ID } from '../shared/types.ts';
 
 // The manager's messages to the CEO and to agents (shared/message.ts): up to MESSAGE_MAX characters, sent whole; an
 // empty or longer one is a 400 in the same words the client shows, never cut short.
 
-type Internals = { ensureCeo(interrupted: unknown[]): void; state: { messages: { from: string; text: string }[] } };
+type Internals = {
+  ensureCeo(interrupted: unknown[]): void;
+  state: { messages: { from: string; text: string }[]; ceo: { queue: { kind: string; text?: string }[] } };
+  agentRt: Map<string, { session: SessionHandle | null; log: { text: string }[] }>;
+};
 
 async function office() {
   const swarm = new Swarm(createDemoBackend());
@@ -50,5 +56,17 @@ describe("the manager's messages", () => {
     const { swarm, agent } = await office();
     expect((await refusal(swarm.messageCeo('   '))).message).toBe('Empty message');
     expect((await refusal(swarm.message(agent.id, ''))).status).toBe(400);
+  });
+
+  it("aren't lost on a session that takes no more: an agent's is refused, the CEO's waits for the next session", async () => {
+    const { swarm, internals, agent } = await office();
+    const send = () => {
+      throw new HttpError(409, 'takes no new message');
+    };
+    for (const id of [agent.id, CEO_ID]) Object.assign(internals.agentRt.get(id) ?? {}, { session: { send, stop: () => undefined } });
+    expect((await refusal(swarm.message(agent.id, 'Use three columns'))).status).toBe(409);
+    expect(internals.agentRt.get(agent.id)?.log.some(({ text }) => text.includes('Use three columns'))).toBe(false);
+    await swarm.messageCeo('How is it going?');
+    expect(internals.state.ceo.queue).toContainEqual(expect.objectContaining({ kind: 'chat', text: 'How is it going?' }));
   });
 });

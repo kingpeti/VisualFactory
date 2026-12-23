@@ -16,6 +16,7 @@ export interface KnownPull {
   state: PullState;
   headRefName: string;
   closesIssues: number[];
+  isCrossRepository?: boolean;
 }
 
 /** A PR the office learned is closed or merged, and when. */

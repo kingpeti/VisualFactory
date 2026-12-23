@@ -29,6 +29,7 @@ import {
 } from './agentRunner.ts';
 import type { OfficeTools } from './ceo.ts';
 import { CLAUDE_ALLOW, claudeAddDirs, claudeGuard, claudeHooks, claudeRuleSettings, isEnforced, noDecisionAnswer, sessionRulesOf } from './cliRules.ts';
+import { HttpError } from './httpError.ts';
 import { boxGitGuardEnv, gitGuardMark, gitGuardProblem, hasGitGuard, localGitGuardEnv, prepareGitGuard } from './gitGuard.ts';
 import { debugLog } from './log.ts';
 import { denialLine, officeRulesSchema, type OfficeRules } from './officeRules.ts';
@@ -840,6 +841,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
 
   const handle: SessionHandle = {
     send(text) {
+      if (!done && live && !hasGitGuard(live.guard)) throw new HttpError(409, 'This agent is finishing a turn from before the office was updated and takes no new message. Send it again when the turn is over.');
       const proc = live?.proc;
       if (done || !proc) return;
       busy();

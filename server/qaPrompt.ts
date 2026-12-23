@@ -80,6 +80,6 @@ export function linkedIssuesText(issues: { number: number; issue: { title: strin
     .map(({ number, issue }) =>
       issue
         ? `\nLinked issue #${number}: ${issue.title}\n${issue.body.trim() || '(no description)'}`
-        : `\nLinked issue #${number}: the office couldn't read it just now. Go by the PR description, and say so in your report.`)
+        : `\nLinked issue #${number}: the office has no text of it for you. Go by the PR description, and say so in your report.`)
     .join('\n');
 }

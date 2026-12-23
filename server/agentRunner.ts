@@ -90,6 +90,7 @@ export interface SessionCallbacks {
 }
 
 export interface SessionHandle {
+  /** Throws an HttpError when this session takes no new message. */
   send(text: string): void;
   stop(): void;
 }

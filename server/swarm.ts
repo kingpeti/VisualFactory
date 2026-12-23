@@ -197,6 +197,8 @@ interface QaRecord extends Omit<QaView, 'ceoLooking'> {
 /** The PR work a desk is being set up for. author: the PR's author before a fix was handed out (restored if it can't start). */
 type PrepJob = { rec: QaRecord; task: 'qa' } | { rec: QaRecord; task: 'fix'; author: string | null };
 const prepKey = (repoId: string, prNumber: number, task: PrepJob['task']) => `${repoId}#${prNumber}:${task}`;
+/** Issues of one PR quoted in QA's task; the others are named only. */
+const QA_ISSUES_QUOTED = 10;
 /** What a PR in Swarm.mergingPrs is going through, as the 409s that refuse to touch it meanwhile say it. */
 const MERGING_PR = "is being merged right now; if it doesn't merge, try again";
 const updatingPr = (base: string) => `is being brought up to date with ${base} right now, and QA tests it next`;
@@ -969,7 +971,7 @@ export class Swarm {
         // What GitHub said is learned like a sync's asks, so cleanUpClosed clears the desks, QA records and holds.
         if (issue === 'CLOSED' && a.issueNumber) rt.closedIssues.set(a.issueNumber, Date.now());
         if (pr && pr.state !== 'OPEN' && !rt.closedPulls.has(pr.number)) {
-          rt.closedPulls.set(pr.number, { number: pr.number, state: pr.state, headRefName: pr.headRefName, closesIssues: pr.closesIssues, at: Date.now() });
+          rt.closedPulls.set(pr.number, { number: pr.number, state: pr.state, headRefName: pr.headRefName, closesIssues: pr.closesIssues, isCrossRepository: pr.isCrossRepository, at: Date.now() });
           this.holdIssues(repo, rt.closedPulls.get(pr.number)!);
         }
         plan.set(
@@ -1790,7 +1792,7 @@ export class Swarm {
    * After the office merges a PR: close the issues it resolves now rather than waiting for GitHub's "Closes #N" (which
    * lags, and never comes when the link wasn't recognised), so the scheduler doesn't hand them out again. Never throws.
    */
-  private async closeResolvedIssues(repo: PersistedRepo, prNumber: number, pr: Pick<PullInfo, 'headRefName' | 'closesIssues'>) {
+  private async closeResolvedIssues(repo: PersistedRepo, prNumber: number, pr: Pick<PullInfo, 'headRefName' | 'closesIssues' | 'isCrossRepository'>) {
     const numbers = issuesResolvedBy(pr);
     const rt = this.repoRt.get(repo.id);
     if (rt && rt.issues.some((i) => numbers.includes(i.number))) {
@@ -1800,7 +1802,7 @@ export class Swarm {
     // A merge is the normal end: whoever only remembers the PR or its issues is cleared, and nobody's session stops.
     if (rt) {
       for (const n of numbers) rt.closedIssues.set(n, Date.now());
-      this.learnPull(repo, { number: prNumber, headRefName: pr.headRefName, closesIssues: pr.closesIssues }, 'MERGED');
+      this.learnPull(repo, { ...pr, number: prNumber }, 'MERGED');
     }
     for (const n of numbers) {
       try {
@@ -2119,7 +2121,7 @@ export class Swarm {
     const repo = this.repo(repoId);
     const pr = this.repoRt.get(repo.id)?.pulls.find((p) => p.number === number) ?? (await this.backend.prDetails(repo.fullName, number).catch(() => null));
     await this.backend.closePull(repo.fullName, number);
-    this.learnPull(repo, { number, headRefName: pr?.headRefName ?? '', closesIssues: pr?.closesIssues ?? [] }, 'CLOSED');
+    this.learnPull(repo, { number, headRefName: pr?.headRefName ?? '', closesIssues: pr?.closesIssues ?? [], isCrossRepository: pr?.isCrossRepository }, 'CLOSED');
     await this.syncRepo(repo.id);
   }
 
@@ -2164,7 +2166,7 @@ export class Swarm {
         const pr = await this.backend.prDetails(repo.fullName, n).catch(() => null);
         if (pr?.state === 'OPEN') rt.openAt.set(`pr#${n}`, Date.now());
         else if (pr) {
-          rt.closedPulls.set(n, { number: n, state: pr.state, headRefName: pr.headRefName, closesIssues: pr.closesIssues, at: Date.now() });
+          rt.closedPulls.set(n, { number: n, state: pr.state, headRefName: pr.headRefName, closesIssues: pr.closesIssues, isCrossRepository: pr.isCrossRepository, at: Date.now() });
           this.holdIssues(repo, rt.closedPulls.get(n)!);
         }
       }),
@@ -2281,7 +2283,7 @@ export class Swarm {
   private learnPull(repo: PersistedRepo, pr: Omit<KnownPull, 'state'>, state: 'CLOSED' | 'MERGED', rebuild = false): string[] {
     const rt = this.repoRt.get(repo.id);
     if (!rt) return [];
-    const known: LearnedPull = { number: pr.number, headRefName: pr.headRefName, closesIssues: pr.closesIssues, state, at: Date.now() };
+    const known: LearnedPull = { number: pr.number, headRefName: pr.headRefName, closesIssues: pr.closesIssues, isCrossRepository: pr.isCrossRepository, state, at: Date.now() };
     rt.closedPulls.set(pr.number, known);
     if (!rebuild) this.holdIssues(repo, known);
     if (state === 'CLOSED' && rt.pulls.some((p) => p.number === pr.number && p.state === 'OPEN')) {
@@ -3488,6 +3490,7 @@ export class Swarm {
 
   private async runQa(a: PersistedAgent, repo: PersistedRepo, rec: QaRecord) {
     const branch = qaBranch(rec.prNumber, slugify(a.name));
+    const queuedAt = rec.updatedAt;
     this.qaWaits.set(`${repo.id}#${rec.prNumber}`, Date.now() - rec.updatedAt); // queued since its last change
     this.setQa(rec, { status: 'testing', qaAgentId: a.id });
     this.beginTask(
@@ -3507,8 +3510,10 @@ export class Swarm {
     };
     try {
       pr = await this.backend.prDetails(repo.fullName, rec.prNumber);
-      const numbers = new Set([...(rec.issueNumber ? [rec.issueNumber] : []), ...(pr.isCrossRepository ? pr.closesIssues : issuesResolvedBy(pr))]); // a fork's branch names the fork's issue
-      issues = await Promise.all([...numbers].map(async (number) => ({ number, issue: await this.backend.issueDetails(repo.fullName, number).catch(() => null) })));
+      const resolved = issuesResolvedBy(pr);
+      // The office's own PR that names no issue at all: only the record knows it.
+      if (!resolved.length && rec.issueNumber && rec.devAgentId && !pr.isCrossRepository) resolved.push(rec.issueNumber);
+      issues = await Promise.all(resolved.map(async (number, index) => ({ number, issue: index < QA_ISSUES_QUOTED ? await this.backend.issueDetails(repo.fullName, number).catch(() => null) : null })));
       Object.assign(a, { issueTitle: pr.title, prUrl: pr.url });
       this.emitAgent(a);
     } catch (err) {
@@ -3560,6 +3565,19 @@ export class Swarm {
       return;
     }
     const { cwd } = desk;
+    // QA can't look GitHub's checks up, so it gets the ones of the commit on its desk: a branch that moved meanwhile (GitHub
+    // updates one in its own time), or may have, starts over.
+    const latest = await this.backend.prDetails(repo.fullName, rec.prNumber).catch(() => null);
+    if (a.status !== 'preparing') return stopped();
+    if (latest?.headSha !== pr.headSha) {
+      const why = latest ? `PR #${pr.number} got new commits during the checkout; starting over with them.` : `GitHub didn't say whether PR #${pr.number} moved during the checkout; starting over.`;
+      this.appendLog(a, [{ kind: 'system', text: why }]);
+      this.clearTask(a);
+      this.setQa(rec, { status: 'queued', qaAgentId: null, testedSha: lastTestedSha });
+      rec.updatedAt = queuedAt; // keeps its place in line
+      setTimeout(() => this.schedule(), 200);
+      return;
+    }
 
     const dev = rec.devAgentId ? this.state.agents.find((x) => x.id === rec.devAgentId) : null;
     // A last-round fail sent back for a merge fix (QA never passed it): QA's findings first, then a full re-check.
@@ -3948,8 +3966,8 @@ export class Swarm {
     text = text.trim();
     const rt = this.agentRt.get(id)!;
     if (rt.session) {
-      this.appendLog(a, [{ kind: 'manager', text: `▶ Manager: ${text}` }]);
       if (!typed) rt.session.send(text);
+      this.appendLog(a, [{ kind: 'manager', text: `▶ Manager: ${text}` }]);
       return;
     }
     if (a.status === 'preparing') throw new HttpError(409, `${a.name} is still setting up; try again in a moment`);
@@ -4706,11 +4724,15 @@ export class Swarm {
     this.postMessage('manager', t);
     const rt = this.agentRt.get(a.id)!;
     if (rt.session) {
-      this.appendLog(a, [{ kind: 'manager', text: `▶ Manager: ${t}` }]);
-      this.ceoIssues.managerMessage(); // a new request: the issue cap counts from here
-      this.ceoAsked = true;
-      rt.session.send(`Message from the manager (they read your reply on their phone, so keep it short):\n${t}`);
-      return;
+      try {
+        rt.session.send(`Message from the manager (they read your reply on their phone, so keep it short):\n${t}`);
+        this.appendLog(a, [{ kind: 'manager', text: `▶ Manager: ${t}` }]);
+        this.ceoIssues.managerMessage(); // a new request: the issue cap counts from here
+        this.ceoAsked = true;
+        return;
+      } catch (error) {
+        if (!(error instanceof HttpError)) throw error; // else this session takes no message any more: the next one gets it
+      }
     }
     this.enqueueCeo({ kind: 'chat', text: t, at: Date.now() });
   }
@@ -4900,7 +4922,7 @@ export class Swarm {
     await this.backend.closePull(repo.fullName, rec.prNumber);
     this.postMessage('office', `🗂️ ${ceo} closed PR #${rec.prNumber} on floor ${repo.floor}: ${comment.split('\n')[0].slice(0, 200)}`);
     this.dropRecord(repo, rec.prNumber);
-    this.learnPull(repo, { number: rec.prNumber, headRefName: listed?.headRefName ?? '', closesIssues: listed?.closesIssues ?? [] }, 'CLOSED', true); // built again
+    this.learnPull(repo, { number: rec.prNumber, headRefName: listed?.headRefName ?? '', closesIssues: listed?.closesIssues ?? [], isCrossRepository: listed?.isCrossRepository }, 'CLOSED', true); // built again
     void this.syncRepo(repo.id);
     return `Closed PR #${rec.prNumber}.${issues.length ? ` ${issues.map((n) => `#${n}`).join(', ')} stay${issues.length === 1 ? 's' : ''} open, so a developer builds it again.` : ''}`;
   }
@@ -5064,8 +5086,15 @@ export class Swarm {
       const session = a && this.agentRt.get(a.id)?.session;
       if (!a || !session) return null;
       this.watch.nudged.set(p.key, now);
+      try {
+        session.send(nudgeText(now - p.since));
+      } catch (error) {
+        if (!(error instanceof HttpError)) throw error;
+        // It takes no message any more: the next remedy puts its task back in line.
+        this.appendLog(a, [{ kind: 'system', text: `🩺 No sign of life for ${mins} minutes, and this session takes no nudge.` }]);
+        return null;
+      }
       this.appendLog(a, [{ kind: 'system', text: `🩺 No sign of life for ${mins} minutes: the office nudged them.` }]);
-      session.send(nudgeText(now - p.since));
       return null;
     }
     this.watch.remedied.set(p.key, now);

@@ -43,6 +43,8 @@ export interface PullInfo {
   mergeable: string; // MERGEABLE | CONFLICTING | UNKNOWN
   reviewDecision: string | null;
   closesIssues: number[];
+  /** Its branch is in a fork, so an issue number in the branch's name is the fork's. */
+  isCrossRepository?: boolean;
   createdAt: string;
   mergedAt: string | null;
   additions: number;
