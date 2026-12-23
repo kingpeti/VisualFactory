@@ -1281,7 +1281,7 @@ export class Swarm {
 
   private setQa(rec: QaRecord, patch: Partial<QaRecord>) {
     const told = rec.status === 'needs-human' && rec.escalated;
-    Object.assign(rec, patch, { updatedAt: Date.now() });
+    Object.assign(rec, { updatedAt: Date.now() }, patch);
     if (rec.status !== 'passed') rec.heldFor = null; // a new pass weighs the hold again
     if (!this.state.qa.includes(rec)) return; // it left QA (its PR closed) while a session on it was still wrapping up
     if (rec.status !== 'needs-human') rec.escalated = false;
@@ -3576,8 +3576,7 @@ export class Swarm {
       const why = latest ? `PR #${pr.number} got new commits during the checkout; starting over with them.` : `GitHub didn't say whether PR #${pr.number} moved during the checkout; starting over.`;
       this.appendLog(a, [{ kind: 'system', text: why }]);
       this.clearTask(a);
-      this.setQa(rec, { status: 'queued', qaAgentId: null, testedSha: lastTestedSha });
-      rec.updatedAt = queuedAt; // keeps its place in line
+      this.setQa(rec, { status: 'queued', qaAgentId: null, testedSha: lastTestedSha, updatedAt: queuedAt }); // keeps its place in line
       setTimeout(() => this.schedule(), 200);
       return;
     }

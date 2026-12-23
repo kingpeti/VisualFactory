@@ -301,8 +301,10 @@ describe('re-QA when a passed PR moves', () => {
     vi.spyOn(office, 'schedule').mockImplementation(() => undefined);
     Object.assign(rec, { status: 'queued', round: 2, retests: 1, updatedAt: 1000 });
     backend.prDetails = vi.fn(async () => details(7, '9f8e7d6')).mockResolvedValueOnce(details(7, MOVED));
+    const broadcast = vi.spyOn(swarm as unknown as { broadcast(event: { type: string; qa?: { updatedAt: number } }): void }, 'broadcast');
     expect(await qaPromptFor(swarm, office, repoId, repo, rec)).toBe('undefined'); // no session
     expect(rec).toMatchObject({ status: 'queued', qaAgentId: null, round: 2, testedSha: PASSED, updatedAt: 1000 }); // keeps its place in line
+    expect(broadcast.mock.calls.findLast(([event]) => event.type === 'qa')?.[0].qa?.updatedAt).toBe(1000); // and the tabs know
     expect(await qaPromptFor(swarm, office, repoId, repo, rec)).toContain('GitHub checks on commit 9f8e7d6 (');
   });
 
