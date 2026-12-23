@@ -9,9 +9,10 @@ import { Buffer } from 'node:buffer';
  * passes an array's elements as words. Quotes keep both whole, and so does a variable the line sets to one word only
  * (`D=/x; git -C $D status`). several: quotes don't help ("$@", a splat, xargs' input, cmd's %i and !X!, which are
  * pasted into the line). A glob isn't counted: its words are file names. option: it stays one word, but the line sets it
- * to an option in a string (PowerShell's `$o = '--no-verify'; git commit $o`), as good as written out.
+ * to an option in a string (PowerShell's `$o = '--no-verify'; git commit $o`), as good as written out. dashed: the same
+ * with blanks in it, more likely a text (`$m = '-Fix the header'; git commit -m $m`).
  */
-export type WordSplit = 'unquoted' | 'array' | 'several' | 'option';
+export type WordSplit = 'unquoted' | 'array' | 'several' | 'option' | 'dashed';
 
 /** One command a shell line runs. */
 export interface ShellCommand {
@@ -1621,6 +1622,10 @@ function powerShellExpression(words: Word[]): boolean {
   return true;
 }
 
+/** A variable that gets values of two kinds may be an option in one run and a list in the next. */
+const eitherSplit = (one: WordSplit | undefined, other: WordSplit | undefined): WordSplit | null =>
+  one && other && one !== other ? 'several' : one ?? other ?? null;
+
 class PowerShellParser {
   private pos = 0;
   private found: ShellCommand[] = [];
@@ -1682,8 +1687,8 @@ class PowerShellParser {
       const oneWord = alone && words.length === 1 && POWERSHELL_ONE_WORD.test(words[0].raw);
       if (!oneWord && targets.length > 0) {
         const listed = alone && POWERSHELL_LITERAL_LIST.test(this.text.slice(begin, this.pos - op.length));
-        const option = alone && words.length === 1 && /^['"]--?[A-Za-z]/.test(words[0].raw);
-        for (const target of targets) this.hold(target, listed ? 'several' : option ? 'option' : 'array');
+        const option = alone && words.length === 1 && /^['"]--?[A-Za-z]/.test(words[0].raw) && (/\s/.test(words[0].raw) ? 'dashed' : 'option');
+        for (const target of targets) this.hold(target, listed ? 'several' : option || 'array');
       }
       if (oneWord) assigned = assigned.map((name) => settingName(`${name}=${words[0].text}`, name));
       targets = [];
@@ -1791,9 +1796,7 @@ class PowerShellParser {
   }
 
   private hold(name: string, splits: WordSplit): void {
-    // What a later value can't take back: a list first, then an option.
-    const held = this.lists.get(name);
-    if (held !== 'several' && (held !== 'option' || splits === 'several')) this.lists.set(name, splits);
+    this.lists.set(name, eitherSplit(this.lists.get(name), splits) ?? splits);
   }
 
   private sticky(pattern: RegExp): RegExpExecArray | null {
@@ -1977,7 +1980,7 @@ class PowerShellParser {
   private variableSplit(bare: string): WordSplit | null {
     const [, scope, name] = /^\$\{?(?:(\w+):)?(\w+)\}?$/.exec(bare) ?? [];
     if (!this.settled || !name || (scope && !POWERSHELL_SCOPES.has(scope.toLowerCase()))) return 'array';
-    return this.settled.get(name.toLowerCase()) ?? this.settled.get('*') ?? null;
+    return eitherSplit(this.settled.get(name.toLowerCase()), this.settled.get('*'));
   }
 
   private singleQuoted(): string {

@@ -188,7 +188,13 @@ export const OFFICE_RULE_SAMPLES: OfficeRuleSample[] = [
   { command: "$m = '--no-verify is refused now'; git commit -m $m", shell: 'powershell', kind: 'builder', allow: true },
   { command: '$body = "-Fix the header`n-Add a test"; git commit -m $title -m $body', shell: 'powershell', kind: 'builder', allow: true },
   { command: "$o = '--no-verify'; git commit -m x $o", shell: 'powershell', kind: 'builder', allow: false, rule: 'R3' },
+  // PowerShell passes no word for an unset variable, so what follows moves up.
+  { command: "$o = '--no-verify'; git commit -m $none -m $o", shell: 'powershell', kind: 'builder', allow: false, rule: 'R3' },
+  { command: "$o = '-nm fix it'; git commit $o", shell: 'powershell', kind: 'builder', allow: false, rule: 'R3' },
   { command: "$f = '-X'; gh api repos/o/r $f DELETE", shell: 'powershell', kind: 'builder', allow: false, rule: 'R5' },
+  { command: "$f = '-x'; if ($more) { $f = Get-Content fields.txt }; gh api repos/o/r -H $f", shell: 'powershell', kind: 'builder', allow: false, rule: 'R5' },
+  { command: "$f = Get-Content fields.txt; if ($none) { $f = '-x' }; gh api repos/o/r -H $f", shell: 'powershell', kind: 'builder', allow: false, rule: 'R5' },
+  { command: "$f = '-x'; Set-Variable f (Get-Content fields.txt); gh api repos/o/r -H $f", shell: 'powershell', kind: 'builder', allow: false, rule: 'R5' },
   // One whose name starts as an option's is.
   { command: 'git push origin feature --no-$X', shell: 'bash', kind: 'builder', allow: false, rule: 'R3' },
   { command: 'git commit -m "$MSG" --author="$AUTHOR"', shell: 'bash', kind: 'builder', allow: true },

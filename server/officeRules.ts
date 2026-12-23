@@ -1350,9 +1350,9 @@ const COMPUTED_OPTION = /[$`%!]/;
  * added option matters: `git log $range` and `gh pr view $N` pass.
  */
 function hiddenOptions(git: GitCall | null, gh: GhCall | null): Denial | null {
-  // An option held in a variable adds nothing where it is another option's value (git commit -m $m).
+  // A text that starts with a dash adds nothing where it is an option's value (git commit -m $m).
   const mayAdd = (words: SplitWord[], { places, end }: ReturnType<typeof readArguments>, passes: WordSplit | null): SplitWord[] =>
-    words.slice(0, end).filter(({ splits }, index) => splits !== null && splits !== passes && (splits !== 'option' || places.includes(index)));
+    words.slice(0, end).filter(({ splits }, index) => splits !== null && splits !== passes && (splits !== 'dashed' || places.includes(index)));
   if (git) {
     const lead = git.lead.filter((word) => word.splits !== null);
     if (lead.length > 0) return splitDenial('R3', lead);
@@ -1398,8 +1398,8 @@ function splitDenial(rule: RuleId, words: SplitWord[], others = ''): Denial {
   if (several) {
     return denial(rule, `${cut(several.text) || "xargs' input"} can become several words, quoted or not, and add an option the office refuses. Write the words out instead${others}.`);
   }
-  const option = words.find((word) => word.splits === 'option');
-  if (option) return denial(rule, `${cut(option.text)} holds an option. Write the option out instead, so the office can check it.`);
+  const option = words.find((word) => word.splits === 'option' || word.splits === 'dashed');
+  if (option) return denial(rule, `${cut(option.text)} holds an option. Write it out instead, so the office can check it.`);
   // In a PowerShell string a group, a member or an index needs $(...).
   const nested = (part: string): string => (/^\$(?:\(|\w+$|\{[^}]*\}$)|^-/.test(part) ? part : part.startsWith('(') ? `$${part}` : `$(${part})`);
   const quoted = new Map(words.flatMap((word) => word.parts.map((part) => [cut(part), `"${cut(word.splits === 'array' ? nested(part) : part)}"`])));
