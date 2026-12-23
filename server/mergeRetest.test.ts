@@ -415,6 +415,22 @@ describe('re-QA when a passed PR moves', () => {
     expect(tester).toMatchObject(NEXT_TASK);
   });
 
+  it("keep a newer run's failure on count when the one let go gets a good desk after all", async () => {
+    const { swarm, office, backend, tester, repo, rec } = await deskFloor();
+    vi.spyOn(backend.machines, 'head')
+      .mockResolvedValue('9f8e7d6')
+      .mockImplementationOnce(async () => {
+        swarm.stopAgent(tester.id);
+        await office.runQa(tester, repo, rec); // the newer one's desk is no good
+        return MOVED;
+      });
+    const waits = () => office.state.messages.filter(({ text }) => text.includes('waits 10 minutes'));
+    await office.runQa(tester, repo, rec);
+    expect(waits()).toHaveLength(0);
+    await office.runQa(tester, repo, rec);
+    expect(waits()).toHaveLength(1);
+  });
+
   it('leave the PR to a newer run of the same agent', async () => {
     const { swarm, office, backend, startSession, tester, repo, rec } = await deskFloor();
     vi.spyOn(backend.machines, 'head').mockImplementation(async () => {

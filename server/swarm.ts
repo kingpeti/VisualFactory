@@ -3012,9 +3012,9 @@ export class Swarm {
       });
       this.deskAlerts.delete(a.id);
       const head = base.head && (await this.machinesFor(a).head(this.machineOf(a), repo.fullName));
+      if (!this.underWay(a, run)) return this.abandoned(a); // stopped or fired while preparing, or its issue or PR closed
       if (head !== base.head) throw new Error(`the desk is at commit ${head?.slice(0, 7)} instead of ${base.head?.slice(0, 7)}: the PR moved meanwhile`);
       if (job) this.prepStrikes.delete(prepKey(repo.id, job.rec.prNumber, job.task));
-      if (!this.underWay(a, run)) return this.abandoned(a); // stopped or fired while preparing, or its issue or PR closed
       // Outside the repo's git lock, so other desks keep checking out meanwhile. A failed install never fails the task.
       const deps = await this.installDeps(a, cwd, repo);
       return this.underWay(a, run) ? { cwd, deps } : this.abandoned(a);
