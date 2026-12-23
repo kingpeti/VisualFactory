@@ -90,7 +90,7 @@ export interface SessionCallbacks {
 }
 
 export interface SessionHandle {
-  /** Throws an HttpError when this session takes no new message. */
+  /** Throws an HttpError in a CLI at work without the git guard, which takes no new message (cliRunner.ts). */
   send(text: string): void;
   stop(): void;
 }

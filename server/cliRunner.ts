@@ -246,16 +246,13 @@ interface CliMeta {
 const metaOf = (live: LiveCli): CliMeta => ({ agentId: live.agentId, cli: live.cli, token: live.token, dir: live.dir, resumeId: live.resumeId, busy: !!live.session || !!live.unfollowed, rules: live.rules, guard: live.guard });
 const remember = (l: LiveCli) => l.proc?.setMeta(metaOf(l));
 
-/** What is typed in its terminal, and the terminal's size, reach the CLI. */
-const connectKeys = (live: LiveCli) =>
-  live.term.bind({ write: (data) => quietly(() => live.proc?.write(data)), resize: (cols, rows) => quietly(() => live.proc?.resize(cols, rows)) });
-
-/** A CLI is running in its terminal: its output, its keys and its hooks are connected. */
-function wire(live: LiveCli, office?: OfficeTools) {
+/** A CLI is running in its terminal: its output, its hooks, the terminal's size and (`takesKeys`) what is typed there are connected. */
+function wire(live: LiveCli, office?: OfficeTools, takesKeys = true) {
   const pty = live.proc!;
   lives.set(live.term, live);
   routes.set(live.token, { hook: (body) => (live.session ? live.session.hook(body) : idleHook(live, body)), office });
-  connectKeys(live);
+  const write = (data: string) => quietly(() => live.proc?.write(data));
+  live.term.bind({ ...(takesKeys && { write }), resize: (cols, rows) => quietly(() => live.proc?.resize(cols, rows)) });
   pty.onData((data) => {
     if (lives.get(live.term) === live) live.term.write(data);
   });
@@ -304,7 +301,7 @@ export async function reconnectClis(terminalFor: (agentId: string) => AgentTermi
     const rules = officeRulesSchema.safeParse(meta.rules).data;
     if (meta.rules && !rules) debugLog('rules', 'dropped saved rules', { agentId: meta.agentId });
     const live: LiveCli = { agentId: meta.agentId, cli: meta.cli, term, proc: adoptPty(heldCli), token: meta.token, dir: meta.dir, resumeId: meta.resumeId ?? null, statusLine: '🏢 cubefarm', shots: new Set(), session: null, unfollowed: !!meta.busy, rules, guard: meta.guard };
-    wire(live);
+    wire(live, undefined, hasGitGuard(live.guard));
     if ((isEnforced(live.cli, false) && !rules) || (!meta.busy && !hasGitGuard(meta.guard))) {
       // Its hooks, static rules and git guard are launch settings, which it can't take on any more: a fresh CLI goes on
       // with its work. One at work without the git guard finishes its turn first (finish).
@@ -358,7 +355,7 @@ export async function reconnectBoxClis(kept: KeptBoxCli[], terminalFor: (agentId
       const live: LiveCli = { agentId: keptCli.agentId, cli: keptCli.rec.cli, term, proc: null, token: keptCli.rec.token, dir: keptCli.rec.dir, resumeId: keptCli.rec.resumeId, statusLine: '🏢 cubefarm', shots: new Set(), session: null, unfollowed: keptCli.rec.busy, box: { api: keptCli.api, boxId: keptCli.rec.boxId }, guard: keptCli.rec.guard };
       const pty = boxPty(live, { api: keptCli.api, boxId: keptCli.rec.boxId, record: (rec) => keptCli.record(rec), connection: keptCli.connection }, term.cols, term.rows, readFrom(keptCli.rec));
       live.proc = pty;
-      wire(live);
+      wire(live, undefined, hasGitGuard(live.guard));
       waitAtPrompt(live);
       if (look && !look.alive) pty.replay(look.events, look);
       else await pty.open('attach');
@@ -633,20 +630,18 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
 
   /**
    * A turn ended: finished, unless the CLI picks up another prompt within the grace period. One without the git guard
-   * is closed then, so its keys are cut: only a prompt it already had goes on. Closing it at once would lose that one,
-   * and after a restart this may be an earlier turn's end, held by the keeper or read again in a Box (readFrom).
+   * is closed then, not at once: that would lose a prompt it already had, and after a restart this may be an earlier
+   * turn's end, held by the keeper or read again in a Box (readFrom). It gets no new one (wire's takesKeys, send).
    */
   const turnEnded = (text: string) => {
     lastText = text;
     cb.tool(null);
     clearTimeout(finishTimer);
-    if (live && !hasGitGuard(live.guard)) term.bind(null);
     finishTimer = setTimeout(() => finish({ ok: !turnError, text: lastText, errors: turnError ? [turnError] : [] }, true), FINISH_GRACE_MS);
   };
   const busy = () => {
     begun = true;
     clearTimeout(finishTimer);
-    if (live && !done && !term.live) connectKeys(live);
   };
 
   /** The turn was interrupted from the terminal: the office treats it like Stop, and the CLI waits for the manager. */
@@ -866,6 +861,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
     Object.assign(live, { statusLine, rules, unfollowed: false });
     remember(live);
     if (live.resumeId) cb.sessionId(live.resumeId);
+    if (!hasGitGuard(live.guard)) cb.log([{ kind: 'system', text: 'Started before the office was updated: they finish this turn, and take no message or typing until it is over.' }]);
     if (opts.typed || opts.reattach) busy(); // typed at the prompt, or still at it after a restart: already running
     else handle.send(opts.prompt);
     shotTimer = setInterval(collectShots, 2000);

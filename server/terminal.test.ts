@@ -25,6 +25,10 @@ describe('AgentTerminal', () => {
     expect(got.at(-1)).toBe('400x5');
     t.bind(null);
     expect(t.live).toBe(false);
+    t.bind({ resize: (cols, rows) => got.push(`${cols}x${rows}`) }); // takes no keys, but still follows the size
+    t.resize(100, 30);
+    expect(got.at(-1)).toBe('100x30');
+    expect(t.live).toBe(false);
     t.dispose();
   });
 });

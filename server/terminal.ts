@@ -22,7 +22,8 @@ const MOUSE_ENCODINGS = [1006, 1016];
 
 /** Where a terminal's keystrokes and size go: the running CLI. */
 export interface TerminalSink {
-  write(data: string): void;
+  /** Absent when the CLI takes no keys: then it only follows the terminal's size. */
+  write?(data: string): void;
   resize(cols: number, rows: number): void;
 }
 
@@ -81,7 +82,7 @@ export class AgentTerminal {
   }
 
   get live() {
-    return this.sink !== null;
+    return !!this.sink?.write;
   }
 
   /** Someone has it open right now. */
@@ -98,7 +99,7 @@ export class AgentTerminal {
   bind(sink: TerminalSink | null) {
     this.sink = sink;
     sink?.resize(this.cols, this.rows);
-    this.send({ t: 'live', live: sink !== null });
+    this.send({ t: 'live', live: this.live });
   }
 
   resize(cols: number, rows: number) {
@@ -168,7 +169,7 @@ export class AgentTerminal {
       }
       if (msg.t === 'input' && typeof msg.data === 'string') {
         const data = msg.data.slice(0, 64 * 1024);
-        this.sink?.write(data);
+        this.sink?.write?.(data);
         this.onInput?.(data);
       } else if (msg.t === 'resize') {
         this.resize(msg.cols, msg.rows);

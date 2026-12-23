@@ -3527,13 +3527,15 @@ export class Swarm {
       return;
     }
     if (a.status !== 'preparing') return stopped();
-    if (pr.state !== 'OPEN') {
-      this.appendLog(a, [{ kind: 'system', text: `PR #${pr.number} is ${pr.state.toLowerCase()}; nothing to test.` }]);
+    const closed = (seen: PrDetails) => {
+      if (seen.state === 'OPEN') return false;
+      this.appendLog(a, [{ kind: 'system', text: `PR #${seen.number} is ${seen.state.toLowerCase()}; nothing to test.` }]);
       this.clearTask(a);
       this.dropRecord(repo, rec.prNumber);
-      this.learnPull(repo, pr, pr.state);
-      return;
-    }
+      this.learnPull(repo, seen, seen.state);
+      return true;
+    };
+    if (closed(pr)) return;
     // QA never spends a session on a stale branch: a conflict goes to the developer first, a branch behind is updated.
     const gate = qaGate(pr, rec, repo.autoMerge);
     if (gate.do === 'send-back') {
@@ -3569,6 +3571,7 @@ export class Swarm {
     // updates one in its own time), or may have, starts over.
     const latest = await this.backend.prDetails(repo.fullName, rec.prNumber).catch(() => null);
     if (a.status !== 'preparing') return stopped();
+    if (latest && closed(latest)) return;
     if (latest?.headSha !== pr.headSha) {
       const why = latest ? `PR #${pr.number} got new commits during the checkout; starting over with them.` : `GitHub didn't say whether PR #${pr.number} moved during the checkout; starting over.`;
       this.appendLog(a, [{ kind: 'system', text: why }]);

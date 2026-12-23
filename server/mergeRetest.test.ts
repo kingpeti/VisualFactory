@@ -306,6 +306,16 @@ describe('re-QA when a passed PR moves', () => {
     expect(await qaPromptFor(swarm, office, repoId, repo, rec)).toContain('GitHub checks on commit 9f8e7d6 (');
   });
 
+  it('drop a PR that merged during the checkout', async () => {
+    const { swarm, backend, internals, repo, rec, repoId } = await floor(true, MOVED);
+    const office = internals as unknown as QaInternals;
+    vi.spyOn(office, 'schedule').mockImplementation(() => undefined);
+    backend.prDetails = vi.fn(async (): Promise<PrDetails> => ({ ...details(7, MOVED), state: 'MERGED' })).mockResolvedValueOnce(details(7, MOVED));
+    expect(await qaPromptFor(swarm, office, repoId, repo, rec)).toBe('undefined'); // no session
+    expect(swarm.snapshot().qa).toEqual([]);
+    expect(swarm.snapshot().agents.find(({ name }) => name === 'Quinn')).toMatchObject({ status: 'idle', prNumber: null });
+  });
+
   it("start over when GitHub doesn't say whether the branch moved", async () => {
     const { swarm, backend, internals, repo, rec, repoId } = await floor(true, MOVED);
     const office = internals as unknown as QaInternals;
