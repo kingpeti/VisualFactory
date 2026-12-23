@@ -323,16 +323,21 @@ describe('re-QA when a passed PR moves', () => {
     const office = internals as unknown as QaInternals & { state: { messages: { text: string }[] }; startPipelineWork(repo: unknown): boolean };
     vi.spyOn(office, 'schedule').mockImplementation(() => undefined);
     const startSession = vi.spyOn(office, 'startAgentSession').mockImplementation(() => undefined);
+    vi.spyOn(backend.machines, 'prepareDesk').mockResolvedValue('/demo/desk'); // the demo's takes its time
     let lookups = 0;
+    let after: PrDetails | null = null; // what the lookup after the checkout says
     backend.prDetails = vi.fn(async () => {
       lookups += 1;
-      if (lookups % 2 === 0) throw new Error('HTTP 502'); // the one after the checkout
-      return details(7, MOVED);
+      if (lookups % 2) return details(7, MOVED);
+      if (!after) throw new Error('HTTP 502');
+      return after;
     });
     swarm.hireAgent(repoId, { name: 'Quinn', host: 'local' });
     const tester = office.state.agents.find((agent) => agent.name === 'Quinn');
     rec.status = 'queued';
-    for (const waits of [0, 1]) {
+    // An answer in between, even that it moved, starts the count over.
+    for (const { answer, waits } of [{ answer: null, waits: 0 }, { answer: details(7, '9f8e7d6'), waits: 0 }, { answer: null, waits: 0 }, { answer: null, waits: 1 }]) {
+      after = answer;
       await office.runQa(tester, repo, rec);
       expect(rec).toMatchObject({ status: 'queued', qaAgentId: null, testedSha: PASSED });
       expect(office.state.messages.filter(({ text }) => text.includes('waits 10 minutes'))).toHaveLength(waits);

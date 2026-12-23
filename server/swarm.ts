@@ -3572,6 +3572,7 @@ export class Swarm {
     if (a.status !== 'preparing') return stopped();
     if (!latest) return this.jobDeskFailed(a, repo, job, `GitHub didn't say whether PR #${pr.number} moved during the checkout`);
     if (closed(latest)) return;
+    this.prepStrikes.delete(prepKey(repo.id, rec.prNumber, 'qa')); // GitHub answered
     if (latest.headSha !== pr.headSha) {
       this.appendLog(a, [{ kind: 'system', text: `PR #${pr.number} got new commits during the checkout; starting over with them.` }]);
       this.clearTask(a);
@@ -3579,7 +3580,6 @@ export class Swarm {
       setTimeout(() => this.schedule(), 200);
       return;
     }
-    this.prepStrikes.delete(prepKey(repo.id, rec.prNumber, 'qa'));
     const lastTestedSha = rec.testedSha;
     rec.testedSha = pr.headSha;
 
