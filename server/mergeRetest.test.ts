@@ -415,20 +415,39 @@ describe('re-QA when a passed PR moves', () => {
     expect(tester).toMatchObject(NEXT_TASK);
   });
 
-  it("keep a newer run's failure on count when the one let go gets a good desk after all", async () => {
-    const { swarm, office, backend, tester, repo, rec } = await deskFloor();
-    vi.spyOn(backend.machines, 'head')
-      .mockResolvedValue('9f8e7d6')
-      .mockImplementationOnce(async () => {
-        swarm.stopAgent(tester.id);
-        await office.runQa(tester, repo, rec); // the newer one's desk is no good
-        return MOVED;
-      });
-    const waits = () => office.state.messages.filter(({ text }) => text.includes('waits 10 minutes'));
+  it("wait for the desk of the run let go, so its checkout can't land on the newer one's", async () => {
+    const { swarm, office, backend, startSession, tester, repo, rec } = await deskFloor();
+    const steps: string[] = [];
+    let finishFirst = () => {};
+    vi.spyOn(backend.machines, 'prepareDesk').mockImplementation(async () => {
+      const name = steps.length ? 'second' : 'first';
+      steps.push(`${name} begins`);
+      if (name === 'first') await new Promise<void>((resolve) => (finishFirst = resolve));
+      steps.push(`${name} is done`);
+      return '/demo/desk';
+    });
+    const first = office.runQa(tester, repo, rec);
+    await vi.waitFor(() => expect(steps).toEqual(['first begins']));
+    swarm.stopAgent(tester.id);
+    const second = office.runQa(tester, repo, rec);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(steps).toEqual(['first begins']);
+    finishFirst();
+    await Promise.all([first, second]);
+    expect(steps).toEqual(['first begins', 'first is done', 'second begins', 'second is done']);
+    expect(startSession).toHaveBeenCalledOnce();
+    expect(rec).toMatchObject({ status: 'testing', qaAgentId: tester.id });
+  });
+
+  it('take the issues from the description they get, the one read after a branch update', async () => {
+    const { office, backend, startSession, tester, repo, rec } = await deskFloor();
+    backend.prDetails = vi.fn(async () => ({ ...details(7, MOVED), closesIssues: [13] }))
+      .mockResolvedValueOnce({ ...details(7, MOVED), mergeState: 'BEHIND', closesIssues: [12] });
+    backend.issueDetails = async (_fullName, number) => ({ title: `Issue ${number}`, body: `Text of ${number}` });
     await office.runQa(tester, repo, rec);
-    expect(waits()).toHaveLength(0);
-    await office.runQa(tester, repo, rec);
-    expect(waits()).toHaveLength(1);
+    const prompt = startSession.mock.calls[0]?.[3];
+    expect(prompt).toContain('Text of 13');
+    expect(prompt).not.toContain('Text of 12');
   });
 
   it('leave the PR to a newer run of the same agent', async () => {

@@ -196,6 +196,8 @@ interface QaRecord extends Omit<QaView, 'ceoLooking'> {
 
 /** The PR work a desk is being set up for. author: the PR's author before a fix was handed out (restored if it can't start). */
 type PrepJob = { rec: QaRecord; task: 'qa'; queuedAt: number } | { rec: QaRecord; task: 'fix'; author: string | null };
+/** The PR an agent's fix or QA run is about. */
+type PrRun = Pick<PrepJob, 'rec' | 'task'>;
 const prepKey = (repoId: string, prNumber: number, task: PrepJob['task']) => `${repoId}#${prNumber}:${task}`;
 /** Issues of one PR quoted in QA's task; the others are named only. */
 const QA_ISSUES_QUOTED = 10;
@@ -248,7 +250,8 @@ interface Shot {
 }
 
 interface AgentRuntime {
-  run?: number; // tasks they began since the office started: tells a task let go from the one after it
+  run?: number; // counts their tasks and session starts since the office started: tells one let go from the one after it
+  desk?: Promise<unknown>; // their desk being set up, which the next task's waits for
   log: LogLine[];
   session: SessionHandle | null;
   currentTool: string | null;
@@ -2222,8 +2225,21 @@ export class Swarm {
     return stopped.map((a) => a.name);
   }
 
+  /** A desk still being set up: whatever hangs in it (an install, a checkout) is stopped, so prepare() gives up and the next task needn't wait it out. */
+  private cutSetUp(agent: PersistedAgent) {
+    const repo = this.state.repos.find((candidate) => candidate.id === agent.repoId);
+    if (repo && agent.status === 'preparing') this.clearOut(agent, repo);
+  }
+
+  /** Stop what an agent left running at their desk, before the next one is set up there. */
+  private clearOut(agent: PersistedAgent, repo: PersistedRepo) {
+    const rt = this.agentRt.get(agent.id);
+    if (rt) rt.desk = Promise.all([rt.desk, this.releaseDesk(agent, repo).catch(() => undefined)]);
+  }
+
   /** End a session whose issue or PR closed, as ■ Stop does. Its desk is cleared once the session has ended. */
   private stopForClosure(a: PersistedAgent, why: string) {
+    this.cutSetUp(a);
     a.status = 'stopped';
     a.lastError = `Stopped: ${why}`;
     this.dropping.set(a.id, why);
@@ -2232,9 +2248,10 @@ export class Swarm {
     this.agentRt.get(a.id)?.session?.stop(); // no session yet (preparing): prepare() gives up and clears it
     const sign = this.signIns.get(a.id);
     if (sign?.held) {
-      // Waiting for their sign-in: there's nothing to give up, so the desk is cleared now.
+      // Waiting for their sign-in: there's no session to end, so it's given up now.
+      const { held } = sign;
       sign.held = null;
-      this.abandoned(a);
+      held();
     }
   }
 
@@ -2440,6 +2457,8 @@ export class Swarm {
     const host = this.hostFor(to, a.cli || this.state.settings.defaultCli, true, a);
     const from = a.host ?? 'local';
     this.agentRt.get(a.id)?.terminal?.releaseIdle?.(); // a CLI still waiting at its prompt stays where it was
+    const rt = this.agentRt.get(a.id);
+    if (rt) rt.desk = undefined; // one still being set up there is nothing to wait for
     if (a.machine) void this.removeMachine(a.machine, a.name, from);
     if (host === 'box') a.host = 'box';
     else delete a.host;
@@ -2523,9 +2542,11 @@ export class Swarm {
     const label = cliLabel(cli);
     if (task) {
       a.status = 'preparing';
+      const run = this.runOf(a);
+      const prRun = this.prRunOf(a);
       s.held = () => {
-        if (a.status === 'preparing') task();
-        else this.abandoned(a); // stopped meanwhile
+        if (this.underWay(a, run)) task();
+        else this.giveUpRun(a, run, prRun); // stopped meanwhile
       };
       this.appendLog(a, [{ kind: 'system', text: `⏸ Their task waits until ${label} is signed in.` }]);
     }
@@ -2631,7 +2652,10 @@ export class Swarm {
     this.emitAgent(a);
     this.save();
     const held = s?.held;
-    if (held) setTimeout(held, run ? 3000 : 0);
+    if (held) {
+      a.startedAt = Date.now(); // the wait was the manager's: the watchdog doesn't count it
+      setTimeout(held, run ? 3000 : 0);
+    }
     else setTimeout(() => this.schedule(), 200);
   }
 
@@ -2776,11 +2800,14 @@ export class Swarm {
   stopAgent(id: string) {
     const a = this.agent(id);
     if (!BUSY.includes(a.status)) return;
+    this.cutSetUp(a);
     a.status = 'stopped';
     a.lastError = 'Stopped by manager';
     this.appendLog(a, [{ kind: 'manager', text: '■ Manager stopped this session.' }]);
     const sign = this.signIns.get(id);
-    if (sign) sign.held = null; // the task waiting for their sign-in stays stopped
+    const held = sign?.held;
+    if (sign) sign.held = null;
+    held?.(); // the task waiting for their sign-in is given up
     this.agentRt.get(id)?.session?.stop();
     this.emitAgent(a);
     this.save();
@@ -2810,6 +2837,7 @@ export class Swarm {
       if (q.devAgentId === id && q.status === 'fixing') this.setQa(q, { status: 'failed' });
     }
     this.agentRt.get(id)?.terminal?.releaseIdle?.();
+    this.nextRun(a); // a stopped session may still have to report
     this.clearTask(a);
     this.appendLog(a, [{ kind: 'system', text: '↺ Cleared desk. Ready for new work.' }]);
     this.save();
@@ -2903,7 +2931,16 @@ export class Swarm {
     const t = new AgentTerminal();
     // Typed at a CLI waiting at its prompt after its task: a follow-up, which starts synchronously when it can.
     t.onIdlePrompt = (text) => {
-      void this.message(agentId, text, true).catch(() => undefined);
+      const run = this.agentRt.get(agentId)?.run;
+      const follow = () => {
+        if (this.agentRt.get(agentId)?.run !== run) return; // on to something else, which closes that CLI or follows it
+        void this.message(agentId, text, true).catch(() => {
+          // Refused while the office still looks at what their last turn left. A Box's CLI is at it by then (here, it isn't sent): followed in a moment.
+          const agent = this.state.agents.find((candidate) => candidate.id === agentId);
+          if (agent?.host === 'box' && BUSY.includes(agent.status)) setTimeout(follow, 1000);
+        });
+      };
+      follow();
       return !!this.agentRt.get(agentId)?.session;
     };
     t.onIdleRefusal = (reason) => {
@@ -2951,7 +2988,7 @@ export class Swarm {
 
   private beginTask(a: PersistedAgent, patch: Partial<PersistedAgent>, banner: string, preparing: string) {
     const rt = this.agentRt.get(a.id)!;
-    rt.run = (rt.run ?? 0) + 1;
+    this.nextRun(a);
     this.dropping.delete(a.id);
     Object.assign(a, {
       status: 'preparing' as AgentStatus,
@@ -2975,9 +3012,25 @@ export class Swarm {
     this.save();
   }
 
-  /** Which of the agent's tasks this is, counted since the office started (beginTask). */
+  /** Which of the agent's tasks and session starts this is, counted since the office started. */
   private runOf(agent: PersistedAgent) {
     return this.agentRt.get(agent.id)?.run;
+  }
+
+  /** Whatever was still being set up for the agent is over: this comes in its place. */
+  private nextRun(agent: PersistedAgent) {
+    const rt = this.agentRt.get(agent.id);
+    if (!rt) return undefined;
+    rt.session = null; // one still winding down takes no more messages, and its result is a late one (lateResult)
+    rt.currentTool = null;
+    rt.run = (rt.run ?? 0) + 1;
+    return rt.run;
+  }
+
+  private prRunOf(agent: PersistedAgent): PrRun | null {
+    const { task } = agent;
+    const rec = task === 'qa' || task === 'fix' ? this.state.qa.find((record) => record.repoId === agent.repoId && record.prNumber === agent.prNumber) : undefined;
+    return rec && (task === 'qa' || task === 'fix') ? { rec, task } : null;
   }
 
   /**
@@ -2988,12 +3041,33 @@ export class Swarm {
     return agent.status === 'preparing' && this.runOf(agent) === run;
   }
 
-  /** A PR's fix or QA run that ends before its session starts. The PR goes back in line, unless a newer run has it. */
-  private giveUpRun(agent: PersistedAgent, run: number | undefined, { rec, task }: PrepJob): void {
+  /** A run let go before its session started. Its PR, if it has one, goes back in line. */
+  private giveUpRun(agent: PersistedAgent, run: number | undefined, prRun: PrRun | null): void {
+    if (prRun && this.stillHas(agent, run, prRun)) this.setQa(prRun.rec, prRun.task === 'qa' ? { status: 'queued', qaAgentId: null } : { status: 'failed' });
+    this.abandoned(agent);
+  }
+
+  /** The result of a session that was stopped, its agent given another task before it came: only its cost and its PR are left to see to. */
+  private lateResult(agent: PersistedAgent, repo: PersistedRepo, run: number | undefined, prRun: PrRun | null, result: SessionResult) {
+    const now = Date.now();
+    recordCost(this.state.ops, repo.id, result.costUsd, now);
+    this.ledger({ kind: 'session', agentId: agent.id, key: `${agent.id}:late:${now}`, costUsd: result.costUsd, turns: result.turns });
+    if (!BUSY.includes(agent.status)) this.clearOut(agent, repo); // a new task's set-up does it itself
+    if (!prRun || !this.stillHas(agent, run, prRun)) return;
+    if (prRun.task === 'qa') this.qaStopped(prRun.rec);
+    else this.setQa(prRun.rec, { status: 'failed' });
+  }
+
+  /** The PR is still marked as this run's: nobody else has it, nor a newer run of the same agent. */
+  private stillHas(agent: PersistedAgent, run: number | undefined, { rec, task }: PrRun) {
     const held = task === 'qa' ? rec.status === 'testing' && rec.qaAgentId === agent.id : rec.status === 'fixing' && rec.devAgentId === agent.id;
     const newer = this.runOf(agent) !== run && agent.task === task && agent.prNumber === rec.prNumber;
-    if (this.state.qa.includes(rec) && held && !newer) this.setQa(rec, task === 'qa' ? { status: 'queued', qaAgentId: null } : { status: 'failed' });
-    this.abandoned(agent);
+    return this.state.qa.includes(rec) && held && !newer;
+  }
+
+  /** The manager stopped a PR's QA: what happens to it is theirs to decide. */
+  private qaStopped(rec: QaRecord) {
+    this.setQa(rec, { status: 'needs-human', qaAgentId: null, sessionFailures: rec.sessionFailures + (this.limited() ? 0 : 1), summary: QA_STOPPED, escalated: true });
   }
 
   /**
@@ -3006,13 +3080,21 @@ export class Swarm {
     try {
       if (this.repoRt.get(repo.id)?.cloneStatus !== 'ready') await this.cloneRepo(repo.id);
       const note = (text: string) => this.appendLog(a, [{ kind: 'system', text }]);
-      const cwd = await setUpDesk(this.agentRt.get(a.id)?.terminal, {
-        release: () => this.releaseDesk(a, repo),
-        prepare: () => this.machinesFor(a).prepareDesk(this.machineOf(a), repo.fullName, { defaultBranch: repo.defaultBranch, pr: base.pr }, branch, note),
+      // One at a time: a run let go in the middle of its checkout must not check out over the desk of the one after it.
+      const rt = this.agentRt.get(a.id);
+      const desk = (rt?.desk ?? Promise.resolve()).then(async () => {
+        if (!this.underWay(a, run)) return null;
+        const cwd = await setUpDesk(rt?.terminal, {
+          release: () => this.releaseDesk(a, repo),
+          prepare: () => this.machinesFor(a).prepareDesk(this.machineOf(a), repo.fullName, { defaultBranch: repo.defaultBranch, pr: base.pr }, branch, note),
+        });
+        this.deskAlerts.delete(a.id);
+        return { cwd, head: base.head && (await this.machinesFor(a).head(this.machineOf(a), repo.fullName)) };
       });
-      this.deskAlerts.delete(a.id);
-      const head = base.head && (await this.machinesFor(a).head(this.machineOf(a), repo.fullName));
-      if (!this.underWay(a, run)) return this.abandoned(a); // stopped or fired while preparing, or its issue or PR closed
+      if (rt) rt.desk = desk.catch(() => undefined);
+      const ready = await desk;
+      if (!ready || !this.underWay(a, run)) return this.abandoned(a); // stopped or fired while preparing, or its issue or PR closed
+      const { cwd, head } = ready;
       if (head !== base.head) throw new Error(`the desk is at commit ${head?.slice(0, 7)} instead of ${base.head?.slice(0, 7)}: the PR moved meanwhile`);
       if (job) this.prepStrikes.delete(prepKey(repo.id, job.rec.prNumber, job.task));
       // Outside the repo's git lock, so other desks keep checking out meanwhile. A failed install never fails the task.
@@ -3154,17 +3236,30 @@ export class Swarm {
   ) {
     const rt = this.agentRt.get(a.id);
     if (!rt || !this.state.agents.includes(a)) return; // let go meanwhile
+    const run = this.nextRun(a);
     // A cloud agent's session runs in their Box: it's awake and set up, their linked repos fetched there, and their
     // credentials resolved first. (Following a CLI that kept working there needs none of that.)
     if (a.host === 'box' && mode !== 'reattach') {
+      const prRun = this.prRunOf(a);
+      // A follow-up is at work from here on: nothing else starts meanwhile, a Stop counts, and a restart goes on with it.
+      if (!BUSY.includes(a.status)) a.status = 'working';
+      this.activity.set(a.id, Date.now());
+      this.emitAgent(a);
+      const stillOn = () => this.runOf(a) === run && BUSY.includes(a.status);
+      const letGo = () => {
+        if (mode === 'typed') void rt.terminal?.releaseIdle?.(); // already at what the manager typed
+        this.giveUpRun(a, run, prRun);
+      };
       const cli = this.sessionRuntime(a, resumeSessionId).cli ?? 'claude';
       const note = (text: string) => this.appendLog(a, [{ kind: 'system', text }]);
       void this.boxTarget(a, cli, repo.browserTesting, mode !== 'typed')
         .then(async (box) => {
           const linked = await this.boxMachines.linkRepos(this.machineOf(a), this.linkedRepos(repo).map((r) => r.fullName), note).catch(() => []);
+          if (!stillOn()) return letGo();
           this.launchSession(a, repo, cwd, prompt, systemAppend, resumeSessionId, outputSchema, mode, box, linked);
         })
         .catch((err) => {
+          if (!stillOn()) return letGo();
           if (err instanceof SignInNeeded) return this.holdForSignIn(a, err.cli, () => this.startAgentSession(a, repo, cwd, prompt, systemAppend, resumeSessionId, outputSchema, mode));
           const why = redact(oneLine(err), this.secrets());
           this.appendLog(a, [{ kind: 'error', text: `✗ ${why}` }]);
@@ -3199,6 +3294,8 @@ export class Swarm {
     }
     a.status = 'working';
     this.activity.set(a.id, Date.now());
+    const { run } = rt;
+    const prRun = this.prRunOf(a);
     const how = this.sessionRuntime(a, resumeSessionId);
     const linkedDirs = linked ?? (a.host === 'box' ? [] : this.linkedRepos(repo).map((linkedRepo) => this.backend.mainDir(linkedRepo.fullName)));
     const machineEnv = this.machineEnv(a);
@@ -3235,20 +3332,24 @@ export class Swarm {
           this.appendLog(a, entries);
         },
         tool: (name) => {
+          if (rt.run !== run) return; // late, like its result: the agent has another task
           this.activity.set(a.id, Date.now());
           if (rt.currentTool === name) return;
           rt.currentTool = name;
           this.emitAgent(a);
         },
         sessionId: (id) => {
+          if (rt.run !== run) return;
           a.sessionId = id;
           a.sessionCli = id ? (how.cli ?? 'claude') : null;
         },
         browserUrl: (url) => {
+          if (rt.run !== run) return;
           rt.browserUrl = url;
           this.emitAgent(a);
         },
         screenshot: (data, mime) => {
+          if (rt.run !== run) return;
           const at = Date.now();
           rt.screenshot = { data, mime, at };
           rt.shots.push({ data, mime, url: rt.browserUrl, at });
@@ -3262,6 +3363,7 @@ export class Swarm {
         limited: (at) => this.pauseForLimit(at),
         usageWarning: (info) => this.paceForWarning(info),
         finished: (result) => {
+          if (rt.run !== run) return this.lateResult(a, repo, run, prRun, result);
           // A cloud agent's CLI whose login expired: the task carries on (the same conversation) once it's signed in again.
           const again = () => this.startAgentSession(a, repo, cwd, a.sessionId ? SIGNED_IN_AGAIN : prompt, systemAppend, a.sessionId ?? undefined, outputSchema, null);
           if (a.host === 'box' && result.signedOut) void this.signedOutMidTask(a, repo, result, how.cli ?? 'claude', again);
@@ -3275,20 +3377,23 @@ export class Swarm {
   private async signedOutMidTask(a: PersistedAgent, repo: PersistedRepo, result: SessionResult, cli: AgentCli, again: () => void) {
     const rt = this.agentRt.get(a.id);
     if (!rt || !this.state.agents.includes(a)) return;
+    rt.session = null; // over: a message would be lost there
+    rt.currentTool = null;
+    const run = this.runOf(a);
+    const prRun = this.prRunOf(a);
     const creds = cli === 'opencode' ? null : await this.cloud.credentials(cli).catch(() => null);
+    // The login its servers turned away is forgotten, so the Box reads as signed out until the manager signs it in again.
+    if (cli !== 'opencode' && creds?.ownLogin) await this.boxMachines.signOut(this.machineOf(a), cli).catch(() => undefined);
+    if (this.runOf(a) !== run) return this.lateResult(a, repo, run, prRun, result);
     if (cli === 'opencode' || !creds?.ownLogin || a.status === 'stopped' || this.dropping.has(a.id) || a.host !== 'box') {
       // A key from Settings that was turned away has nothing to sign in here: the session failed like any other.
       const errors = creds && !creds.ownLogin ? [`${cliLabel(cli)} turned the key it was given away: check it in Settings → Cloud agents.`] : result.errors;
       return this.onFinished(a, repo, { ...result, errors });
     }
     if (this.silenced.delete(a.id)) return; // the demo's pretend restart cut it off: reconciled like after a real one
-    rt.session = null;
-    rt.currentTool = null;
     a.costUsd += result.costUsd;
     a.turns += result.turns;
     recordCost(this.state.ops, repo.id, result.costUsd, Date.now());
-    // The login its servers turned away is forgotten, so the Box reads as signed out until the manager signs it in again.
-    await this.boxMachines.signOut(this.machineOf(a), cli).catch(() => undefined);
     this.holdForSignIn(a, cli, again, true);
   }
 
@@ -3338,7 +3443,9 @@ export class Swarm {
       a.prNumber = Number(m[1]);
       a.prUrl = m[0];
     } else if (a.branch) {
+      const run = this.runOf(a);
       const pr = await this.backend.prForBranch(repo.fullName, a.branch).catch(() => null);
+      if (this.runOf(a) !== run) return; // stopped, and given another task meanwhile
       if (pr) {
         a.prNumber = pr.number;
         a.prUrl = pr.url;
@@ -3534,13 +3641,8 @@ export class Swarm {
     const stopped = () => this.giveUpRun(a, run, job);
 
     let pr: PrDetails;
-    let issues: Parameters<typeof linkedIssuesText>[0];
     try {
       pr = await this.backend.prDetails(repo.fullName, rec.prNumber);
-      const resolved = issuesResolvedBy(pr);
-      // The office's own PR that names no issue at all: only the record knows it.
-      if (!resolved.length && rec.issueNumber && rec.devAgentId && !pr.isCrossRepository) resolved.push(rec.issueNumber);
-      issues = await Promise.all(resolved.map(async (number, index) => ({ number, issue: index < QA_ISSUES_QUOTED ? await this.backend.issueDetails(repo.fullName, number).catch(() => null) : null })));
       if (!this.underWay(a, run)) return stopped();
       Object.assign(a, { issueTitle: pr.title, prUrl: pr.url });
       this.emitAgent(a);
@@ -3583,8 +3685,13 @@ export class Swarm {
       } catch (err) {
         this.appendLog(a, [{ kind: 'system', text: `  ⎿ GitHub couldn't update it (${oneLine(err)}); testing it as it is.` }]);
       }
-      if (!this.underWay(a, run)) return stopped();
     }
+    // After the update, which reads the PR again: its description and its issues have to match.
+    const resolved = issuesResolvedBy(pr);
+    // The office's own PR that names no issue at all: only the record knows it.
+    if (!resolved.length && rec.issueNumber && rec.devAgentId && !pr.isCrossRepository) resolved.push(rec.issueNumber);
+    const issues = await Promise.all(resolved.map(async (number, index) => ({ number, issue: index < QA_ISSUES_QUOTED ? await this.backend.issueDetails(repo.fullName, number).catch(() => null) : null })));
+    if (!this.underWay(a, run)) return stopped();
 
     // What QA signs off, and the checks in its task, are those of the commit on its desk.
     const desk = await this.prepare(a, repo, { pr: rec.prNumber, head: pr.headSha }, branch, job);
@@ -3645,11 +3752,11 @@ export class Swarm {
 
     if (next === 'give-up' || !report) {
       if (a.status !== 'stopped') this.fail(a, { ...result, errors: result.errors.length ? result.errors : ['QA finished without a usable report'] }, `QA of PR #${a.prNumber}`);
-      if (rec) {
+      if (rec && a.status === 'stopped') this.qaStopped(rec);
+      else if (rec) {
         const failures = rec.sessionFailures + (this.limited() ? 0 : 1); // the usage limit isn't the PR's fault
-        const patch = { qaAgentId: null, sessionFailures: failures, summary: a.status === 'stopped' ? QA_STOPPED : rec.summary };
-        if (a.status === 'stopped') this.setQa(rec, { ...patch, status: 'needs-human', escalated: true }); // the manager stopped it: theirs to decide
-        else if (failures >= MAX_QA_FAILURES) this.stuck(rec, patch, `QA ended without a usable report ${failures} times in a row`);
+        const patch = { qaAgentId: null, sessionFailures: failures };
+        if (failures >= MAX_QA_FAILURES) this.stuck(rec, patch, `QA ended without a usable report ${failures} times in a row`);
         else this.setQa(rec, { ...patch, status: 'queued' });
       }
       return;
@@ -3852,8 +3959,10 @@ export class Swarm {
 
   private async onFixFinished(a: PersistedAgent, repo: PersistedRepo, result: SessionResult) {
     const rec = this.state.qa.find((q) => q.repoId === repo.id && q.prNumber === a.prNumber);
+    const run = this.runOf(a);
     // Did it push anything? A checks fix may only re-run a flaky check, so only QA and conflict fixes are asked.
     const current = rec && result.ok && a.status !== 'stopped' && rec.fixReason !== 'checks' ? await this.prHead(a, repo, rec.prNumber) : null;
+    if (this.runOf(a) !== run) return this.giveUpRun(a, run, rec ? { rec, task: 'fix' } : null); // stopped, and given another task meanwhile
     if (a.status === 'stopped') {
       if (rec?.status === 'fixing') this.setQa(rec, { status: 'failed' });
       return;
@@ -3981,7 +4090,7 @@ export class Swarm {
       this.appendLog(a, [{ kind: 'manager', text: `▶ Manager: ${text}` }]);
       return;
     }
-    if (a.status === 'preparing') throw new HttpError(409, `${a.name} is still setting up; try again in a moment`);
+    if (BUSY.includes(a.status)) throw new HttpError(409, `${a.name} is still setting up; try again in a moment`);
     if (!a.sessionId || !a.branch || a.task === 'qa') throw new HttpError(409, `${a.name} has no session to continue. Give them an issue or a PR to test instead.`);
     this.ensureSlot();
     this.appendLog(a, [{ kind: 'manager', text: `▶ Manager: ${text}` }]);
@@ -5028,9 +5137,7 @@ export class Swarm {
    * tester's has to be at the commit their task is about: otherwise the PR goes back in line, to be tested anew.
    */
   private async restoreDesk(a: PersistedAgent, repo: PersistedRepo): Promise<string | null> {
-    const rt = this.agentRt.get(a.id);
-    if (rt) rt.run = (rt.run ?? 0) + 1; // set up like a new task's
-    const run = this.runOf(a);
+    const run = this.nextRun(a);
     a.status = 'preparing';
     this.appendLog(a, [{ kind: 'system', text: 'Their desk folder is gone, so it is set up again first.' }]);
     this.emitAgent(a);
@@ -5145,12 +5252,8 @@ export class Swarm {
       if (q.qaAgentId === a.id && q.status === 'testing') this.setQa(q, { status: 'queued', qaAgentId: null });
       if (q.devAgentId === a.id && q.status === 'fixing') this.setQa(q, { status: 'failed' });
     }
-    if (BUSY.includes(a.status)) {
-      // A desk stuck setting up: whatever hangs in it (an install, a checkout) is stopped, so prepare() gives up.
-      const repo = this.state.repos.find((r) => r.id === a.repoId);
-      if (repo && a.status === 'preparing') void this.releaseDesk(a, repo).catch(() => undefined);
-      this.stopForClosure(a, why);
-    } else this.dropTask(a, `↺ ${why[0].toUpperCase()}${why.slice(1)}. Cleared desk.`);
+    if (BUSY.includes(a.status)) this.stopForClosure(a, why);
+    else this.dropTask(a, `↺ ${why[0].toUpperCase()}${why.slice(1)}. Cleared desk.`);
     this.save();
   }
 
