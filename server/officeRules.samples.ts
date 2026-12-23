@@ -181,10 +181,14 @@ export const OFFICE_RULE_SAMPLES: OfficeRuleSample[] = [
   { command: 'gh alias list', shell: 'bash', kind: 'builder', allow: true },
   { command: 'gh --help', shell: 'bash', kind: 'builder', allow: true },
   { command: 'gh -R kingpeti/app pr list', shell: 'bash', kind: 'builder', allow: true },
-  // Options are read as written: a computed word isn't one (a known gap, like a dynamic refspec).
+  // An option in a variable counts where it stands alone, unquoted ("$o" is a known gap, like a dynamic refspec).
   { command: "$o = '--no-verify'; git commit $o -m x", shell: 'powershell', kind: 'builder', allow: false, rule: 'R3' },
   { command: '$o = "--force"; git push origin topic $o', shell: 'powershell', kind: 'builder', allow: false, rule: 'R3' },
   { command: "$m = '- drop the old hook'; git commit -m $m", shell: 'powershell', kind: 'builder', allow: true },
+  { command: "$m = '--no-verify is refused now'; git commit -m $m", shell: 'powershell', kind: 'builder', allow: true },
+  { command: '$body = "-Fix the header`n-Add a test"; git commit -m $title -m $body', shell: 'powershell', kind: 'builder', allow: true },
+  { command: "$o = '--no-verify'; git commit -m x $o", shell: 'powershell', kind: 'builder', allow: false, rule: 'R3' },
+  { command: "$f = '-X'; gh api repos/o/r $f DELETE", shell: 'powershell', kind: 'builder', allow: false, rule: 'R5' },
   // One whose name starts as an option's is.
   { command: 'git push origin feature --no-$X', shell: 'bash', kind: 'builder', allow: false, rule: 'R3' },
   { command: 'git commit -m "$MSG" --author="$AUTHOR"', shell: 'bash', kind: 'builder', allow: true },

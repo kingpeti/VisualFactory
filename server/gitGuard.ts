@@ -129,8 +129,8 @@ export interface GitGuardOptions {
   script: string;
   /** An empty folder for gh's settings, in sessions without GitHub. null: leave gh's own (a Box has no login there). */
   ghConfigDir: string | null;
-  /** The session's git settings that send a header to a part of github.com only (scopedHeaders). */
-  headerKeys?: readonly string[];
+  /** The session's git settings that send a header to a part of github.com only (scopedHeaders). null: unknown. */
+  headerKeys?: readonly string[] | null;
 }
 
 /**
@@ -185,6 +185,11 @@ export function gitGuardEnv(base: Readonly<Record<string, string | undefined>>, 
       ['commit.gpgSign', 'false'],
       ['tag.gpgSign', 'false'],
     );
+    if (options.headerKeys === null) {
+      // One of those headers may be a login, and an address has too many spellings to block github.com alone.
+      remove('GIT_ALLOW_PROTOCOL'); // would win over the settings
+      pairs.push(['protocol.https.allow', 'never'], ['protocol.http.allow', 'never']);
+    }
   }
 
   set('GIT_CONFIG_COUNT', String(inherited + pairs.length));
@@ -272,16 +277,24 @@ export function gitGuardProblem(status: GitGuardStatus, kind: RulesKind): string
  * What a session's environment was made for. A CLI that is already running keeps its environment, so one with another
  * mark, or none, is replaced and not picked up again. Count the number up when what sessions get here changes.
  */
-export const gitGuardMark = (rules: { kind: RulesKind; defaultBranch: string }): string => `1 ${rules.kind} ${rules.defaultBranch}`;
+const GUARD_VERSION = 1;
+export const gitGuardMark = (rules: { kind: RulesKind; defaultBranch: string }): string => `${GUARD_VERSION} ${rules.kind} ${rules.defaultBranch}`;
+
+/** Whether a CLI has this version of the guard, whatever its kind of session. */
+export const hasGitGuard = (mark: string | undefined): boolean => !!mark?.startsWith(`${GUARD_VERSION} `);
 
 /**
  * The settings in reach of cwd that send a header to one organisation or user on github.com. git takes only the closest
- * address's settings, so the guard's own for the whole host don't reach these.
+ * address's settings, so the guard's own for the whole host don't reach these. null: git couldn't say.
  */
-function scopedHeaders(cwd: string, env: Record<string, string>): string[] {
-  const asked = spawnSync('git', ['config', '--null', '--name-only', '--get-regexp', String.raw`^http\..*\.extraheader$`], { cwd, env, encoding: 'utf8', windowsHide: true, timeout: 10_000 });
-  if (asked.status !== 0 && asked.status !== 1) console.error(`could not look for login headers in git's settings: ${asked.error?.message ?? asked.stderr}`); // 1: there are none
-  return [...new Set((asked.stdout ?? '').split('\0').filter((key) => /github\.com/i.test(key)))];
+function scopedHeaders(cwd: string, env: Record<string, string>): string[] | null {
+  // -C, not the cwd option: Windows would first look for git.exe in that folder, a pull request's checkout.
+  const asked = spawnSync('git', ['-C', cwd, 'config', '--null', '--name-only', '--get-regexp', String.raw`^http\..*\.extraheader$`], { env, encoding: 'utf8', windowsHide: true, timeout: 10_000 });
+  if (asked.status !== 0 && asked.status !== 1) { // 1: there are none
+    console.error(`could not look for login headers in git's settings, so git can't use http or https in the session in ${cwd}: ${asked.error?.message ?? asked.stderr}`);
+    return null;
+  }
+  return asked.stdout.split('\0').filter((key) => /github\.com/i.test(key));
 }
 
 /** gitGuardEnv for a session in a Box, where gh has no login but the token in its environment. */
@@ -289,8 +302,9 @@ export function boxGitGuardEnv(base: Readonly<Record<string, string>>, rules: { 
   return gitGuardEnv(base, { kind: rules.kind, defaultBranch: rules.defaultBranch, node: 'node', script: `${BOX_BIN}/git-guard.cjs`, ghConfigDir: null });
 }
 
-/** gitGuardEnv for a session on this computer, working in cwd. */
-export function localGitGuardEnv(base: Readonly<Record<string, string | undefined>>, rules: { kind: RulesKind; defaultBranch: string }, cwd: string): Record<string, string> {
-  const headerKeys = rules.kind === 'builder' ? [] : scopedHeaders(cwd, base as Record<string, string>);
+/** gitGuardEnv for a session on this computer that runs git in these folders. */
+export function localGitGuardEnv(base: Readonly<Record<string, string | undefined>>, rules: { kind: RulesKind; defaultBranch: string }, folders: readonly string[]): Record<string, string> {
+  const found = rules.kind === 'builder' ? [] : folders.map((folder) => scopedHeaders(folder, base as Record<string, string>));
+  const headerKeys = found.includes(null) ? null : [...new Set(found.flatMap((keys) => keys ?? []))];
   return gitGuardEnv(base, { kind: rules.kind, defaultBranch: rules.defaultBranch, node: process.execPath, script: GIT_GUARD_FILE, ghConfigDir: GH_NONE_DIR, headerKeys });
 }

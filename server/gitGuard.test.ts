@@ -324,6 +324,7 @@ describe("real git's logins", { timeout: 60_000 }, () => {
     const helper = '!f() { echo username=fake; echo password=FAKE_SECRET; }; f';
     setUp(clone, 'config', 'credential.helper', helper);
     setUp(clone, 'config', 'credential.https://github.com.helper', helper);
+    setUp(clone, 'config', 'http.https://github.com/acme/.extraHeader', 'Authorization: Basic FAKE_SCOPED');
   }, 60_000);
 
   it("asks no helper, no askpass and nobody in a tester's session, and still does in a builder's", () => {
@@ -345,10 +346,9 @@ describe("real git's logins", { timeout: 60_000 }, () => {
     setUp(clone, 'config', `http.http://${host}/.extraHeader`, 'Authorization: Basic FAKE_HEADER');
     // One organisation's own: git takes the closest address's settings only.
     setUp(clone, 'config', `http.http://${host}/acme/.extraHeader`, 'Authorization: Basic FAKE_SCOPED');
-    setUp(clone, 'config', 'http.https://github.com/acme/.extraHeader', 'Authorization: Basic FAKE_SCOPED');
     // The same settings, for this server instead of GitHub. execFile: the server answers from this process.
     const asked = (kind: RulesKind, url: string) => {
-      const env = Object.fromEntries(Object.entries(localGitGuardEnv(testEnv, { kind, defaultBranch: 'main' }, clone)).map(([name, value]) => [name, value.replace('https://github.com/', `http://${host}/`)]));
+      const env = Object.fromEntries(Object.entries(localGitGuardEnv(testEnv, { kind, defaultBranch: 'main' }, [ROOT, clone])).map(([name, value]) => [name, value.replace('https://github.com/', `http://${host}/`)]));
       return new Promise<string>((resolve) => execFile('git', ['ls-remote', url], { cwd: clone, env, timeout: 30_000 }, (_error, _stdout, stderr) => resolve(stderr)));
     };
     try {
@@ -360,6 +360,32 @@ describe("real git's logins", { timeout: 60_000 }, () => {
       }
     } finally {
       server.close();
+    }
+  });
+
+  it("keeps git from the web when it can't look for headers", () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const blocked = localGitGuardEnv({ ...testEnv, GIT_ALLOW_PROTOCOL: 'https', GIT_CONFIG_GLOBAL: path.join(clone, 'askpass.sh') }, { kind: 'tester', defaultBranch: 'main' }, [clone]); // no settings file
+    expect(errors).toHaveBeenCalledOnce();
+    errors.mockRestore();
+    // Nothing listens there: git refuses before it connects, or it says it couldn't.
+    const asked = (env: Record<string, string>, url: string) => spawnSync('git', ['ls-remote', url], { cwd: clone, env: { ...env, GIT_CONFIG_GLOBAL: identity }, encoding: 'utf8' }).stderr;
+    for (const url of ['https://127.0.0.1:1/x.git', 'https://user@127.0.0.1:1/x.git', 'http://127.0.0.1:1/x.git']) {
+      expect(asked(blocked, url)).toMatch(/transport 'https?' not allowed/);
+      expect(asked(envFor('tester'), url)).not.toContain('not allowed');
+    }
+  });
+
+  it.runIf(process.platform === 'win32')("looks with the office's git, not a git.exe in the pull request", () => {
+    vi.stubEnv('NoDefaultCurrentDirectoryInExePath', undefined); // Claude Code sets it, which hides the problem
+    const planted = path.join(clone, 'git.exe');
+    fs.copyFileSync(path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'whoami.exe'), planted);
+    try {
+      const env = localGitGuardEnv(testEnv, { kind: 'tester', defaultBranch: 'main' }, [clone]);
+      expect(Object.values(env)).toContain('http.https://github.com/acme/.extraheader');
+    } finally {
+      fs.rmSync(planted, { force: true, maxRetries: 5 });
+      vi.unstubAllEnvs();
     }
   });
 

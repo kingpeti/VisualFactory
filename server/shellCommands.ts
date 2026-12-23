@@ -8,9 +8,10 @@ import { Buffer } from 'node:buffer';
  * How a computed word may become several when it runs. unquoted: bash splits the value at its blanks. array: PowerShell
  * passes an array's elements as words. Quotes keep both whole, and so does a variable the line sets to one word only
  * (`D=/x; git -C $D status`). several: quotes don't help ("$@", a splat, xargs' input, cmd's %i and !X!, which are
- * pasted into the line). A glob isn't counted: its words are file names.
+ * pasted into the line). A glob isn't counted: its words are file names. option: it stays one word, but the line sets it
+ * to an option in a string (PowerShell's `$o = '--no-verify'; git commit $o`), as good as written out.
  */
-export type WordSplit = 'unquoted' | 'array' | 'several';
+export type WordSplit = 'unquoted' | 'array' | 'several' | 'option';
 
 /** One command a shell line runs. */
 export interface ShellCommand {
@@ -1681,9 +1682,8 @@ class PowerShellParser {
       const oneWord = alone && words.length === 1 && POWERSHELL_ONE_WORD.test(words[0].raw);
       if (!oneWord && targets.length > 0) {
         const listed = alone && POWERSHELL_LITERAL_LIST.test(this.text.slice(begin, this.pos - op.length));
-        // An option in a string is as good as written out: $o = '--no-verify'; git commit $o.
         const option = alone && words.length === 1 && /^['"]--?[A-Za-z]/.test(words[0].raw);
-        for (const target of targets) this.hold(target, listed || option ? 'several' : 'array');
+        for (const target of targets) this.hold(target, listed ? 'several' : option ? 'option' : 'array');
       }
       if (oneWord) assigned = assigned.map((name) => settingName(`${name}=${words[0].text}`, name));
       targets = [];
@@ -1791,7 +1791,9 @@ class PowerShellParser {
   }
 
   private hold(name: string, splits: WordSplit): void {
-    if (this.lists.get(name) !== 'several') this.lists.set(name, splits);
+    // What a later value can't take back: a list first, then an option.
+    const held = this.lists.get(name);
+    if (held !== 'several' && (held !== 'option' || splits === 'several')) this.lists.set(name, splits);
   }
 
   private sticky(pattern: RegExp): RegExpExecArray | null {

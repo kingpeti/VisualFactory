@@ -4,8 +4,10 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SessionCallbacks, SessionOptions } from './agentRunner.ts';
 import { claudeRuleSettings } from './cliRules.ts';
+import type { BoxApi } from './box.ts';
+import type { BoxCliRecord } from './boxCli.ts';
 import { gitGuardMark } from './gitGuard.ts';
-import { handleHook, reconnectClis, setOfficeUrl, startCliSession } from './cliRunner.ts';
+import { handleHook, reconnectBoxClis, reconnectClis, setOfficeUrl, startCliSession } from './cliRunner.ts';
 import { bundledClaude } from './clis.ts';
 import { sessionRules } from './officeRules.ts';
 import type { Pty } from './ptyClient.ts';
@@ -182,16 +184,80 @@ describe('a Claude Code session in a terminal', () => {
     handle.stop();
   });
 
-  it("of another kind is taken back too, once it has git's guard", async () => {
+  it("at work without git's guard finishes its turn, and is closed then", async () => {
     const terminal = new AgentTerminal();
-    keeper.kept = [keptCli({ cli: 'opencode', busy: true })];
-    expect(await reconnectClis(() => new AgentTerminal())).toEqual([]);
+    keeper.kept = [keptCli({ rules: rulesFor('issue'), busy: true })];
+    expect(await reconnectClis(() => terminal)).toMatchObject([{ agentId: 'agent-1', busy: true }]);
+    vi.useFakeTimers();
+    const cb = callbacks();
+    start(terminal, cb, { reattach: true, keepAlive: true, resumeSessionId: 'session-1' });
+    expect(keeper.killed).toBe(0);
+    handleHook('kept', { hook_event_name: 'Stop', last_assistant_message: 'done' });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(cb.finished).toHaveBeenCalledWith(expect.objectContaining({ ok: true }));
+    expect(keeper.killed).toBe(1);
+  });
+
+  it('of another kind is taken back at work, its conversation known or not', async () => {
+    const terminal = new AgentTerminal();
+    keeper.kept = [keptCli({ cli: 'opencode', busy: false })];
+    expect(await reconnectClis(() => new AgentTerminal())).toEqual([]); // waiting, without the guard
     expect(keeper.killed).toBe(1);
 
     keeper.killed = 0;
-    keeper.kept = [keptCli({ ...kept('issue'), cli: 'opencode', busy: true })];
+    keeper.kept = [keptCli({ cli: 'opencode', busy: true, resumeId: null })];
     expect(await reconnectClis(() => terminal)).toMatchObject([{ agentId: 'agent-1', cli: 'opencode', busy: true }]);
     expect(keeper.killed).toBe(0);
+    void terminal.releaseIdle?.();
+  });
+});
+
+describe("a cloud agent's CLI from before the git guard", () => {
+  const cloudCli = (patch: Partial<BoxCliRecord>) => {
+    const scripts: string[] = [];
+    const record = vi.fn<(rec: BoxCliRecord | null) => void>();
+    const api = {
+      get: async () => ({ id: 'box-1', status: 'running' }),
+      run: async (_id: string, script: string) => {
+        scripts.push(script);
+        return { code: 0, output: 'ALIVE' };
+      },
+      read: async () => null,
+      session: async () => ({ write: () => undefined, resize: () => undefined, close: () => undefined, done: new Promise(() => undefined) }),
+    } as unknown as BoxApi;
+    const rec: BoxCliRecord = { boxId: 'box-1', token: 'cloud', cli: 'claude', dir: '/tmp/session', offset: 0, resumeId: 'session-1', busy: false, ...patch };
+    const killed = () => scripts.some((script) => script.includes('kill-server'));
+    return { kept: { agentId: 'agent-1', rec, api, record }, record, killed };
+  };
+
+  it('is stopped at the restart when it waits at its prompt, unless it has the guard', async () => {
+    const old = cloudCli({});
+    expect(await reconnectBoxClis([old.kept], () => new AgentTerminal())).toEqual([]);
+    expect(old.record).toHaveBeenLastCalledWith(null);
+    expect(old.killed()).toBe(true);
+
+    const guarded = cloudCli({ guard: gitGuardMark(rulesFor('issue')) });
+    const terminal = new AgentTerminal();
+    expect(await reconnectBoxClis([guarded.kept], () => terminal)).toMatchObject([{ agentId: 'agent-1', busy: false }]);
+    expect(guarded.killed()).toBe(false);
+    void terminal.releaseIdle?.();
+  });
+
+  it.each([
+    { name: 'without the guard is stopped', guard: undefined, stopped: true },
+    { name: 'with it waits at its prompt', guard: gitGuardMark(rulesFor('issue')), stopped: false },
+  ])('at work finishes its turn, and one $name before the next prompt', async ({ guard, stopped }) => {
+    const cloud = cloudCli({ busy: true, guard });
+    const terminal = new AgentTerminal();
+    expect(await reconnectBoxClis([cloud.kept], () => terminal)).toMatchObject([{ agentId: 'agent-1', busy: true }]);
+    vi.useFakeTimers();
+    const cb = callbacks();
+    start(terminal, cb, { reattach: true, keepAlive: true, resumeSessionId: 'session-1' });
+    expect(cloud.killed()).toBe(false);
+    handleHook('cloud', { hook_event_name: 'Stop', last_assistant_message: 'done' });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(cb.finished).toHaveBeenCalledWith(expect.objectContaining({ ok: true }));
+    expect(cloud.killed()).toBe(stopped);
     void terminal.releaseIdle?.();
   });
 });
