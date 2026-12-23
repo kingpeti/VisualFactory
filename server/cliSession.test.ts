@@ -326,7 +326,10 @@ describe("a cloud agent's CLI from before the git guard", () => {
     const cloud = cloudCli({});
     const terminal = new AgentTerminal();
     const signIn = startBoxSignIn({ api: cloud.kept.api, boxId: 'box-1', cli: 'claude', term: terminal, agentId: 'agent-1' }, () => undefined);
-    await vi.waitFor(() => expect(terminal.live).toBe(true));
+    await vi.waitFor(() => {
+      typist(terminal)('the code');
+      expect(cloud.typed).toContain('the code');
+    });
     signIn.stop();
   });
 });

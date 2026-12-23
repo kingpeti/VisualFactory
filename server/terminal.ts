@@ -82,7 +82,12 @@ export class AgentTerminal {
   }
 
   get live() {
-    return !!this.sink?.write;
+    return this.sink !== null;
+  }
+
+  /** What the viewers are told of the CLI: it runs, and takes what is typed. */
+  private get cli() {
+    return { live: this.live, keys: !!this.sink?.write };
   }
 
   /** Someone has it open right now. */
@@ -99,7 +104,7 @@ export class AgentTerminal {
   bind(sink: TerminalSink | null) {
     this.sink = sink;
     sink?.resize(this.cols, this.rows);
-    this.send({ t: 'live', live: this.live });
+    this.send({ t: 'live', ...this.cli });
   }
 
   resize(cols: number, rows: number) {
@@ -157,7 +162,7 @@ export class AgentTerminal {
     this.term.write('', () => {
       const queued = viewer.queued ?? [];
       viewer.queued = null;
-      this.sendTo(ws, { t: 'snapshot', data: this.snapshot(), cols: this.cols, rows: this.rows, live: this.live });
+      this.sendTo(ws, { t: 'snapshot', data: this.snapshot(), cols: this.cols, rows: this.rows, ...this.cli });
       for (const json of queued) if (ws.readyState === ws.OPEN) ws.send(json);
     });
     ws.on('message', (raw) => {
@@ -168,6 +173,7 @@ export class AgentTerminal {
         return;
       }
       if (msg.t === 'input' && typeof msg.data === 'string') {
+        if (this.sink && !this.sink.write) return; // it reaches no CLI, so nobody may act on it (an Esc, say)
         const data = msg.data.slice(0, 64 * 1024);
         this.sink?.write?.(data);
         this.onInput?.(data);
@@ -222,7 +228,7 @@ export class AgentTerminal {
           continue;
         }
         v.stale = false;
-        this.sendTo(ws, { t: 'snapshot', data: this.snapshot(), cols: this.cols, rows: this.rows, live: this.live });
+        this.sendTo(ws, { t: 'snapshot', data: this.snapshot(), cols: this.cols, rows: this.rows, ...this.cli });
       }
       if (waiting) this.scheduleResync();
     }, 1000);
