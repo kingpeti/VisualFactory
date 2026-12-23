@@ -141,7 +141,7 @@ async function floor(autoMerge: boolean, head: string) {
   const rec = passed(view.id, 7);
   internals.state.qa.push(rec);
   const repo = internals.state.repos.find((candidate) => candidate.id === view.id);
-  return { swarm, internals, rt, repo, rec, mergePull, repoId: view.id };
+  return { swarm, backend, internals, rt, repo, rec, mergePull, repoId: view.id };
 }
 
 const requeued = { status: 'queued', round: 2, retests: 1, passedSha: PASSED };
@@ -236,6 +236,32 @@ describe('re-QA when a passed PR moves', () => {
     const prompt = await qaPromptFor(swarm, office, repoId, repo, rec);
     expect(prompt).toContain(`git log --no-merges -p ${PASSED}..HEAD ^origin/main)`);
     expect(prompt).not.toContain(UNREVIEWED);
+  });
+
+  it('give QA every issue the PR resolves, and the commit its checks are from', async () => {
+    const { swarm, backend, internals, repo, rec, repoId } = await floor(true, MOVED);
+    const office = internals as unknown as QaInternals;
+    vi.spyOn(office, 'schedule').mockImplementation(() => undefined);
+    // Its branch is behind; GitHub updates it and then doesn't answer, so the checks stay the old commit's.
+    backend.prDetails = vi.fn(async (): Promise<PrDetails> => { throw new Error('HTTP 502'); })
+      .mockResolvedValueOnce({ ...details(7, MOVED), mergeState: 'BEHIND', closesIssues: [12, 13] });
+    backend.issueDetails = async (_fullName, number) => {
+      if (number === 13) throw new Error('HTTP 502');
+      return { title: `Issue ${number}`, body: `Text of ${number}` };
+    };
+    const prompt = await qaPromptFor(swarm, office, repoId, repo, rec);
+    expect(prompt).toContain(`GitHub checks on commit ${MOVED} (`);
+    expect(prompt).toContain('Linked issue #12: Issue 12\nText of 12');
+    expect(prompt).toContain("Linked issue #13: the office couldn't read it");
+    expect(prompt).toContain('Linked issue #7: Issue 7'); // its branch's
+  });
+
+  it("leave out the issue a fork's branch is named after: that number is the fork's", async () => {
+    const { swarm, backend, internals, repo, rec, repoId } = await floor(true, MOVED);
+    const office = internals as unknown as QaInternals;
+    vi.spyOn(office, 'schedule').mockImplementation(() => undefined);
+    backend.prDetails = vi.fn(async () => ({ ...details(7, MOVED), isCrossRepository: true }));
+    expect(await qaPromptFor(swarm, office, repoId, repo, rec)).not.toContain('Linked issue');
   });
 });
 

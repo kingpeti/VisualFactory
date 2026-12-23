@@ -183,6 +183,8 @@ interface LiveCli {
   /** The office session driving it; null while it waits at its prompt. */
   session: { hook(b: Record<string, unknown>): Record<string, unknown>; exited(code: number): void } | null;
   idleTimer?: NodeJS.Timeout;
+  /** It was at work when the office closed, and no session follows it again yet: still saved as busy. */
+  unfollowed?: boolean;
   /** The cloud agent's Box it runs in (absent: this computer). */
   box?: { api: BoxApi; boxId: string };
   /** Its last session's rules. */
@@ -240,23 +242,27 @@ interface CliMeta {
   guard?: string;
 }
 
-const metaOf = (live: LiveCli): CliMeta => ({ agentId: live.agentId, cli: live.cli, token: live.token, dir: live.dir, resumeId: live.resumeId, busy: !!live.session, rules: live.rules, guard: live.guard });
+const metaOf = (live: LiveCli): CliMeta => ({ agentId: live.agentId, cli: live.cli, token: live.token, dir: live.dir, resumeId: live.resumeId, busy: !!live.session || !!live.unfollowed, rules: live.rules, guard: live.guard });
 const remember = (l: LiveCli) => l.proc?.setMeta(metaOf(l));
 
+/** What is typed in its terminal, and the terminal's size, reach the CLI. */
+const connectKeys = (live: LiveCli) =>
+  live.term.bind({ write: (data) => quietly(() => live.proc?.write(data)), resize: (cols, rows) => quietly(() => live.proc?.resize(cols, rows)) });
+
 /** A CLI is running in its terminal: its output, its keys and its hooks are connected. */
-function wire(l: LiveCli, office?: OfficeTools) {
-  const p = l.proc!;
-  lives.set(l.term, l);
-  routes.set(l.token, { hook: (b) => (l.session ? l.session.hook(b) : idleHook(l, b)), office });
-  l.term.bind({ write: (d) => quietly(() => p.write(d)), resize: (c, r) => quietly(() => p.resize(c, r)) });
-  p.onData((data) => {
-    if (lives.get(l.term) === l) l.term.write(data);
+function wire(live: LiveCli, office?: OfficeTools) {
+  const pty = live.proc!;
+  lives.set(live.term, live);
+  routes.set(live.token, { hook: (body) => (live.session ? live.session.hook(body) : idleHook(live, body)), office });
+  connectKeys(live);
+  pty.onData((data) => {
+    if (lives.get(live.term) === live) live.term.write(data);
   });
-  p.onExit((code) => {
-    l.proc = null;
-    if (lives.get(l.term) !== l) return; // already replaced or closed
-    if (l.session) l.session.exited(code);
-    else endLive(l); // quit while waiting at its prompt
+  pty.onExit((code) => {
+    live.proc = null;
+    if (lives.get(live.term) !== live) return; // already replaced or closed
+    if (live.session) live.session.exited(code);
+    else endLive(live); // quit while waiting at its prompt
   });
 }
 
@@ -296,7 +302,7 @@ export async function reconnectClis(terminalFor: (agentId: string) => AgentTermi
     }
     const rules = officeRulesSchema.safeParse(meta.rules).data;
     if (meta.rules && !rules) debugLog('rules', 'dropped saved rules', { agentId: meta.agentId });
-    const live: LiveCli = { agentId: meta.agentId, cli: meta.cli, term, proc: adoptPty(heldCli), token: meta.token, dir: meta.dir, resumeId: meta.resumeId ?? null, statusLine: '🏢 cubefarm', shots: new Set(), session: null, rules, guard: meta.guard };
+    const live: LiveCli = { agentId: meta.agentId, cli: meta.cli, term, proc: adoptPty(heldCli), token: meta.token, dir: meta.dir, resumeId: meta.resumeId ?? null, statusLine: '🏢 cubefarm', shots: new Set(), session: null, unfollowed: !!meta.busy, rules, guard: meta.guard };
     wire(live);
     if ((isEnforced(live.cli, false) && !rules) || (!meta.busy && !hasGitGuard(meta.guard))) {
       // Its hooks, static rules and git guard are launch settings, which it can't take on any more: a fresh CLI goes on
@@ -348,7 +354,7 @@ export async function reconnectBoxClis(kept: KeptBoxCli[], terminalFor: (agentId
         keptCli.record(null); // gone without finishing: the office resumes or requeues its task
         return;
       }
-      const live: LiveCli = { agentId: keptCli.agentId, cli: keptCli.rec.cli, term, proc: null, token: keptCli.rec.token, dir: keptCli.rec.dir, resumeId: keptCli.rec.resumeId, statusLine: '🏢 cubefarm', shots: new Set(), session: null, box: { api: keptCli.api, boxId: keptCli.rec.boxId }, guard: keptCli.rec.guard };
+      const live: LiveCli = { agentId: keptCli.agentId, cli: keptCli.rec.cli, term, proc: null, token: keptCli.rec.token, dir: keptCli.rec.dir, resumeId: keptCli.rec.resumeId, statusLine: '🏢 cubefarm', shots: new Set(), session: null, unfollowed: keptCli.rec.busy, box: { api: keptCli.api, boxId: keptCli.rec.boxId }, guard: keptCli.rec.guard };
       const pty = boxPty(live, { api: keptCli.api, boxId: keptCli.rec.boxId, record: (rec) => keptCli.record(rec), connection: keptCli.connection }, term.cols, term.rows, readFrom(keptCli.rec));
       live.proc = pty;
       wire(live);
@@ -624,16 +630,22 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
     else close();
   };
 
-  /** A turn ended: finished, unless the CLI picks up another prompt within the grace period. */
+  /**
+   * A turn ended: finished, unless the CLI picks up another prompt within the grace period. One without the git guard
+   * is closed then, so its keys are cut: only a prompt it already had goes on. Closing it at once would lose that one,
+   * and after a restart this may be an earlier turn's end, held by the keeper or read again in a Box (readFrom).
+   */
   const turnEnded = (text: string) => {
     lastText = text;
     cb.tool(null);
     clearTimeout(finishTimer);
+    if (live && !hasGitGuard(live.guard)) term.bind(null);
     finishTimer = setTimeout(() => finish({ ok: !turnError, text: lastText, errors: turnError ? [turnError] : [] }, true), FINISH_GRACE_MS);
   };
   const busy = () => {
     begun = true;
     clearTimeout(finishTimer);
+    if (live && !done && !term.live) connectKeys(live);
   };
 
   /** The turn was interrupted from the terminal: the office treats it like Stop, and the CLI waits for the manager. */
@@ -849,7 +861,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
     clearTimeout(live.idleTimer);
     term.releaseIdle = null;
     live.session = { hook, exited };
-    Object.assign(live, { statusLine, rules });
+    Object.assign(live, { statusLine, rules, unfollowed: false });
     remember(live);
     if (live.resumeId) cb.sessionId(live.resumeId);
     if (opts.typed || opts.reattach) busy(); // typed at the prompt, or still at it after a restart: already running

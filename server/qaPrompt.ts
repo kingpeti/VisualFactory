@@ -27,17 +27,18 @@ export function qaInstructions(i: QaPromptInput): QaInstructions {
   return { checks: checksLine(i), testStep: testStep(i.checks !== 'none'), retest: retest(i) };
 }
 
-function checksLine(i: QaPromptInput): string {
+function checksLine(input: QaPromptInput): string {
   const names = (list: string[]) => list.join(', ') || 'unnamed';
   const state =
-    i.checks === 'passing'
-      ? `passing (${names(i.checkNames)})`
-      : i.checks === 'failing'
-        ? `failing: ${names(i.failedChecks)}${i.pendingChecks.length ? `; still running: ${i.pendingChecks.join(', ')}` : ''}`
-        : i.checks === 'pending'
-          ? `pending: ${names(i.pendingChecks)}`
+    input.checks === 'passing'
+      ? `passing (${names(input.checkNames)})`
+      : input.checks === 'failing'
+        ? `failing: ${names(input.failedChecks)}${input.pendingChecks.length ? `; still running: ${input.pendingChecks.join(', ')}` : ''}`
+        : input.checks === 'pending'
+          ? `pending: ${names(input.pendingChecks)}`
           : 'none';
-  return `GitHub checks right now: ${state}`;
+  // The branch can move between the office's look at GitHub and the checkout.
+  return `GitHub checks on commit ${input.headSha.slice(0, 7)} (still pending for you if your HEAD is another one): ${state}`;
 }
 
 function testStep(hasChecks: boolean): string {
@@ -73,8 +74,12 @@ function retest(input: QaPromptInput): string {
   return '';
 }
 
-/** The issue a PR closes, for QA's task: they can't look it up, so one the office couldn't read is named as such. */
-export function linkedIssueText(issueNumber: number | null, issue: { title: string; body: string } | null): string {
-  if (issue) return `\nLinked issue: ${issue.title}\n${issue.body.trim() || '(no description)'}`;
-  return issueNumber ? `\nLinked issue: #${issueNumber}, which the office couldn't read just now: go by the PR description, and say so in your report.` : '';
+/** The issues a PR closes, for QA's task: they can't look them up, so one the office couldn't read is named as such. */
+export function linkedIssuesText(issues: { number: number; issue: { title: string; body: string } | null }[]): string {
+  return issues
+    .map(({ number, issue }) =>
+      issue
+        ? `\nLinked issue #${number}: ${issue.title}\n${issue.body.trim() || '(no description)'}`
+        : `\nLinked issue #${number}: the office couldn't read it just now. Go by the PR description, and say so in your report.`)
+    .join('\n');
 }

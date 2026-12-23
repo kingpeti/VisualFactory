@@ -1,8 +1,19 @@
 import { describe, expect, it } from 'vitest';
-import { demoDeniedPush, demoGrow, demoPastWeek, demoShrink, demoTeam, demoUsage, fixPromptPull, type DemoFloor } from './demo.ts';
+import { demoDeniedPush, demoGrow, demoPastWeek, demoShrink, demoTeam, demoUsage, fixPromptPull, qaPromptChecks, type DemoFloor } from './demo.ts';
 import { guardMessage } from './gitGuard.ts';
 import { KEEP_MS, opsView, startOfDay } from './metrics.ts';
 import { checkToolCalls, denialLine, sessionRules } from './officeRules.ts';
+import { qaInstructions } from './qaPrompt.ts';
+
+describe('qaPromptChecks', () => {
+  it('reads the checks line as a QA task words it', () => {
+    const { checks } = qaInstructions({
+      headSha: 'abc1234', checks: 'passing', checkNames: ['e2e'], failedChecks: [], pendingChecks: [], round: 1, fixReason: null, lastTestedSha: null, summary: null, fixInstructions: null, defaultBranch: 'main',
+    });
+    expect(checks).toContain('passing (e2e)');
+    expect(qaPromptChecks(`Please QA pull request #9: Add dark mode\n${checks}\n\nPR description:`)).toBe(checks);
+  });
+});
 
 describe('fixPromptPull', () => {
   it('reads the PR from a pre-QA conflict prompt, which starts with a capital P', () => {

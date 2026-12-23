@@ -188,14 +188,24 @@ describe('a Claude Code session in a terminal', () => {
     const terminal = new AgentTerminal();
     keeper.kept = [keptCli({ rules: rulesFor('issue'), busy: true })];
     expect(await reconnectClis(() => terminal)).toMatchObject([{ agentId: 'agent-1', busy: true }]);
+    expect(keeper.adoptedMeta).toMatchObject({ busy: true }); // or an office that stops again right now would close it
     vi.useFakeTimers();
     const cb = callbacks();
     start(terminal, cb, { reattach: true, keepAlive: true, resumeSessionId: 'session-1' });
     expect(keeper.killed).toBe(0);
-    handleHook('kept', { hook_event_name: 'Stop', last_assistant_message: 'done' });
+    // A prompt it already had, or an earlier turn's end the keeper held through the restart: it goes on.
+    handleHook('kept', { hook_event_name: 'Stop', last_assistant_message: 'the turn before' });
+    expect(terminal.live).toBe(false); // and takes no other one
+    handleHook('kept', { hook_event_name: 'UserPromptSubmit', prompt: 'one more thing' });
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(cb.finished).toHaveBeenCalledWith(expect.objectContaining({ ok: true }));
+    expect(keeper.killed).toBe(0);
+
+    handleHook('kept', { hook_event_name: 'Stop', last_assistant_message: 'done' });
+    expect(terminal.live).toBe(false);
+    await vi.advanceTimersByTimeAsync(60_000);
     expect(keeper.killed).toBe(1);
+    expect(cb.finished).toHaveBeenCalledOnce();
+    expect(cb.finished).toHaveBeenCalledWith(expect.objectContaining({ ok: true, text: 'done' }));
   });
 
   it('of another kind is taken back at work, its conversation known or not', async () => {
@@ -250,6 +260,7 @@ describe("a cloud agent's CLI from before the git guard", () => {
     const cloud = cloudCli({ busy: true, guard });
     const terminal = new AgentTerminal();
     expect(await reconnectBoxClis([cloud.kept], () => terminal)).toMatchObject([{ agentId: 'agent-1', busy: true }]);
+    expect(cloud.record).toHaveBeenLastCalledWith(expect.objectContaining({ busy: true }));
     vi.useFakeTimers();
     const cb = callbacks();
     start(terminal, cb, { reattach: true, keepAlive: true, resumeSessionId: 'session-1' });
@@ -259,5 +270,26 @@ describe("a cloud agent's CLI from before the git guard", () => {
     expect(cb.finished).toHaveBeenCalledWith(expect.objectContaining({ ok: true }));
     expect(cloud.killed()).toBe(stopped);
     void terminal.releaseIdle?.();
+  });
+
+  it("takes no keys after its turn, and goes on when that was an earlier turn's end read again", async () => {
+    const cloud = cloudCli({ busy: true });
+    const terminal = new AgentTerminal();
+    await reconnectBoxClis([cloud.kept], () => terminal);
+    vi.useFakeTimers();
+    const cb = callbacks();
+    start(terminal, cb, { reattach: true, keepAlive: true, resumeSessionId: 'session-1' });
+    handleHook('cloud', { hook_event_name: 'Stop', last_assistant_message: 'the turn before' });
+    expect(terminal.live).toBe(false);
+    handleHook('cloud', { hook_event_name: 'UserPromptSubmit', prompt: 'QA sent this back' });
+    expect(terminal.live).toBe(true);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(cb.finished).not.toHaveBeenCalled();
+    expect(cloud.killed()).toBe(false);
+
+    handleHook('cloud', { hook_event_name: 'Stop', last_assistant_message: 'done' });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(cb.finished).toHaveBeenCalledWith(expect.objectContaining({ ok: true, text: 'done' }));
+    expect(cloud.killed()).toBe(true);
   });
 });

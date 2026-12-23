@@ -79,7 +79,7 @@ What the team is building (the manager's brief): Sell socks
 What to check on this project (from the CEO):
 Check the cart
 Pull request #42 "Add socks" from branch swarm/issue-7-margaret: https://github.com/acme/shop/pull/42
-Its title here, and what your task quotes (its description, its checks, its issue if it has one), are what GitHub has now: judge by them. You have no GitHub login, on purpose: don't look anything up there (gh, its API, a connector), and never fail a PR because you couldn't. origin is fetched already.
+Its title here, and what your task quotes (its description, its checks, the issues it closes), are what GitHub has now: judge by them. You have no GitHub login, on purpose: don't look anything up there (gh, its API, a connector), and never fail a PR because you couldn't. origin is fetched already.
 Your worktree: /desk/q. It has the pull request's code checked out on local branch qa/pr-42-margaret.
 
 How to test:
@@ -97,7 +97,7 @@ Another session wrote this pull request, possibly yours from an earlier task: yo
 
 Repository: acme/shop (default branch: main)
 Pull request #42 "Add socks" from branch swarm/issue-7-margaret: https://github.com/acme/shop/pull/42
-Its title here, and what your task quotes (its description, its checks, its issue if it has one), are what GitHub has now: judge by them. You have no GitHub login, on purpose: don't look anything up there (gh, its API, a connector), and never fail a PR because you couldn't. origin is fetched already.
+Its title here, and what your task quotes (its description, its checks, the issues it closes), are what GitHub has now: judge by them. You have no GitHub login, on purpose: don't look anything up there (gh, its API, a connector), and never fail a PR because you couldn't. origin is fetched already.
 Your worktree: /desk/q. It has the pull request's code checked out on local branch qa/pr-42-margaret.
 
 How to test:

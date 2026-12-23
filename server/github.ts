@@ -66,6 +66,15 @@ export async function listIssues(fullName: string): Promise<IssueInfo[]> {
     .sort((a, b) => a.number - b.number);
 }
 
+interface IssueReference {
+  number: number;
+  url: string;
+}
+
+/** The issues of the PR's own repository it closes: GitHub lists other repositories' too, whose numbers mean others here. */
+export const ownIssues = (prUrl: string, references: IssueReference[] | null): number[] =>
+  (references ?? []).filter(({ url }) => url.startsWith(prUrl.replace(/pull\/\d+$/, 'issues/'))).map(({ number }) => number);
+
 interface RawPull {
   number: number;
   title: string;
@@ -75,7 +84,7 @@ interface RawPull {
   isDraft: boolean;
   mergeable: string;
   reviewDecision: string | null;
-  closingIssuesReferences: { number: number }[] | null;
+  closingIssuesReferences: IssueReference[] | null;
   createdAt: string;
   mergedAt: string | null;
   additions: number;
@@ -128,7 +137,7 @@ function toPull(p: RawPull): PullInfo {
     isDraft: p.isDraft,
     mergeable: p.mergeable,
     reviewDecision: p.reviewDecision || null,
-    closesIssues: (p.closingIssuesReferences ?? []).map((r) => r.number),
+    closesIssues: ownIssues(p.url, p.closingIssuesReferences),
     createdAt: p.createdAt,
     mergedAt: p.mergedAt,
     additions: p.additions,
@@ -269,7 +278,7 @@ export async function prDetails(fullName: string, number: number): Promise<PrDet
     headRefName: string;
     headRefOid: string;
     isCrossRepository: boolean;
-    closingIssuesReferences: { number: number }[] | null;
+    closingIssuesReferences: IssueReference[] | null;
     state: PrDetails['state'];
     mergeable: string;
     mergeStateStatus: string;
@@ -284,7 +293,7 @@ export async function prDetails(fullName: string, number: number): Promise<PrDet
     headRefName: raw.headRefName,
     headSha: raw.headRefOid,
     isCrossRepository: raw.isCrossRepository,
-    closesIssues: (raw.closingIssuesReferences ?? []).map((r) => r.number),
+    closesIssues: ownIssues(raw.url, raw.closingIssuesReferences),
     state: raw.state,
     mergeable: raw.mergeable,
     mergeState: raw.mergeStateStatus || 'UNKNOWN',

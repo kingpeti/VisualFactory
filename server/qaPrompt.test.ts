@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { linkedIssueText, qaInstructions, type QaPromptInput } from './qaPrompt.ts';
+import { linkedIssuesText, qaInstructions, type QaPromptInput } from './qaPrompt.ts';
 
 const OLD = 'a'.repeat(40);
 const HEAD = 'b'.repeat(40);
@@ -34,32 +34,32 @@ describe('manager-requested refinement QA', () => {
 describe('qaInstructions: GitHub checks', () => {
   it('passing: names them and says not to re-run what they cover', () => {
     const qa = qaInstructions(input());
-    expect(qa.checks).toBe('GitHub checks right now: passing (check (ubuntu-latest), e2e)');
+    expect(qa.checks).toBe('GitHub checks on commit bbbbbbb (still pending for you if your HEAD is another one): passing (check (ubuntu-latest), e2e)');
     expect(qa.testStep).toContain("don't re-run that locally");
     expect(qa.testStep).not.toContain('test suite');
   });
 
   it('failing: lists the failing checks and asks for them as findings', () => {
     const qa = qaInstructions(input({ checks: 'failing', failedChecks: ['e2e', 'lint'] }));
-    expect(qa.checks).toBe('GitHub checks right now: failing: e2e, lint');
+    expect(qa.checks).toBe('GitHub checks on commit bbbbbbb (still pending for you if your HEAD is another one): failing: e2e, lint');
     expect(qa.testStep).toContain('A failing check is a finding');
   });
 
   it('failing while others still run: says which are still running', () => {
     expect(qaInstructions(input({ checks: 'failing', failedChecks: ['e2e'], pendingChecks: ['check (macos-latest)'] })).checks).toBe(
-      'GitHub checks right now: failing: e2e; still running: check (macos-latest)',
+      'GitHub checks on commit bbbbbbb (still pending for you if your HEAD is another one): failing: e2e; still running: check (macos-latest)',
     );
   });
 
   it('pending: lists what is still running and still trusts the checks', () => {
     const qa = qaInstructions(input({ checks: 'pending', pendingChecks: ['check (macos-latest)'] }));
-    expect(qa.checks).toBe('GitHub checks right now: pending: check (macos-latest)');
+    expect(qa.checks).toBe('GitHub checks on commit bbbbbbb (still pending for you if your HEAD is another one): pending: check (macos-latest)');
     expect(qa.testStep).not.toBe(TODAYS_STEP);
   });
 
   it('no checks: keeps the full local run', () => {
     const qa = qaInstructions(input({ checks: 'none', checkNames: [] }));
-    expect(qa.checks).toBe('GitHub checks right now: none');
+    expect(qa.checks).toBe('GitHub checks on commit bbbbbbb (still pending for you if your HEAD is another one): none');
     expect(qa.testStep).toBe(TODAYS_STEP);
   });
 });
@@ -135,11 +135,20 @@ describe('qaInstructions: re-tests', () => {
   });
 });
 
-describe('linkedIssueText', () => {
-  it('quotes the issue, and names one the office could not read', () => {
-    expect(linkedIssueText(7, { title: 'Add a login page', body: ' With a form. ' })).toBe('\nLinked issue: Add a login page\nWith a form.');
-    expect(linkedIssueText(7, { title: 'Add a login page', body: '' })).toContain('(no description)');
-    expect(linkedIssueText(7, null)).toContain("#7, which the office couldn't read");
-    expect(linkedIssueText(null, null)).toBe('');
+describe('linkedIssuesText', () => {
+  it('quotes every issue, and names one the office could not read', () => {
+    expect(linkedIssuesText([])).toBe('');
+    expect(linkedIssuesText([
+      { number: 7, issue: { title: 'Add a login page', body: ' With a form. ' } },
+      { number: 8, issue: { title: 'Say why it failed', body: '' } },
+      { number: 9, issue: null },
+    ])).toBe(`
+Linked issue #7: Add a login page
+With a form.
+
+Linked issue #8: Say why it failed
+(no description)
+
+Linked issue #9: the office couldn't read it just now. Go by the PR description, and say so in your report.`);
   });
 });

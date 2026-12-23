@@ -259,6 +259,9 @@ function issueScript(opts: SessionOptions, cb: SessionCallbacks, issueNumber: nu
   ];
 }
 
+/** The checks line of a QA task (qaPrompt.ts). */
+export const qaPromptChecks = (prompt: string): string => prompt.match(/^GitHub checks on .*$/m)?.[0] ?? 'GitHub checks: none';
+
 function qaScript(cb: SessionCallbacks, pr: number, title: string, round: number, checks: string): Step[] {
   const port = 5600 + (pr % 50);
   const hue = (pr * 41) % 360;
@@ -356,7 +359,7 @@ function fakeSession(opts: SessionOptions, cb: SessionCallbacks, fullName: strin
     { kind: 'system', text: `✻ Claude Code (demo) · ${opts.model} · ${opts.effort} effort` },
     { kind: 'system', text: `  cwd ${opts.cwd}` },
   ];
-  const checks = opts.prompt.match(/^GitHub checks right now: .*$/m)?.[0] ?? 'GitHub checks right now: none';
+  const checks = qaPromptChecks(opts.prompt);
   const body = kind === 'qa' ? qaScript(cb, number, title, round, checks) : kind === 'fix' ? fixScript(number, pushes, nudged) : issueScript(opts, cb, number, title);
   const script = [header, ...body];
 
