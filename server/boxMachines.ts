@@ -23,6 +23,7 @@ import {
   signInOutcome,
   signOutScript,
   sq,
+  headScript,
   sweepScript,
   TMUX_CONF,
   worktreesScript,
@@ -198,6 +199,12 @@ export class BoxMachines implements MachineProvider {
     for (const l of lines.slice(0, -1)) if (/stale git lock|rebuilt/.test(l)) note?.(l.trim());
     await api.run(id, `node ${sq(`${BOX_BIN}/seed-claude.cjs`)} ${sq(boxDeskDir(fullName))}`);
     return boxDeskDir(fullName);
+  }
+
+  async head(machine: string, fullName: string): Promise<string> {
+    const answer = await this.api().run(await this.ensure(machine), headScript(fullName), { timeoutMs: 60_000 });
+    if (answer.code !== 0) throw failure(`Couldn't read the commit on ${fullName}'s desk`, answer.output, this.deps.secrets());
+    return answer.output.trim();
   }
 
   /** Fresh read-only copies of the floor's linked repos; their paths in the Box (never fails the task). */

@@ -35,7 +35,7 @@ process.env.GIT_CONFIG_GLOBAL = gitConfig;
 
 const { git } = await import('./exec.ts');
 const { HOME_DIR, WORKSPACE_ROOT } = await import('./config.ts');
-const { branchHolder, byCommandLength, diffPathspecs, deskDir, fileList, leftoversInDesk, leftoversToPrune, listMachines, machineDesk, mainDir, overwrittenPaths, parseWorktrees, planSweep, porcelainPaths, prepareDesk, prepareMachineDesk, publishPatch, removeDesk, removeMachine, saveLeftoverPatch, setLocalPath, survivors, sweepDesks, sweepMachine, syncMain: sync, trimDesk } =
+const { branchHolder, byCommandLength, diffPathspecs, deskDir, fileList, leftoversInDesk, leftoversToPrune, listMachines, machineHead, machineDesk, mainDir, overwrittenPaths, parseWorktrees, planSweep, porcelainPaths, prepareDesk, prepareMachineDesk, publishPatch, removeDesk, removeMachine, saveLeftoverPatch, setLocalPath, survivors, sweepDesks, sweepMachine, syncMain: sync, trimDesk } =
   await import('./workspace.ts');
 // Most tests only care about the status line.
 const syncMain = async (...args: Parameters<typeof sync>) => (await sync(...args))?.status ?? null;
@@ -1247,6 +1247,7 @@ describe("agents' machines", { timeout: 60_000 }, () => {
     expect(desk).toBe(machineDesk('ada00001', r.fullName));
     expect(await git(['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: desk })).toBe('swarm/issue-1-ada');
     expect(await head(desk)).toBe(await originMain(r.dir));
+    expect(await machineHead('ada00001', r.fullName)).toBe(await originMain(r.dir));
     expect(await worktrees(r.dir)).toEqual(await realPaths([r.dir])); // the floor's checkout knows nothing of it
     expect(await git(['remote', 'get-url', 'origin'], { cwd: desk })).toBe(await git(['remote', 'get-url', 'origin'], { cwd: r.dir }));
     // borrowed objects are copied, not linked: the clone stands on its own

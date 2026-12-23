@@ -195,7 +195,7 @@ interface QaRecord extends Omit<QaView, 'ceoLooking'> {
 }
 
 /** The PR work a desk is being set up for. author: the PR's author before a fix was handed out (restored if it can't start). */
-type PrepJob = { rec: QaRecord; task: 'qa' } | { rec: QaRecord; task: 'fix'; author: string | null };
+type PrepJob = { rec: QaRecord; task: 'qa'; queuedAt: number } | { rec: QaRecord; task: 'fix'; author: string | null };
 const prepKey = (repoId: string, prNumber: number, task: PrepJob['task']) => `${repoId}#${prNumber}:${task}`;
 /** Issues of one PR quoted in QA's task; the others are named only. */
 const QA_ISSUES_QUOTED = 10;
@@ -248,6 +248,7 @@ interface Shot {
 }
 
 interface AgentRuntime {
+  run?: number; // tasks they began since the office started: tells a task let go from the one after it
   log: LogLine[];
   session: SessionHandle | null;
   currentTool: string | null;
@@ -2950,6 +2951,7 @@ export class Swarm {
 
   private beginTask(a: PersistedAgent, patch: Partial<PersistedAgent>, banner: string, preparing: string) {
     const rt = this.agentRt.get(a.id)!;
+    rt.run = (rt.run ?? 0) + 1;
     this.dropping.delete(a.id);
     Object.assign(a, {
       status: 'preparing' as AgentStatus,
@@ -2973,8 +2975,34 @@ export class Swarm {
     this.save();
   }
 
-  /** job: the PR fix or QA run this desk is for; if the desk can't be set up, the PR pays for it, not the agent. */
-  private async prepare(a: PersistedAgent, repo: PersistedRepo, base: { pr?: number }, branch: string, job?: PrepJob): Promise<{ cwd: string; deps: DepsOutcome } | null> {
+  /** Which of the agent's tasks this is, counted since the office started (beginTask). */
+  private runOf(agent: PersistedAgent) {
+    return this.agentRt.get(agent.id)?.run;
+  }
+
+  /**
+   * That task is still being set up. The agent may have been stopped meanwhile, or stopped and given another task, which is
+   * being set up as well.
+   */
+  private underWay(agent: PersistedAgent, run: number | undefined) {
+    return agent.status === 'preparing' && this.runOf(agent) === run;
+  }
+
+  /** A PR's fix or QA run that ends before its session starts. The PR goes back in line, unless a newer run has it. */
+  private giveUpRun(agent: PersistedAgent, run: number | undefined, { rec, task }: PrepJob): void {
+    const held = task === 'qa' ? rec.status === 'testing' && rec.qaAgentId === agent.id : rec.status === 'fixing' && rec.devAgentId === agent.id;
+    const newer = this.runOf(agent) !== run && agent.task === task && agent.prNumber === rec.prNumber;
+    if (this.state.qa.includes(rec) && held && !newer) this.setQa(rec, task === 'qa' ? { status: 'queued', qaAgentId: null } : { status: 'failed' });
+    this.abandoned(agent);
+  }
+
+  /**
+   * job: the PR fix or QA run this desk is for; if the desk can't be set up, the PR pays for it, not the agent.
+   * base.head: the commit the desk has to be on. The branch may have moved since the office looked (GitHub updates one in
+   * its own time, say), and then this desk is no good: the PR is handed out again, with its new commit.
+   */
+  private async prepare(a: PersistedAgent, repo: PersistedRepo, base: { pr?: number; head?: string }, branch: string, job?: PrepJob): Promise<{ cwd: string; deps: DepsOutcome } | null> {
+    const run = this.runOf(a);
     try {
       if (this.repoRt.get(repo.id)?.cloneStatus !== 'ready') await this.cloneRepo(repo.id);
       const note = (text: string) => this.appendLog(a, [{ kind: 'system', text }]);
@@ -2983,13 +3011,15 @@ export class Swarm {
         prepare: () => this.machinesFor(a).prepareDesk(this.machineOf(a), repo.fullName, { defaultBranch: repo.defaultBranch, pr: base.pr }, branch, note),
       });
       this.deskAlerts.delete(a.id);
-      if (job?.task === 'fix') this.prepStrikes.delete(prepKey(repo.id, job.rec.prNumber, 'fix')); // QA's desk isn't good yet (runQa)
-      if (a.status !== 'preparing') return this.abandoned(a); // stopped or fired while preparing, or its issue or PR closed
+      const head = base.head && (await this.machinesFor(a).head(this.machineOf(a), repo.fullName));
+      if (head !== base.head) throw new Error(`the desk is at commit ${head?.slice(0, 7)} instead of ${base.head?.slice(0, 7)}: the PR moved meanwhile`);
+      if (job) this.prepStrikes.delete(prepKey(repo.id, job.rec.prNumber, job.task));
+      if (!this.underWay(a, run)) return this.abandoned(a); // stopped or fired while preparing, or its issue or PR closed
       // Outside the repo's git lock, so other desks keep checking out meanwhile. A failed install never fails the task.
       const deps = await this.installDeps(a, cwd, repo);
-      return a.status === 'preparing' ? { cwd, deps } : this.abandoned(a);
+      return this.underWay(a, run) ? { cwd, deps } : this.abandoned(a);
     } catch (err) {
-      if (a.status !== 'preparing') return this.abandoned(a);
+      if (!this.underWay(a, run)) return this.abandoned(a);
       // Upstash refusing or unreachable is the cloud's trouble, not the PR's: it goes back in line without a strike.
       const cloud = err instanceof CloudError;
       if (job && !cloud) {
@@ -2997,7 +3027,7 @@ export class Swarm {
         return null;
       }
       if (job) {
-        if (this.state.qa.includes(job.rec)) this.setQa(job.rec, job.task === 'fix' ? { status: 'failed', devAgentId: job.author } : { status: 'queued', qaAgentId: null });
+        if (this.state.qa.includes(job.rec)) this.setQa(job.rec, job.task === 'fix' ? { status: 'failed', devAgentId: job.author } : { status: 'queued', qaAgentId: null, updatedAt: job.queuedAt });
         this.clearTask(a);
       }
       a.status = 'error';
@@ -3033,7 +3063,7 @@ export class Swarm {
     this.prepStrikes.set(key, step.strikes);
     const needsHuman = step.next === 'needs-human';
     this.setQa(rec, {
-      ...(task === 'fix' ? { status: needsHuman ? 'needs-human' : 'failed', devAgentId: job.author } : { status: needsHuman ? 'needs-human' : 'queued', qaAgentId: null }),
+      ...(task === 'fix' ? { status: needsHuman ? 'needs-human' : 'failed', devAgentId: job.author } : needsHuman ? { status: 'needs-human', qaAgentId: null } : { status: 'queued', qaAgentId: null, updatedAt: job.queuedAt }), // a tester's PR keeps its place in line
       sessionFailures: step.sessionFailures,
       ...(needsHuman ? { mergeNote: "its desk couldn't be set up", stuckWhy: "its desk couldn't be set up", escalated: true } : {}), // no CEO tool fixes a desk: straight to the manager
     });
@@ -3082,9 +3112,10 @@ export class Swarm {
       `Issue #${issue.number}: ${issue.title}`,
       `Preparing worktree on ${branch}…`,
     );
+    const run = this.runOf(a);
     // GitHub's word, not the last sync's: an issue closed since then isn't started.
     const live = await this.backend.issueState(repo.fullName, issue.number).catch(() => null);
-    if (a.status !== 'preparing') return void this.abandoned(a);
+    if (!this.underWay(a, run)) return void this.abandoned(a);
     const rt = this.repoRt.get(repo.id);
     if (rt && !stillOpen({ kind: 'issue', number: issue.number }, this.floorState(rt), live)) {
       this.appendLog(a, [{ kind: 'system', text: `Issue #${issue.number} is closed; nothing to do.` }]);
@@ -3490,7 +3521,7 @@ export class Swarm {
 
   private async runQa(a: PersistedAgent, repo: PersistedRepo, rec: QaRecord) {
     const branch = qaBranch(rec.prNumber, slugify(a.name));
-    const queuedAt = rec.updatedAt;
+    const job: PrepJob = { rec, task: 'qa', queuedAt: rec.updatedAt };
     this.qaWaits.set(`${repo.id}#${rec.prNumber}`, Date.now() - rec.updatedAt); // queued since its last change
     this.setQa(rec, { status: 'testing', qaAgentId: a.id });
     this.beginTask(
@@ -3499,24 +3530,22 @@ export class Swarm {
       `QA · PR #${rec.prNumber} · round ${rec.round}`,
       `Checking out PR #${rec.prNumber}…`,
     );
+    const run = this.runOf(a);
+    const stopped = () => this.giveUpRun(a, run, job);
 
     let pr: PrDetails;
     let issues: Parameters<typeof linkedIssuesText>[0];
-    // Stopped meanwhile, by the manager or because the PR closed (then its record has left QA already).
-    const stopped = () => {
-      if (this.state.qa.includes(rec) && rec.status === 'testing') this.setQa(rec, { status: 'queued', qaAgentId: null });
-      return void this.abandoned(a);
-    };
     try {
       pr = await this.backend.prDetails(repo.fullName, rec.prNumber);
       const resolved = issuesResolvedBy(pr);
       // The office's own PR that names no issue at all: only the record knows it.
       if (!resolved.length && rec.issueNumber && rec.devAgentId && !pr.isCrossRepository) resolved.push(rec.issueNumber);
       issues = await Promise.all(resolved.map(async (number, index) => ({ number, issue: index < QA_ISSUES_QUOTED ? await this.backend.issueDetails(repo.fullName, number).catch(() => null) : null })));
+      if (!this.underWay(a, run)) return stopped();
       Object.assign(a, { issueTitle: pr.title, prUrl: pr.url });
       this.emitAgent(a);
     } catch (err) {
-      if (a.status !== 'preparing') return stopped();
+      if (!this.underWay(a, run)) return stopped();
       a.status = 'error';
       a.endedAt = Date.now();
       a.lastError = (err as Error).message;
@@ -3525,16 +3554,13 @@ export class Swarm {
       this.emitAgent(a);
       return;
     }
-    if (a.status !== 'preparing') return stopped();
-    const closed = (seen: PrDetails) => {
-      if (seen.state === 'OPEN') return false;
-      this.appendLog(a, [{ kind: 'system', text: `PR #${seen.number} is ${seen.state.toLowerCase()}; nothing to test.` }]);
+    if (pr.state !== 'OPEN') {
+      this.appendLog(a, [{ kind: 'system', text: `PR #${pr.number} is ${pr.state.toLowerCase()}; nothing to test.` }]);
       this.clearTask(a);
       this.dropRecord(repo, rec.prNumber);
-      this.learnPull(repo, seen, seen.state);
-      return true;
-    };
-    if (closed(pr)) return;
+      this.learnPull(repo, pr, pr.state);
+      return;
+    }
     // QA never spends a session on a stale branch: a conflict goes to the developer first, a branch behind is updated.
     const gate = qaGate(pr, rec, repo.autoMerge);
     if (gate.do === 'send-back') {
@@ -3557,29 +3583,13 @@ export class Swarm {
       } catch (err) {
         this.appendLog(a, [{ kind: 'system', text: `  ⎿ GitHub couldn't update it (${oneLine(err)}); testing it as it is.` }]);
       }
+      if (!this.underWay(a, run)) return stopped();
     }
 
-    const job = { rec, task: 'qa' as const };
-    const desk = await this.prepare(a, repo, { pr: rec.prNumber }, branch, job);
-    if (!desk) {
-      if (this.state.qa.includes(rec) && rec.status === 'testing') this.setQa(rec, { status: 'queued', qaAgentId: null });
-      return;
-    }
+    // What QA signs off, and the checks in its task, are those of the commit on its desk.
+    const desk = await this.prepare(a, repo, { pr: rec.prNumber, head: pr.headSha }, branch, job);
+    if (!desk) return stopped();
     const { cwd } = desk;
-    // QA can't look GitHub's checks up, so it gets the ones of the commit on its desk: a branch that moved meanwhile (GitHub
-    // updates one in its own time) starts over, and one nobody can tell of counts as a desk that couldn't be set up.
-    const latest = await this.backend.prDetails(repo.fullName, rec.prNumber).catch(() => null);
-    if (a.status !== 'preparing') return stopped();
-    if (!latest) return this.jobDeskFailed(a, repo, job, `GitHub didn't say whether PR #${pr.number} moved during the checkout`);
-    if (closed(latest)) return;
-    this.prepStrikes.delete(prepKey(repo.id, rec.prNumber, 'qa')); // GitHub answered
-    if (latest.headSha !== pr.headSha) {
-      this.appendLog(a, [{ kind: 'system', text: `PR #${pr.number} got new commits during the checkout; starting over with them.` }]);
-      this.clearTask(a);
-      this.setQa(rec, { status: 'queued', qaAgentId: null, updatedAt: queuedAt }); // keeps its place in line
-      setTimeout(() => this.schedule(), 200);
-      return;
-    }
     const lastTestedSha = rec.testedSha;
     rec.testedSha = pr.headSha;
 
@@ -3769,12 +3779,11 @@ export class Swarm {
       rec.fixReason === 'manager' ? `Manager-requested changes on PR #${rec.prNumber}` : rec.fixReason === 'conflict' ? `Resolving conflicts on PR #${rec.prNumber}` : rec.fixReason === 'checks' ? `Fixing checks on PR #${rec.prNumber}` : `Fixing PR #${rec.prNumber} after QA round ${rec.round}`,
       `Checking out PR #${rec.prNumber}…`,
     );
+    const job: PrepJob = { rec, task: 'fix', author };
+    const run = this.runOf(dev);
     // GitHub's word, not the last sync's: a PR closed or merged since then gets no fix.
     const live = await this.backend.prDetails(repo.fullName, rec.prNumber).catch(() => null);
-    if (dev.status !== 'preparing') {
-      if (this.state.qa.includes(rec) && rec.status === 'fixing') this.setQa(rec, { status: 'failed' });
-      return void this.abandoned(dev);
-    }
+    if (!this.underWay(dev, run)) return this.giveUpRun(dev, run, job);
     if (live && live.state !== 'OPEN') {
       this.appendLog(dev, [{ kind: 'system', text: `PR #${rec.prNumber} is ${live.state.toLowerCase()}; nothing to fix.` }]);
       this.clearTask(dev);
@@ -3782,17 +3791,15 @@ export class Swarm {
       this.learnPull(repo, live, live.state);
       return;
     }
-    const desk = await this.prepare(dev, repo, { pr: rec.prNumber }, headRef, { rec, task: 'fix', author });
-    if (!desk) {
-      if (this.state.qa.includes(rec) && rec.status === 'fixing') this.setQa(rec, { status: 'failed' });
-      return;
-    }
+    const desk = await this.prepare(dev, repo, { pr: rec.prNumber }, headRef, job);
+    if (!desk) return this.giveUpRun(dev, run, job);
     const { cwd } = desk;
     const failed = rec.checks.filter((c) => c.result === 'fail');
     const takeover = original ? '' : ' A teammate wrote it, so read the PR and the linked issue first.';
     const push = `push to the same branch: git push origin HEAD:${headRef}`;
     const runId = rec.fixReason === 'checks' ? failedRunId(rec.fixInstructions) : null;
     const runLog = runId ? logTail(await this.backend.failedRunLog(repo.fullName, runId).catch(() => '')) : '';
+    if (!this.underWay(dev, run)) return this.giveUpRun(dev, run, job);
     // A conflict QA never passed (it failed the last round) goes out as a QA fix: its instructions add the merge.
     const mergeFix =
       rec.fixReason === 'conflict' && (rec.preQa || rec.passedSha)
@@ -5017,14 +5024,25 @@ export class Swarm {
 
   /**
    * A session about to start in a desk folder that's gone: the desk is set up again first, on the same branch (at the
-   * PR's head when there is one). Null when it couldn't be (prepare() said why) or the agent was stopped meanwhile.
+   * PR's head when there is one). Null when it couldn't be (prepare() said why) or the agent was stopped meanwhile. A
+   * tester's has to be at the commit their task is about: otherwise the PR goes back in line, to be tested anew.
    */
   private async restoreDesk(a: PersistedAgent, repo: PersistedRepo): Promise<string | null> {
+    const rt = this.agentRt.get(a.id);
+    if (rt) rt.run = (rt.run ?? 0) + 1; // set up like a new task's
+    const run = this.runOf(a);
     a.status = 'preparing';
     this.appendLog(a, [{ kind: 'system', text: 'Their desk folder is gone, so it is set up again first.' }]);
     this.emitAgent(a);
-    const desk = await this.prepare(a, repo, { pr: a.prNumber ?? undefined }, a.branch ?? `swarm/desk-${this.agentSlug(a)}`);
-    return desk?.cwd ?? null;
+    const rec = a.task === 'qa' ? this.state.qa.find((record) => record.repoId === repo.id && record.prNumber === a.prNumber && record.status === 'testing' && record.qaAgentId === a.id) : undefined;
+    const job: PrepJob | undefined = rec && { rec, task: 'qa', queuedAt: rec.updatedAt };
+    const desk = await this.prepare(a, repo, { pr: a.prNumber ?? undefined, head: rec?.testedSha ?? undefined }, a.branch ?? `swarm/desk-${this.agentSlug(a)}`, job);
+    if (desk) return desk.cwd;
+    if (job) {
+      this.giveUpRun(a, run, job);
+      if (job.rec.status === 'queued') job.rec.testedSha = null; // nobody finished testing it, so the next one starts from the last pass
+    }
+    return null;
   }
 
   /** When an agent's session last showed signs of life. Claude Code reports every step; other CLIs may only report a turn's end, so their terminal output counts too. */

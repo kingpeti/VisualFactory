@@ -641,6 +641,8 @@ export function createDemoBackend(scale: DemoScale | null = null): Backend {
   restoreNumbers();
   // Tie each fake session back to its repo via the desk directory name.
   const deskRepo = new Map<string, string>();
+  const deskHeads = new Map<string, string>(); // a machine's desk -> the commit it is on
+  const headOf: HeadOf = (fullName, pr) => repos.get(fullName)?.pulls.find(({ number }) => number === pr)?.headSha ?? fakeSha();
   // Desks whose pretend dependencies are installed: the first task on a desk installs, the next ones skip.
   const installedDesks = new Set<string>();
   // The branch each desk has checked out (null: detached), so a PR branch another desk holds plays out as for real (#199).
@@ -837,12 +839,14 @@ export function createDemoBackend(scale: DemoScale | null = null): Backend {
     // Each agent's machine has a clone of its own, so no other desk ever holds its branch.
     machines: {
       deskDir: (machine, fullName) => `/demo/machines/${machine}/work/${fullName}`,
-      prepareDesk: async (machine, fullName) => {
+      prepareDesk: async (machine, fullName, base) => {
         await new Promise((r) => setTimeout(r, 900));
         const dir = `/demo/machines/${machine}/work/${fullName}`;
         deskRepo.set(dir, fullName);
+        deskHeads.set(dir, headOf(fullName, base.pr));
         return dir;
       },
+      head: async (machine, fullName) => deskHeads.get(`/demo/machines/${machine}/work/${fullName}`) ?? '',
       env: () => ({}),
       release: async () => undefined,
       trimDesk: (_machine, _fullName, stillIdle) => fakeTrim(stillIdle),
@@ -884,7 +888,7 @@ export function createDemoBackend(scale: DemoScale | null = null): Backend {
     voice: demoVoice,
     weather: demoWeather,
     notify: demoNotify,
-    cloud: demoCloud(),
+    cloud: demoCloud(headOf),
     seedOps: (ids, at) => demoPastWeek(ids, at),
     demoTeam: (floor) => demoTeam(scale, floor),
     simulateUsage: demoUsage,
@@ -1528,14 +1532,18 @@ function boxDeskRepo(cwd: string): string | null {
   return m ? `${m[1]}/${m[2]}` : null;
 }
 
+/** The commit a desk gets: the PR's, or some commit of the default branch. */
+type HeadOf = (fullName: string, pr?: number) => string;
+
 /**
  * A fake Upstash account (docs/cloud.md): any key opens it, and its Boxes are created, set up, paused and deleted
  * with a little delay, so a demo office shows cloud agents' Boxes coming up. Their sessions are the demo's fake ones.
  * A new Box's coding agents aren't signed in (`logins`: Box id -> the CLIs signed in there) until the fake sign-in.
  */
-function demoBoxes(logins: Map<string, Set<string>>): BoxApi {
+function demoBoxes(logins: Map<string, Set<string>>, headOf: HeadOf): BoxApi {
   const boxes = new Map<string, BoxInfo>();
   const installed = new Set<string>();
+  const heads = new Map<string, string>(); // a Box -> the commit its desk is on
   let seq = 0;
   const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
   const box = (id: string) => {
@@ -1575,8 +1583,10 @@ function demoBoxes(logins: Map<string, Set<string>>): BoxApi {
         await wait(3500);
         return { code: 0, output: 'CUBEFARM_SETUP_OK' };
       }
+      if (script.includes('rev-parse HEAD')) return { code: 0, output: heads.get(id) ?? '' };
       if (script.includes('git worktree add')) {
         await wait(900);
+        heads.set(id, headOf(/github\.com\/([\w.-]+\/[\w.-]+)\.git/.exec(script)?.[1] ?? '', Number(/refs\/pull\/(\d+)\/head/.exec(script)?.[1])));
         return { code: 0, output: '' };
       }
       if (script.includes('DEPS_')) {
@@ -1602,9 +1612,9 @@ function demoBoxes(logins: Map<string, Set<string>>): BoxApi {
  * The demo's cloud: one fake account and gh login, nothing to pick up after a restart. No Claude token or keys, so
  * each cloud agent signs in in their terminal (demoSignIn), and expireSignIns signs every Box out again.
  */
-function demoCloud(): CloudBackend {
+function demoCloud(headOf: HeadOf): CloudBackend {
   const logins = new Map<string, Set<string>>();
-  const account = demoBoxes(logins);
+  const account = demoBoxes(logins, headOf);
   return {
     boxes: () => account,
     env: () => ({}),

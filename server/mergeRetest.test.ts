@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CloudError } from './box.ts';
 import { createDemoBackend } from './demo.ts';
 import { fixOutcome } from './fixOutcome.ts';
 import type { PrDetails } from './github.ts';
@@ -130,6 +131,7 @@ async function floor(autoMerge: boolean, head: string) {
   backend.mergePull = mergePull;
   backend.updateBranch = vi.fn(async () => undefined);
   backend.prDetails = vi.fn(async (_fullName: string, number: number) => details(number, head));
+  vi.spyOn(backend.machines, 'head').mockResolvedValue(head); // what every desk gets
   const swarm = new Swarm(backend);
   const view = await swarm.connectRepo('demo-co/pixel-todo');
   const internals = swarm as unknown as Internals;
@@ -154,6 +156,31 @@ async function qaPromptFor(swarm: Swarm, office: QaInternals, repoId: string, re
   const startSession = vi.spyOn(office, 'startAgentSession').mockImplementation(() => undefined);
   await office.runQa(tester, repo, rec);
   return String(startSession.mock.calls.at(-1)?.[3]);
+}
+
+/** What is needed to follow a run through its desk, which is prepared for real (the demo's machines). */
+type DeskInternals = Omit<QaInternals, 'state'> & {
+  state: { agents: { id: string; name: string; status: string }[]; messages: { text: string }[] };
+  beginTask(agent: unknown, patch: object, banner: string, preparing: string): void;
+  installDeps(...args: unknown[]): Promise<string>;
+  restoreDesk(agent: unknown, repo: unknown): Promise<string | null>;
+  runFix(agent: unknown, repo: unknown, rec: unknown): Promise<void>;
+  runTask(agent: unknown, repo: unknown, issue: object): Promise<void>;
+  startPipelineWork(repo: unknown): boolean;
+};
+
+/** A floor with PR #7 queued for QA and a free tester; only the session is stubbed, and the demo's wait for a desk. */
+async function deskFloor() {
+  const { swarm, backend, internals, repo, rec, repoId } = await floor(true, MOVED);
+  const office = internals as unknown as DeskInternals;
+  vi.spyOn(office, 'schedule').mockImplementation(() => undefined);
+  vi.spyOn(backend.machines, 'prepareDesk').mockResolvedValue('/demo/desk');
+  const startSession = vi.spyOn(office, 'startAgentSession').mockImplementation(() => undefined);
+  swarm.hireAgent(repoId, { name: 'Quinn', host: 'local' });
+  const tester = office.state.agents.find((agent) => agent.name === 'Quinn');
+  if (!tester) throw new Error('nobody was hired');
+  rec.status = 'queued';
+  return { swarm, backend, office, startSession, tester, repo, rec };
 }
 
 afterEach(() => vi.restoreAllMocks());
@@ -295,60 +322,126 @@ describe('re-QA when a passed PR moves', () => {
     expect(await qaPromptFor(swarm, office, repoId, repo, rec)).not.toContain('Linked issue');
   });
 
-  it('start over when the branch moved during the checkout: the checks would be another commit\'s', async () => {
-    const { swarm, backend, internals, repo, rec, repoId } = await floor(true, MOVED);
-    const office = internals as unknown as QaInternals;
-    vi.spyOn(office, 'schedule').mockImplementation(() => undefined);
-    Object.assign(rec, { status: 'queued', round: 2, retests: 1, updatedAt: 1000 });
-    backend.prDetails = vi.fn(async () => details(7, '9f8e7d6')).mockResolvedValueOnce(details(7, MOVED));
+  it('start over when the desk got another commit than the one looked up: the checks would be the wrong ones', async () => {
+    const { swarm, office, backend, startSession, tester, repo, rec } = await deskFloor();
+    Object.assign(rec, { round: 2, retests: 1, updatedAt: 1000 });
+    vi.spyOn(backend.machines, 'head').mockResolvedValue('9f8e7d6');
     const broadcast = vi.spyOn(swarm as unknown as { broadcast(event: { type: string; qa?: { updatedAt: number } }): void }, 'broadcast');
-    expect(await qaPromptFor(swarm, office, repoId, repo, rec)).toBe('undefined'); // no session
+    await office.runQa(tester, repo, rec);
+    expect(startSession).not.toHaveBeenCalled();
     expect(rec).toMatchObject({ status: 'queued', qaAgentId: null, round: 2, testedSha: PASSED, updatedAt: 1000 }); // keeps its place in line
     expect(broadcast.mock.calls.findLast(([event]) => event.type === 'qa')?.[0].qa?.updatedAt).toBe(1000); // and the tabs know
-    expect(await qaPromptFor(swarm, office, repoId, repo, rec)).toContain('GitHub checks on commit 9f8e7d6 (');
+    backend.prDetails = vi.fn(async () => details(7, '9f8e7d6'));
+    await office.runQa(tester, repo, rec);
+    expect(startSession.mock.calls[0]?.[3]).toContain('GitHub checks on commit 9f8e7d6 (');
+    expect(rec).toMatchObject({ status: 'testing', testedSha: '9f8e7d6' });
   });
 
-  it('drop a PR that merged during the checkout', async () => {
-    const { swarm, backend, internals, repo, rec, repoId } = await floor(true, MOVED);
-    const office = internals as unknown as QaInternals;
-    vi.spyOn(office, 'schedule').mockImplementation(() => undefined);
-    backend.prDetails = vi.fn(async (): Promise<PrDetails> => ({ ...details(7, MOVED), state: 'MERGED' })).mockResolvedValueOnce(details(7, MOVED));
-    expect(await qaPromptFor(swarm, office, repoId, repo, rec)).toBe('undefined'); // no session
-    expect(swarm.snapshot().qa).toEqual([]);
-    expect(swarm.snapshot().agents.find(({ name }) => name === 'Quinn')).toMatchObject({ status: 'idle', prNumber: null });
-  });
-
-  it("try again when GitHub doesn't say whether the branch moved, and wait a while the second time", async () => {
-    const { swarm, backend, internals, repo, rec, repoId } = await floor(true, MOVED);
-    const office = internals as unknown as QaInternals & { state: { messages: { text: string }[] }; startPipelineWork(repo: unknown): boolean };
-    vi.spyOn(office, 'schedule').mockImplementation(() => undefined);
-    const startSession = vi.spyOn(office, 'startAgentSession').mockImplementation(() => undefined);
-    vi.spyOn(backend.machines, 'prepareDesk').mockResolvedValue('/demo/desk'); // the demo's takes its time
-    let lookups = 0;
-    let after: PrDetails | null = null; // what the lookup after the checkout says
-    backend.prDetails = vi.fn(async () => {
-      lookups += 1;
-      if (lookups % 2) return details(7, MOVED);
-      if (!after) throw new Error('HTTP 502');
-      return after;
-    });
-    swarm.hireAgent(repoId, { name: 'Quinn', host: 'local' });
-    const tester = office.state.agents.find((agent) => agent.name === 'Quinn');
-    rec.status = 'queued';
-    // An answer in between, even that it moved, starts the count over.
-    for (const { answer, waits } of [{ answer: null, waits: 0 }, { answer: details(7, '9f8e7d6'), waits: 0 }, { answer: null, waits: 0 }, { answer: null, waits: 1 }]) {
-      after = answer;
+  it('wait a while when the desk gets another commit twice in a row, or none can be read', async () => {
+    const { office, backend, startSession, tester, repo, rec } = await deskFloor();
+    const messages = () => office.state.messages.filter(({ text }) => text.includes('waits 10 minutes'));
+    // A good desk in between starts the count over.
+    for (const { head, waits } of [{ head: '9f8e7d6', waits: 0 }, { head: MOVED, waits: 0 }, { head: null, waits: 0 }, { head: '9f8e7d6', waits: 1 }]) {
+      Object.assign(rec, { status: 'queued', testedSha: PASSED });
+      vi.spyOn(backend.machines, 'head').mockImplementation(async () => {
+        if (!head) throw new Error('not a git repository');
+        return head;
+      });
+      startSession.mockClear();
       await office.runQa(tester, repo, rec);
-      expect(rec).toMatchObject({ status: 'queued', qaAgentId: null, testedSha: PASSED });
-      expect(office.state.messages.filter(({ text }) => text.includes('waits 10 minutes'))).toHaveLength(waits);
+      expect(startSession).toHaveBeenCalledTimes(head === MOVED ? 1 : 0);
+      expect(rec).toMatchObject(head === MOVED ? { status: 'testing', testedSha: MOVED } : { status: 'queued', qaAgentId: null, testedSha: PASSED });
+      expect(messages()).toHaveLength(waits);
     }
-    expect(startSession).not.toHaveBeenCalled();
+    expect(messages()[0].text).toContain('the desk is at commit 9f8e7d6 instead of def5678');
 
     const runQa = vi.spyOn(office, 'runQa').mockResolvedValue(undefined);
+    tester.status = 'idle';
     expect(office.startPipelineWork(repo)).toBe(false);
     vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 11 * 60_000);
     expect(office.startPipelineWork(repo)).toBe(true);
     expect(runQa).toHaveBeenCalledOnce();
+  });
+
+  it("don't hold the cloud's trouble against the PR when its commit can't be read", async () => {
+    const { office, backend, tester, repo, rec } = await deskFloor();
+    rec.updatedAt = 1000;
+    vi.spyOn(backend.machines, 'head').mockRejectedValue(new CloudError('Upstash is rate limiting', 'limit'));
+    for (const _attempt of [1, 2, 3]) {
+      await office.runQa(tester, repo, rec);
+      expect(rec).toMatchObject({ status: 'queued', qaAgentId: null, sessionFailures: 0, updatedAt: 1000 });
+      expect(tester).toMatchObject({ status: 'error', lastError: 'Upstash is rate limiting' });
+    }
+    expect(office.state.messages.some(({ text }) => text.includes('waits 10 minutes'))).toBe(false);
+  });
+
+  /** The agent is stopped and given issue #5 while something is awaited. */
+  const reassign = ({ swarm, office, tester }: Awaited<ReturnType<typeof deskFloor>>) => {
+    swarm.stopAgent(tester.id);
+    office.beginTask(tester, { task: 'issue', issueNumber: 5, issueTitle: 'Next', prNumber: null, prUrl: null, branch: 'swarm/issue-5-quinn' }, 'Next', 'Checking out…');
+  };
+  const NEXT_TASK = { status: 'preparing', task: 'issue', issueNumber: 5, issueTitle: 'Next', prUrl: null };
+
+  it.each(['the PR is looked up', "the desk's commit is read", 'its dependencies install'])('leave the agent to a task they were given while %s', async (step) => {
+    const desk = await deskFloor();
+    const { office, backend, startSession, tester, repo, rec } = desk;
+    if (step === 'the PR is looked up') backend.prDetails = vi.fn(async () => (reassign(desk), details(7, MOVED)));
+    else if (step === "the desk's commit is read") vi.spyOn(backend.machines, 'head').mockImplementation(async () => (reassign(desk), '9f8e7d6'));
+    else vi.spyOn(office, 'installDeps').mockImplementation(async () => (reassign(desk), 'none'));
+    await office.runQa(tester, repo, rec);
+    expect(startSession).not.toHaveBeenCalled();
+    expect(tester).toMatchObject(NEXT_TASK);
+    expect(rec).toMatchObject({ status: 'queued', qaAgentId: null });
+  });
+
+  it.each(['the PR is looked up', "the failed run's log is fetched"])('and so does a fix, while %s', async (step) => {
+    const desk = await deskFloor();
+    const { office, backend, startSession, tester, repo, rec } = desk;
+    Object.assign(rec, { status: 'failed', devAgentId: tester.id, fixReason: 'checks', fixInstructions: 'build: https://github.com/demo-co/pixel-todo/actions/runs/42/job/1' });
+    if (step === 'the PR is looked up') backend.prDetails = vi.fn(async () => (reassign(desk), details(7, MOVED)));
+    else backend.failedRunLog = vi.fn(async () => (reassign(desk), ''));
+    await office.runFix(tester, repo, rec);
+    expect(startSession).not.toHaveBeenCalled();
+    expect(tester).toMatchObject(NEXT_TASK);
+    expect(rec).toMatchObject({ status: 'failed', devAgentId: tester.id });
+  });
+
+  it("and so does an issue's start, while the issue is looked up", async () => {
+    const desk = await deskFloor();
+    const { office, backend, startSession, tester, repo } = desk;
+    backend.issueState = vi.fn(async (): Promise<'OPEN'> => (reassign(desk), 'OPEN'));
+    await office.runTask(tester, repo, { number: 4, title: 'Before', body: '', url: 'https://example.test/issues/4', labels: [] });
+    expect(startSession).not.toHaveBeenCalled();
+    expect(tester).toMatchObject(NEXT_TASK);
+  });
+
+  it('leave the PR to a newer run of the same agent', async () => {
+    const { swarm, office, backend, startSession, tester, repo, rec } = await deskFloor();
+    vi.spyOn(backend.machines, 'head').mockImplementation(async () => {
+      swarm.stopAgent(tester.id);
+      office.setQa(rec, { status: 'testing', qaAgentId: tester.id });
+      office.beginTask(tester, { task: 'qa', prNumber: 7 }, 'QA again', 'Checking out…');
+      return MOVED;
+    });
+    await office.runQa(tester, repo, rec);
+    expect(startSession).not.toHaveBeenCalled();
+    expect(tester).toMatchObject({ status: 'preparing', task: 'qa' });
+    expect(rec).toMatchObject({ status: 'testing', qaAgentId: tester.id });
+  });
+
+  it.each([
+    { desk: 'at the commit their task is about', head: async () => MOVED, dir: '/demo/desk' },
+    { desk: 'at another commit', head: async () => '9f8e7d6', dir: null },
+    { desk: 'whose commit nobody can read', head: async () => Promise.reject(new Error('not a git repository')), dir: null },
+    { desk: 'of a tester stopped meanwhile', head: null, dir: null },
+  ])('go on in a desk set up again only when it is one $desk', async ({ head, dir }) => {
+    const { swarm, office, backend, tester, repo, rec } = await deskFloor();
+    office.beginTask(tester, { task: 'qa', prNumber: 7, branch: 'qa/pr-7-quinn' }, 'QA', 'Checking out…');
+    Object.assign(rec, { status: 'testing', qaAgentId: tester.id, testedSha: MOVED });
+    vi.spyOn(backend.machines, 'head').mockImplementation(head ?? (async () => (swarm.stopAgent(tester.id), MOVED)));
+    expect(await office.restoreDesk(tester, repo)).toBe(dir);
+    // Nobody finished testing that commit: the next one doesn't take it for reviewed.
+    expect(rec).toMatchObject(dir ? { status: 'testing', testedSha: MOVED } : { status: 'queued', qaAgentId: null, testedSha: null, passedSha: PASSED });
   });
 });
 

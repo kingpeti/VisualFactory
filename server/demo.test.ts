@@ -1,9 +1,40 @@
-import { describe, expect, it } from 'vitest';
-import { demoDeniedPush, demoGrow, demoPastWeek, demoShrink, demoTeam, demoUsage, fixPromptPull, qaPromptChecks, type DemoFloor } from './demo.ts';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createDemoBackend, demoDeniedPush, demoGrow, demoPastWeek, demoShrink, demoTeam, demoUsage, fixPromptPull, qaPromptChecks, type DemoFloor } from './demo.ts';
 import { guardMessage } from './gitGuard.ts';
 import { KEEP_MS, opsView, startOfDay } from './metrics.ts';
 import { checkToolCalls, denialLine, sessionRules } from './officeRules.ts';
 import { qaInstructions } from './qaPrompt.ts';
+import { Swarm } from './swarm.ts';
+
+describe('the demo office', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('lets a cloud agent test a PR: their fake Box knows the commit of the desk', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+    const swarm = new Swarm(createDemoBackend());
+    const connecting = swarm.connectRepo('demo-co/pixel-todo');
+    await vi.advanceTimersByTimeAsync(2_000);
+    const { id } = await connecting;
+    const office = swarm as unknown as { schedule(): void; runQa(agent: unknown, repo: unknown, rec: unknown): Promise<void>; state: { qa: { status: string }[]; agents: { id: string; status: string }[]; repos: { id: string }[] } };
+    vi.spyOn(office, 'schedule').mockImplementation(() => undefined);
+    await swarm.setCloudKey('demo-key');
+    await swarm.setCloudToken('anthropic', 'sk-ant-api03-demo-key');
+    const tester = swarm.hireAgent(id, { name: 'Ada', host: 'box' });
+    const builder = swarm.hireAgent(id, { name: 'Lin', host: 'local' });
+    await vi.advanceTimersByTimeAsync(10_000);
+    const issue = swarm.snapshot().repos.find((repo) => repo.id === id)?.issues[0];
+    if (!issue) throw new Error('the demo floor has no issue');
+    await swarm.assign(builder.id, issue.number);
+    for (let i = 0; i < 60 && !office.state.qa.length; i++) await vi.advanceTimersByTimeAsync(5_000);
+    void office.runQa(office.state.agents.find((agent) => agent.id === tester.id), office.state.repos.find((repo) => repo.id === id), office.state.qa[0]);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(office.state.qa[0].status).toBe('testing');
+    expect(office.state.agents.find((agent) => agent.id === tester.id)?.status).toBe('working');
+  });
+});
 
 describe('qaPromptChecks', () => {
   it('reads the checks line as a QA task words it', () => {
