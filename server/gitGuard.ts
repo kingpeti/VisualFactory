@@ -129,6 +129,8 @@ export interface GitGuardOptions {
   script: string;
   /** An empty folder for gh's settings, in sessions without GitHub. null: leave gh's own (a Box has no login there). */
   ghConfigDir: string | null;
+  /** The session's git settings that send a header to a part of github.com only (scopedHeaders). */
+  headerKeys?: readonly string[];
 }
 
 /**
@@ -178,8 +180,7 @@ export function gitGuardEnv(base: Readonly<Record<string, string | undefined>>, 
     pairs.push(
       ['credential.helper', ''], // empties the list of helpers, a repository's own too
       // A login in a header, in an address (insteadOf) or in .netrc: drop the headers, then send no Authorization at all.
-      ['http.https://github.com/.extraHeader', ''],
-      ['http.https://github.com/.extraHeader', 'Authorization:'],
+      ...['http.https://github.com/.extraHeader', ...(options.headerKeys ?? [])].flatMap((key): [string, string][] => [[key, ''], [key, 'Authorization:']]),
       // A key in the SSH agent can't sign now, and QA's throwaway merges need no signature.
       ['commit.gpgSign', 'false'],
       ['tag.gpgSign', 'false'],
@@ -227,6 +228,7 @@ export function gitStatus(output: string | null): Pick<GitGuardStatus, 'version'
 }
 
 let prepared: GitGuardStatus | null = null;
+let ghFolderEmptied = false;
 
 function askGit(): string | null {
   const git = spawnSync('git', ['--version'], { encoding: 'utf8', windowsHide: true, timeout: 10_000 });
@@ -245,9 +247,9 @@ function attempt(problem: string, step: () => void): boolean {
 
 /** Puts the guard's files in place and looks at git, once per office start: again while something failed or git is old. */
 export function prepareGitGuard(): GitGuardStatus {
-  if (prepared?.written && prepared.configHooks) return prepared;
+  if (prepared?.written && prepared.configHooks && ghFolderEmptied) return prepared;
   const first = prepared === null;
-  if (first) attempt(`could not empty ${GH_NONE_DIR}, gh's folder for sessions without GitHub`, () => emptyFolder(GH_NONE_DIR));
+  ghFolderEmptied ||= attempt(`could not empty ${GH_NONE_DIR}, gh's folder for sessions without GitHub`, () => emptyFolder(GH_NONE_DIR));
   prepared = {
     ...(prepared?.configHooks ? prepared : gitStatus(askGit())),
     written: prepared?.written || attempt(`could not write the git guard to ${GIT_GUARD_FILE}: git will refuse agents' pushes`, () => writeGuardScript(GIT_GUARD_FILE)),
@@ -266,12 +268,29 @@ export function gitGuardProblem(status: GitGuardStatus, kind: RulesKind): string
   return null;
 }
 
+/**
+ * What a session's environment was made for. A CLI that is already running keeps its environment, so one with another
+ * mark, or none, is replaced and not picked up again. Count the number up when what sessions get here changes.
+ */
+export const gitGuardMark = (rules: { kind: RulesKind; defaultBranch: string }): string => `1 ${rules.kind} ${rules.defaultBranch}`;
+
+/**
+ * The settings in reach of cwd that send a header to one organisation or user on github.com. git takes only the closest
+ * address's settings, so the guard's own for the whole host don't reach these.
+ */
+function scopedHeaders(cwd: string, env: Record<string, string>): string[] {
+  const asked = spawnSync('git', ['config', '--null', '--name-only', '--get-regexp', String.raw`^http\..*\.extraheader$`], { cwd, env, encoding: 'utf8', windowsHide: true, timeout: 10_000 });
+  if (asked.status !== 0 && asked.status !== 1) console.error(`could not look for login headers in git's settings: ${asked.error?.message ?? asked.stderr}`); // 1: there are none
+  return [...new Set((asked.stdout ?? '').split('\0').filter((key) => /github\.com/i.test(key)))];
+}
+
 /** gitGuardEnv for a session in a Box, where gh has no login but the token in its environment. */
 export function boxGitGuardEnv(base: Readonly<Record<string, string>>, rules: { kind: RulesKind; defaultBranch: string }): Record<string, string> {
   return gitGuardEnv(base, { kind: rules.kind, defaultBranch: rules.defaultBranch, node: 'node', script: `${BOX_BIN}/git-guard.cjs`, ghConfigDir: null });
 }
 
-/** gitGuardEnv for a session on this computer. */
-export function localGitGuardEnv(base: Readonly<Record<string, string | undefined>>, rules: { kind: RulesKind; defaultBranch: string }): Record<string, string> {
-  return gitGuardEnv(base, { kind: rules.kind, defaultBranch: rules.defaultBranch, node: process.execPath, script: GIT_GUARD_FILE, ghConfigDir: GH_NONE_DIR });
+/** gitGuardEnv for a session on this computer, working in cwd. */
+export function localGitGuardEnv(base: Readonly<Record<string, string | undefined>>, rules: { kind: RulesKind; defaultBranch: string }, cwd: string): Record<string, string> {
+  const headerKeys = rules.kind === 'builder' ? [] : scopedHeaders(cwd, base as Record<string, string>);
+  return gitGuardEnv(base, { kind: rules.kind, defaultBranch: rules.defaultBranch, node: process.execPath, script: GIT_GUARD_FILE, ghConfigDir: GH_NONE_DIR, headerKeys });
 }

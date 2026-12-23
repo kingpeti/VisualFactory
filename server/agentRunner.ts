@@ -354,7 +354,7 @@ export function startSession(opts: SessionOptions, callbacks: SessionCallbacks):
   const rules = sessionRulesOf(opts);
   const guardIssue = gitGuardProblem(prepareGitGuard(), rules.kind);
   if (guardIssue) cb.log([{ kind: 'error', text: guardIssue }]);
-  const env = localGitGuardEnv(baseEnv, rules); // git's own guard
+  const env = localGitGuardEnv(baseEnv, rules, opts.cwd); // git's own guard
   debugLog('gitguard', 'session env', { agentId: opts.agentId, cli: 'claude', kind: rules.kind, defaultBranch: rules.defaultBranch, box: false });
   const refused = new Set<string>(); // tool calls the rules refused: said once, not again as the tool's error
 

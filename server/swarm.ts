@@ -26,7 +26,7 @@ import { CHECKS_ALERT_MS, failedRunIds, MAX_MERGE_FIXES, MERGE_RETRY_MS, mergeSt
 import { orphanedQa } from './qaOrphans.ts';
 import { catchUp, failedRunId, logTail, noChangeReason, PR_LIMITS_VERSION, QA_STOPPED, unpushedFix } from './prOwnership.ts';
 import { conflictFixInstructions, MAX_QA_ROUNDS, qaGate, qaOutcome, type PreQa, type QaNext } from './qaOutcome.ts';
-import { qaInstructions } from './qaPrompt.ts';
+import { linkedIssueText, qaInstructions } from './qaPrompt.ts';
 import { followKeptCli, resumeNote, resumesAfterRestart } from './restartRecovery.ts';
 import { reconcileStep, restartMessage, sessionStart, workState, type ReconcileStep, type RestartCounts, type WorkState } from './reconcile.ts';
 import { diagnose, finding, forget, NUDGE_WAIT_MS, nudgeText, QUIET_MS, triage, unclosedIssues, type Problem, type Remedy, type WatchAgent, type WatchMemory } from './watchdog.ts';
@@ -3499,6 +3499,7 @@ export class Swarm {
 
     let pr: PrDetails;
     let issue: { title: string; body: string } | null = null;
+    let issueNumber: number | null = null;
     const lastTestedSha = rec.testedSha;
     // Stopped meanwhile, by the manager or because the PR closed (then its record has left QA already).
     const stopped = () => {
@@ -3507,7 +3508,7 @@ export class Swarm {
     };
     try {
       pr = await this.backend.prDetails(repo.fullName, rec.prNumber);
-      const issueNumber = rec.issueNumber ?? pr.closesIssues[0] ?? null;
+      issueNumber = rec.issueNumber ?? pr.closesIssues[0] ?? null;
       if (issueNumber) issue = await this.backend.issueDetails(repo.fullName, issueNumber).catch(() => null);
       Object.assign(a, { issueTitle: pr.title, prUrl: pr.url });
       this.emitAgent(a);
@@ -3584,7 +3585,7 @@ export class Swarm {
       '',
       'PR description:',
       pr.body.trim() || '(empty)',
-      issue ? `\nLinked issue: ${issue.title}\n${issue.body.trim() || '(no description)'}` : '',
+      linkedIssueText(issueNumber, issue),
     ]
       .filter((l) => l !== '')
       .join('\n');

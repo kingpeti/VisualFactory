@@ -72,3 +72,9 @@ function retest(input: QaPromptInput): string {
   }
   return '';
 }
+
+/** The issue a PR closes, for QA's task: they can't look it up, so one the office couldn't read is named as such. */
+export function linkedIssueText(issueNumber: number | null, issue: { title: string; body: string } | null): string {
+  if (issue) return `\nLinked issue: ${issue.title}\n${issue.body.trim() || '(no description)'}`;
+  return issueNumber ? `\nLinked issue: #${issueNumber}, which the office couldn't read just now: go by the PR description, and say so in your report.` : '';
+}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { qaInstructions, type QaPromptInput } from './qaPrompt.ts';
+import { linkedIssueText, qaInstructions, type QaPromptInput } from './qaPrompt.ts';
 
 const OLD = 'a'.repeat(40);
 const HEAD = 'b'.repeat(40);
@@ -132,5 +132,14 @@ describe('qaInstructions: re-tests', () => {
     // The base's own commits came in through the merge and are already on the default branch.
     expect(retest).toContain(`Also review any other commits since then (git log --no-merges -p ${OLD}..HEAD ^origin/main): they are code changes and get a full review.`);
     expect(qaInstructions(input({ round: 3, fixReason: 'conflict' })).retest).not.toContain('--no-merges'); // no last pass to go from
+  });
+});
+
+describe('linkedIssueText', () => {
+  it('quotes the issue, and names one the office could not read', () => {
+    expect(linkedIssueText(7, { title: 'Add a login page', body: ' With a form. ' })).toBe('\nLinked issue: Add a login page\nWith a form.');
+    expect(linkedIssueText(7, { title: 'Add a login page', body: '' })).toContain('(no description)');
+    expect(linkedIssueText(7, null)).toContain("#7, which the office couldn't read");
+    expect(linkedIssueText(null, null)).toBe('');
   });
 });

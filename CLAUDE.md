@@ -95,8 +95,9 @@ Server (`server/`, Node + Express 5 + ws, run by tsx in development; esbuild bun
 - `backend.ts`: the `Backend` interface (everything touching GitHub, git, disk and sessions) and `realBackend`.
 - `machines.ts`: agents' machines, `MachineProvider`: each agent's own clone, worktree and temp folder (the local
   provider is folders under `<SWARM_HOME>/machines/<machine>/`, in `workspace.ts`; cloud agents' are Upstash Boxes).
-- `gitGuard.ts`: the git guard (#18), for every CLI, in a session's environment only: a pre-push hook from git's config
-  variables (`GIT_GUARD_SOURCE`, also in a Box), and no GitHub login for sessions that aren't a builder's.
+- `gitGuard.ts`: the git guard (#18), for every CLI, in a session's environment only: a pre-push hook from
+  `GIT_CONFIG_COUNT` / `_KEY_n` / `_VALUE_n` (its script is `GIT_GUARD_SOURCE`, written to `<SWARM_HOME>/bin` and into a
+  Box), and no GitHub login for sessions that aren't a builder's.
 - `versions.ts`: `versionAtLeast(text, floor)` for whatever a tool's `--version` prints.
 - Cloud agents (docs/cloud.md, opt-in; `PersistedAgent.host === 'box'`): `cloud.ts` is the account (the Upstash key and
   pasted keys in `secrets.json`, `CUBEFARM_CLAUDE_TOKEN` read from the environment and never saved, credential

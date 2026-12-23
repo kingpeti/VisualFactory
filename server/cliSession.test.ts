@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SessionCallbacks, SessionOptions } from './agentRunner.ts';
 import { claudeRuleSettings } from './cliRules.ts';
+import { gitGuardMark } from './gitGuard.ts';
 import { handleHook, reconnectClis, setOfficeUrl, startCliSession } from './cliRunner.ts';
 import { bundledClaude } from './clis.ts';
 import { sessionRules } from './officeRules.ts';
@@ -54,6 +55,8 @@ const keptCli = (meta: object) => ({
   id: 1, pid: 1, exit: null,
   meta: { agentId: 'agent-1', cli: 'claude', token: 'kept', dir: fs.mkdtempSync(path.join(os.tmpdir(), 'kept-cli-')), resumeId: 'session-1', busy: false, ...meta },
 });
+/** What a kept CLI of this office has saved: its last rules, and what its environment was made for. */
+const kept = (task: 'issue' | 'qa') => ({ rules: rulesFor(task), guard: gitGuardMark(rulesFor(task)) });
 const callbacks = () => ({ log: vi.fn(), tool: vi.fn(), sessionId: vi.fn(), browserUrl: vi.fn(), screenshot: vi.fn(), finished: vi.fn() });
 const start = (terminal: AgentTerminal, cb: ReturnType<typeof callbacks>, patch: Partial<SessionOptions> = {}) =>
   startCliSession({
@@ -102,7 +105,8 @@ describe('a Claude Code session in a terminal', () => {
 
   it("has git's guard in its environment, and GitHub only in a builder's", () => {
     vi.stubEnv('GH_TOKEN', 'the-managers');
-    const guardOf = (env: Record<string, string>) => Object.values(env).find((value) => value.includes("'pre-push'"));
+    // The last one: an agent running this test has a guard of its own in the environment.
+    const guardOf = (env: Record<string, string>) => Object.values(env).findLast((value) => value.includes("'pre-push'"));
     const builder = start(new AgentTerminal(), callbacks());
     const tester = start(new AgentTerminal(), callbacks(), { task: 'qa', rules: rulesFor('qa') });
     const [builderEnv, testerEnv] = keeper.started.map((started) => started.env);
@@ -134,25 +138,38 @@ describe('a Claude Code session in a terminal', () => {
     const terminal = new AgentTerminal();
     const refusals: string[] = [];
     terminal.onIdleRefusal = (reason) => refusals.push(reason);
-    keeper.kept = [keptCli({ rules: rulesFor('issue') })];
+    keeper.kept = [keptCli(kept('issue'))];
     expect(await reconnectClis(() => terminal)).toMatchObject([{ agentId: 'agent-1', busy: false }]);
     expect(decisionOn('kept', 'git push origin topic')).toBe('allow');
     expect(decisionOn('kept', 'git push origin main')).toBe('deny');
     expect(decisionOn('kept', 'git push origin main', 'PreSkillShellCommand')).toBe('deny');
     expect(refusals).toEqual([expect.stringContaining("agents don't push to main"), expect.stringContaining("agents don't push to main")]);
 
-    const handle = start(terminal, callbacks(), { rules: rulesFor('qa'), task: 'qa', resumeSessionId: 'session-1' });
+    const nextRules = { ...rulesFor('issue'), readOnlyDirs: [os.tmpdir()] };
+    const handle = start(terminal, callbacks(), { rules: nextRules, resumeSessionId: 'session-1' });
     expect(keeper.started).toEqual([]); // the kept CLI, not a new one
-    expect(decisionOn('kept', 'git push origin topic')).toBe('deny');
-    expect(keeper.adoptedMeta.rules).toEqual(rulesFor('qa'));
+    expect(keeper.adoptedMeta).toMatchObject({ rules: nextRules, guard: gitGuardMark(nextRules) });
+    handle.stop();
+  });
+
+  it('gives way to a fresh one for a task of another kind, whose environment it lacks', async () => {
+    const terminal = new AgentTerminal();
+    keeper.kept = [keptCli(kept('issue'))];
+    await reconnectClis(() => terminal);
+    const handle = start(terminal, callbacks(), { rules: rulesFor('qa'), task: 'qa', resumeSessionId: 'session-1' });
+    expect(keeper.killed).toBe(1);
+    expect(keeper.started).toHaveLength(1);
+    expect(keeper.started[0].env.GH_TOKEN).toBe('no-github-in-this-session');
     handle.stop();
   });
 
   it.each([
     { name: 'waiting at its prompt', meta: {} },
     { name: 'at work', meta: { busy: true } },
-    { name: "whose saved rules can't be read", meta: { rules: { kind: 'janitor' } } },
-  ])('started without the rules is closed at the restart, $name, and its conversation goes on in a fresh one', async ({ meta }) => {
+    { name: "whose saved rules can't be read", meta: { ...kept('issue'), rules: { kind: 'janitor' } } },
+    { name: "with the rules but not git's guard", meta: { rules: rulesFor('issue') } },
+    { name: "with another version of git's guard", meta: { ...kept('issue'), guard: '0 builder main' } },
+  ])('started without the rules or the guard is closed at the restart, $name, and its conversation goes on in a fresh one', async ({ meta }) => {
     const terminal = new AgentTerminal();
     keeper.kept = [keptCli(meta)];
     expect(await reconnectClis(() => terminal)).toEqual([]);
@@ -165,9 +182,14 @@ describe('a Claude Code session in a terminal', () => {
     handle.stop();
   });
 
-  it('of another kind is taken back without rules: its calls are not checked yet', async () => {
+  it("of another kind is taken back too, once it has git's guard", async () => {
     const terminal = new AgentTerminal();
     keeper.kept = [keptCli({ cli: 'opencode', busy: true })];
+    expect(await reconnectClis(() => new AgentTerminal())).toEqual([]);
+    expect(keeper.killed).toBe(1);
+
+    keeper.killed = 0;
+    keeper.kept = [keptCli({ ...kept('issue'), cli: 'opencode', busy: true })];
     expect(await reconnectClis(() => terminal)).toMatchObject([{ agentId: 'agent-1', cli: 'opencode', busy: true }]);
     expect(keeper.killed).toBe(0);
     void terminal.releaseIdle?.();

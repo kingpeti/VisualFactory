@@ -71,7 +71,7 @@ it('gives a QA session no GitHub login, and every session a guard that is there'
   const env = sdk.options?.env ?? {};
   expect(env.GH_TOKEN).toBe('no-github-in-this-session');
   expect(env.GH_HOST).toMatch(/\.invalid$/);
-  const command = Object.values(env).find((value) => value?.includes("'pre-push' 'tester' 'main'"));
+  const command = Object.values(env).findLast((value) => value?.includes("'pre-push' 'tester' 'main'")); // an agent running this has one of its own
   const script = /'([^']*git-guard\.cjs)'/.exec(command ?? '')?.[1];
   expect(fs.readFileSync(script ?? '', 'utf8')).toBe(GIT_GUARD_SOURCE);
 });

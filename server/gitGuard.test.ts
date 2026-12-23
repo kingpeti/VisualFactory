@@ -7,7 +7,7 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { BOX_BIN } from './boxScripts.ts';
 import { HOME_DIR } from './config.ts';
-import { boxGitGuardEnv, emptyFolder, GIT_GUARD_SOURCE, GIT_HOOKS_FLOOR, gitGuardEnv, gitGuardProblem, gitStatus, guardCommand, guardMessage, prepareGitGuard, writeGuardScript, type GitGuardOptions } from './gitGuard.ts';
+import { boxGitGuardEnv, emptyFolder, GIT_GUARD_SOURCE, GIT_HOOKS_FLOOR, gitGuardEnv, gitGuardProblem, gitStatus, guardCommand, guardMessage, localGitGuardEnv, prepareGitGuard, writeGuardScript, type GitGuardOptions } from './gitGuard.ts';
 import type { RulesKind } from './officeRules.ts';
 import { versionAtLeast } from './versions.ts';
 
@@ -160,13 +160,19 @@ describe('git on this computer', () => {
   it('tries again what failed the first time', () => {
     const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const binDir = path.join(HOME_DIR, 'bin');
-    fs.mkdirSync(HOME_DIR, { recursive: true });
+    const leftLogin = path.join(HOME_DIR, 'gh-none', 'hosts.yml');
+    fs.mkdirSync(path.dirname(leftLogin), { recursive: true });
+    fs.writeFileSync(leftLogin, 'github.com:\n');
     fs.writeFileSync(binDir, ''); // a file where the folder belongs
+    const locked = vi.spyOn(fs, 'rmSync').mockImplementationOnce(() => { throw new Error('EPERM'); });
     expect(prepareGitGuard().written).toBe(false);
+    expect(fs.existsSync(leftLogin)).toBe(true);
+    locked.mockRestore();
     fs.rmSync(binDir);
     expect(prepareGitGuard().written).toBe(true);
     expect(fs.readFileSync(path.join(binDir, 'git-guard.cjs'), 'utf8')).toBe(GIT_GUARD_SOURCE);
-    expect(errors).toHaveBeenCalledOnce();
+    expect(fs.existsSync(leftLogin)).toBe(false);
+    expect(errors).toHaveBeenCalledTimes(2);
     errors.mockRestore();
   });
 
@@ -189,8 +195,14 @@ if (!hooksOk) console.warn(`git guard: the real pushes are skipped, ${gitVersion
 
 const identity = path.join(ROOT, 'gitconfig');
 fs.writeFileSync(identity, '[user]\n\tname = Guard Test\n\temail = guard-test@example.test\n[init]\n\tdefaultBranch = main\n[core]\n\tautocrlf = false\n[protocol "ext"]\n\tallow = always\n[push]\n\tfollowTags = true\n');
-/** The tests' own git: a known identity, and no system config, so no credential manager is ever asked. */
-const testEnv = { ...process.env, GIT_CONFIG_GLOBAL: identity, GIT_CONFIG_NOSYSTEM: '1' };
+/**
+ * The tests' own git: a known identity, no system config (so no credential manager is ever asked), and not the guard of
+ * an agent's session that may be running them.
+ */
+const testEnv = {
+  ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^GIT_CONFIG_(COUNT|KEY_\d+|VALUE_\d+)$/i.test(name))),
+  GIT_CONFIG_GLOBAL: identity, GIT_CONFIG_NOSYSTEM: '1',
+};
 const envFor = (kind: RulesKind) => gitGuardEnv(testEnv, optionsFor(kind));
 const setUp = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, env: testEnv, encoding: 'utf8', stdio: 'pipe' }).trim();
 const git = (cwd: string, kind: RulesKind, args: string[], input = '') => spawnSync('git', args, { cwd, env: envFor(kind), input, encoding: 'utf8', timeout: 30_000 });
@@ -331,13 +343,16 @@ describe("real git's logins", { timeout: 60_000 }, () => {
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const host = `127.0.0.1:${(server.address() as AddressInfo).port}`;
     setUp(clone, 'config', `http.http://${host}/.extraHeader`, 'Authorization: Basic FAKE_HEADER');
+    // One organisation's own: git takes the closest address's settings only.
+    setUp(clone, 'config', `http.http://${host}/acme/.extraHeader`, 'Authorization: Basic FAKE_SCOPED');
+    setUp(clone, 'config', 'http.https://github.com/acme/.extraHeader', 'Authorization: Basic FAKE_SCOPED');
     // The same settings, for this server instead of GitHub. execFile: the server answers from this process.
     const asked = (kind: RulesKind, url: string) => {
-      const env = Object.fromEntries(Object.entries(envFor(kind)).map(([name, value]) => [name, value.replace('https://github.com/', `http://${host}/`)]));
+      const env = Object.fromEntries(Object.entries(localGitGuardEnv(testEnv, { kind, defaultBranch: 'main' }, clone)).map(([name, value]) => [name, value.replace('https://github.com/', `http://${host}/`)]));
       return new Promise<string>((resolve) => execFile('git', ['ls-remote', url], { cwd: clone, env, timeout: 30_000 }, (_error, _stdout, stderr) => resolve(stderr)));
     };
     try {
-      for (const url of [`http://${host}/x.git`, `http://fake:FAKE_ADDRESS@${host}/x.git`]) {
+      for (const url of [`http://${host}/x.git`, `http://fake:FAKE_ADDRESS@${host}/x.git`, `http://${host}/acme/x.git`]) {
         await asked('tester', url);
         expect(seen.splice(0).filter(Boolean)).toEqual([]);
         await asked('builder', url);

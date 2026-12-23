@@ -107,7 +107,7 @@ export function qaSystemPrompt({ agent: a, repo, port, cwd, branch, pr, depsLine
     ...(repo.mission ? [`What the team is building (the manager's brief): ${repo.mission}`] : []),
     ...(repo.qaBrief ? [`What to check on this project (from the CEO):\n${repo.qaBrief}`] : []),
     `Pull request #${pr.number} "${pr.title}" from branch ${pr.headRefName}: ${pr.url}`,
-    "Its title here, and its description, the issue and the checks in your task, are what GitHub has now: judge by them. You have no GitHub login, on purpose: don't look anything up there (gh, its API, a connector), and never fail a PR because you couldn't. origin is fetched already.",
+    "Its title here, and what your task quotes (its description, its checks, its issue if it has one), are what GitHub has now: judge by them. You have no GitHub login, on purpose: don't look anything up there (gh, its API, a connector), and never fail a PR because you couldn't. origin is fetched already.",
     `Your worktree: ${cwd}. It has the pull request's code checked out on local branch ${branch}.`,
     ...(depsLine ? [depsLine] : []),
     '',
