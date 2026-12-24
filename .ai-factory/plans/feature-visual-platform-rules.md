@@ -1602,7 +1602,7 @@ touched line (naming rule). No new Backend method; the demo fake changes in Task
   fnm, global installs are per Node version. CLAUDE.md code map, clis.ts line (:84): "and OpenCode's version floor".
   Tests: every CLI from `createDemoBackend().detectClis()` has `cliProblem(...) === null`. Logging: none.
 
-- [ ] Task 63: Verify and open the PR. (depends on 58-62)
+- [x] Task 63: Verify and open the PR. (depends on 58-62)
   Gates: `npm run typecheck`; `npx vitest run server/clis.test.ts server/versions.test.ts server/cliProblem.test.ts
   client/src/ui/cliChoice.test.ts`; full `npm test`; `npm run build` (no package change: no smoke-package).
   Demo (port 4391, isolated SWARM_HOME, banner DEMO MODE): Settings, Real terminals; Default coding agent and an agent's
