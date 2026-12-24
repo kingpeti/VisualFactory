@@ -2267,8 +2267,9 @@ export class Swarm {
   }
 
   /** A task given up before its session started: one stopped because its issue or PR closed clears the desk now. */
-  private abandoned(a: PersistedAgent): null {
-    if (this.dropping.has(a.id)) this.dropTask(a, '↺ Cleared desk. Ready for new work.');
+  private abandoned(agent: PersistedAgent, run: number | undefined): null {
+    // Not for a run let go before: the closed one may be a newer task, whose session is still ending.
+    if (this.runOf(agent) === run && this.dropping.has(agent.id)) this.dropTask(agent, '↺ Cleared desk. Ready for new work.');
     return null;
   }
 
@@ -3047,7 +3048,7 @@ export class Swarm {
   /** A run let go before its session started. Its PR, if it has one, goes back in line. */
   private giveUpRun(agent: PersistedAgent, run: number | undefined, prRun: PrRun | null): void {
     if (prRun && this.stillHas(agent, run, prRun)) this.setQa(prRun.rec, prRun.task === 'qa' ? { status: 'queued', qaAgentId: null } : { status: 'failed' });
-    this.abandoned(agent);
+    this.abandoned(agent, run);
   }
 
   /** The result of a session that was stopped, its agent given another task before it came: only its cost and its PR are left to see to. */
@@ -3104,9 +3105,9 @@ export class Swarm {
       });
       if (rt) rt.desk = desk.catch(() => undefined);
       const ready = await desk;
-      return this.underWay(a, run) ? ready : this.abandoned(a); // stopped or fired while preparing, or its issue or PR closed
+      return this.underWay(a, run) ? ready : this.abandoned(a, run); // stopped or fired while preparing, or its issue or PR closed
     } catch (err) {
-      if (!this.underWay(a, run)) return this.abandoned(a);
+      if (!this.underWay(a, run)) return this.abandoned(a, run);
       // Upstash refusing or unreachable is the cloud's trouble, not the PR's: it goes back in line without a strike.
       const cloud = err instanceof CloudError;
       if (job && !cloud) {
@@ -3206,7 +3207,7 @@ export class Swarm {
     const run = this.runOf(a);
     // GitHub's word, not the last sync's: an issue closed since then isn't started.
     const live = await this.backend.issueState(repo.fullName, issue.number).catch(() => null);
-    if (!this.underWay(a, run)) return void this.abandoned(a);
+    if (!this.underWay(a, run)) return void this.abandoned(a, run);
     const rt = this.repoRt.get(repo.id);
     if (rt && !stillOpen({ kind: 'issue', number: issue.number }, this.floorState(rt), live)) {
       this.appendLog(a, [{ kind: 'system', text: `Issue #${issue.number} is closed; nothing to do.` }]);
@@ -3784,7 +3785,6 @@ export class Swarm {
     }
 
     const pass = report.verdict === 'pass';
-    if (rec) this.ledger({ kind: 'qa', repoId: repo.id, pr: rec.prNumber, round: rec.round, pass, tester: a.id, author: rec.devAgentId, at: Date.now() });
     this.appendLog(a, [{ kind: pass ? 'done' : 'error', text: `${pass ? '✅ QA passed' : '❌ QA failed'} PR #${a.prNumber} · ${report.checks.length} checks · ${rt.shots.length} screenshots` }]);
 
     // Evidence + comment on the PR
@@ -3801,9 +3801,6 @@ export class Swarm {
         console.warn(`could not keep QA's screenshots of PR #${rec.prNumber}: ${oneLine(err)}`);
         return [];
       });
-      const key = `${repo.id}#${rec.prNumber}`;
-      recordQa(this.state.ops, repo.id, pass, this.qaWaits.get(key) ?? null, Date.now());
-      this.qaWaits.delete(key);
       // On a fail: a conflict with the default branch is the merge gate's job, not the manager's (on QA's last round),
       // and the checks are recorded so a re-run of a red one can count as the fix.
       const pull = !pass ? await this.backend.prDetails(repo.fullName, rec.prNumber).catch(() => null) : null;
@@ -3822,10 +3819,14 @@ export class Swarm {
         // Stopped before it was in: the PR is the manager's to decide, unless it went back in line or a newer run has it.
         if (this.stillHas(a, run, { rec, task: 'qa' })) this.qaStopped(rec);
         this.appendLog(a, [{ kind: 'system', text: `QA of PR #${rec.prNumber} was let go before its verdict was in, so it doesn't count.` }]);
-        this.abandoned(a); // its PR closed or merged meanwhile: their desk is cleared
+        this.abandoned(a, run); // its PR closed or merged meanwhile: their desk is cleared
         return;
       }
       a.status = 'done';
+      this.ledger({ kind: 'qa', repoId: repo.id, pr: rec.prNumber, round: rec.round, pass, tester: a.id, author: rec.devAgentId, at: Date.now() });
+      const key = `${repo.id}#${rec.prNumber}`;
+      recordQa(this.state.ops, repo.id, pass, this.qaWaits.get(key) ?? null, Date.now());
+      this.qaWaits.delete(key);
       const qaRounds = rec.round - rec.retests; // rounds QA itself asked for
       const nextStatus = next === 'conflict' ? 'failed' : next;
       const fixInstructions = report.fixInstructions ?? report.checks.filter((c) => c.result === 'fail').map((c) => `${c.name}: ${c.details}`).join('\n');

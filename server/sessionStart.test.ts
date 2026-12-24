@@ -360,6 +360,8 @@ describe("QA's verdict", () => {
     sessions[0].report.finished({ ok: true, text: '', structured: PASS, costUsd: 0, turns: 1, errors: [] });
     await vi.waitFor(() => expect(backend.commentPull).toHaveBeenCalledOnce());
     expect(agent.status).toBe('working');
+    const statistics = () => JSON.stringify([office.state.ops, office.state.progress]);
+    const before = statistics();
     if (meanwhile === 'the watchdog') office.watchdogTick();
     if (meanwhile.startsWith('a Stop')) swarm.stopAgent(agent.id);
     if (meanwhile === 'a Stop and a cleared desk') swarm.resetAgent(agent.id);
@@ -371,6 +373,7 @@ describe("QA's verdict", () => {
     posted.resolve('https://example.test/comment');
     await vi.waitFor(() => expect(office.syncRepo).toHaveBeenCalled());
     expect(rec).toMatchObject(outcome);
+    expect(statistics() !== before).toBe(outcome.status === 'passed'); // pass rate and careers
     expect(agent.status).toBe(/another task|new QA/.test(meanwhile) ? 'preparing' : meanwhile === 'a Stop' ? 'stopped' : outcome.status === 'passed' ? 'done' : 'idle');
   });
 
@@ -385,6 +388,25 @@ describe("QA's verdict", () => {
     office.state.qa = [];
     office.stopForClosure(agent, 'PR #7 was merged');
     posted.resolve('');
+    await settled();
+    expect(agent).toMatchObject({ status: 'idle', task: null });
+  });
+
+  it("leaves the desk of the agent's next task to that task's own end", async () => {
+    const { backend, office, sessions, agent, start, letGo } = await qaRun('local');
+    const posted = gate<string>();
+    vi.spyOn(office, 'renderQaComment').mockResolvedValue('report');
+    backend.commentPull = vi.fn(() => posted.promise);
+    start();
+    sessions[0].report.finished({ ok: true, text: '', structured: PASS, costUsd: 0, turns: 1, errors: [] });
+    await vi.waitFor(() => expect(backend.commentPull).toHaveBeenCalledOnce());
+    letGo('given another task');
+    start();
+    office.stopForClosure(agent, 'issue #5 was closed');
+    posted.resolve('');
+    await settled();
+    expect(agent).toMatchObject({ status: 'stopped', task: 'issue', issueNumber: 5 }); // its session is still ending
+    sessions[1].report.finished({ ok: false, text: '', costUsd: 0, turns: 0, errors: ['Stopped by manager'] });
     await settled();
     expect(agent).toMatchObject({ status: 'idle', task: null });
   });
