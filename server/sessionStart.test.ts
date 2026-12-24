@@ -127,6 +127,7 @@ describe("a cloud agent's session", () => {
     box.resolve({});
     await settled();
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    sessions[0].report.sessionId('theirs'); // a CLI says its conversation's id before its turn ends
     sessions[0].report.finished({ ok: true, text: 'Done.', costUsd: 0, turns: 1, errors: [] });
     office.newTerminal(agent.id).onIdlePrompt?.('One more thing');
     await settled();

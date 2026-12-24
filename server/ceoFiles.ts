@@ -25,7 +25,7 @@ export function officeReader(roots: () => string[]): OfficeReader {
     const real = (await Promise.all(named.map((root) => fs.realpath(root).catch(() => null)))).filter((root) => root !== null);
     const inside = (file: string, folders: string[]) => folders.some((root) => contains(root, file, process.platform));
     const full = path.resolve(named[0], target);
-    // Before it is looked up: on Windows, asking for \\server\share signs in there.
+    // The path as asked for, before it is looked up: on Windows, asking for \\server\share signs in there.
     if (!inside(full, [...named, ...real])) throw new Error(OUTSIDE);
     const file = await fs.realpath(full).catch(() => null);
     if (file === null) throw new Error(`No such file or folder: ${target}.`);

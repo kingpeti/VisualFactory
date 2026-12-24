@@ -14,17 +14,25 @@ interface Agent {
   name: string;
   cli: AgentCli | '';
   status: string;
+  sessionId: string | null;
+  sessionCli: AgentCli | null;
+  terminal?: unknown;
 }
 
 type Internals = {
   state: { agents: Agent[]; repos: { id: string }[]; qa: object[] };
   repoRt: Map<string, { cloneStatus: string }>;
-  agentRt: Map<string, { log: LogEntry[]; session: unknown; qaResume?: object }>;
+  agentRt: Map<string, { log: LogEntry[]; session: unknown; qaResume?: object; terminal: { outputAt: number } | null }>;
+  activity: Map<string, number>;
   clis: CliView[];
   schedule(): void;
   ensureCeo(interrupted: unknown[]): void;
   startCeoWork(): void;
   onQaFinished(agent: unknown, repo: unknown, result: SessionResult): Promise<void>;
+  onFixFinished(agent: unknown, repo: unknown, result: SessionResult): Promise<void>;
+  runFix(agent: unknown, repo: unknown, rec: unknown): Promise<void>;
+  signedOutMidTask(agent: unknown, repo: unknown, result: SessionResult, cli: AgentCli, again: () => void): Promise<void>;
+  activeAt(agent: unknown): number;
 };
 
 const DONE: SessionResult = { ok: true, text: 'Done.', costUsd: 0, turns: 1, errors: [] };
@@ -178,6 +186,60 @@ describe('a change of coding agent', () => {
     const { swarm, started, quinn } = await ready();
     const { opts } = await started(() => swarm.message(quinn.id, 'Rename the button.', 'terminal'));
     expect(opts).toMatchObject({ cli: 'claude', resumeSessionId: 'claude-1', typed: true });
+  });
+
+  it("does not take what is typed at the new one's CLI to the old conversation", async () => {
+    const { swarm, started, quinn } = await ready();
+    const { callbacks } = await started(() => swarm.message(quinn.id, 'Rename the button.'));
+    callbacks.finished({ ...DONE, ok: false, interrupted: true }); // Esc in its first turn: Codex hasn't told its id yet
+    await vi.waitFor(() => expect(quinn.status).toBe('stopped'));
+    await expect(swarm.message(quinn.id, 'No, the menu.', 'terminal')).rejects.toMatchObject({ status: 409 });
+  });
+
+  it.each([
+    { had: 'no conversation yet', told: null, again: { cli: 'codex', prompt: 'Rename the button.', resumeSessionId: undefined } },
+    { had: 'a conversation', told: 'thread-1', again: { cli: 'codex', prompt: expect.stringContaining('signed in again'), resumeSessionId: 'thread-1' } },
+  ])('goes on after a new sign-in with the coding agent that was signed out, which had $had', async ({ told, again }) => {
+    const { swarm, internals, started, quinn } = await ready();
+    const { callbacks } = await started(() => swarm.message(quinn.id, 'Rename the button.'));
+    if (told) {
+      callbacks.sessionId(told);
+      quinn.cli = 'claude'; // changed while they wait to be signed in
+    }
+    Object.assign(quinn, { host: 'box' });
+    const signedOut = vi.spyOn(internals, 'signedOutMidTask').mockResolvedValue();
+    callbacks.finished({ ...DONE, ok: false, signedOut: true });
+    Object.assign(quinn, { host: 'local' });
+    const { opts } = await started(() => signedOut.mock.calls[0][4]());
+    expect(opts).toMatchObject(again);
+  });
+
+  it("goes on with a PR's own conversation only where the coding agent that made it is picked", async () => {
+    const { internals, backend, started, quinn } = await ready();
+    const [repo] = internals.state.repos;
+    vi.spyOn(backend, 'prDetails').mockRejectedValue(new Error('offline'));
+    const rec = { repoId: repo.id, prNumber: 7, status: 'failed', round: 1, retests: 0, mergeFixes: 0, sessionFailures: 0, checks: [], updatedAt: 1, issueNumber: null, testedSha: null, passedSha: null, devAgentId: quinn.id, devSessionId: 'claude-1', devSessionCli: 'claude' };
+    internals.state.qa.push(rec);
+    const fix = async () => {
+      Object.assign(rec, { status: 'failed' });
+      quinn.status = 'done';
+      return started(() => internals.runFix(quinn, repo, rec));
+    };
+    const first = await fix();
+    expect(first.opts).toMatchObject({ cli: 'codex', resumeSessionId: undefined });
+    first.callbacks.sessionId('thread-1'); // and it pushed nothing, so the PR's conversation is still Claude Code's
+    expect((await fix()).opts).toMatchObject({ cli: 'codex', resumeSessionId: undefined });
+    quinn.cli = 'claude';
+    expect((await fix()).opts).toMatchObject({ cli: 'claude', resumeSessionId: 'claude-1' });
+  });
+
+  it("is seen at work by its terminal's output, as Codex tells nothing until its turn ends", async () => {
+    const { swarm, internals, started, quinn } = await ready();
+    await started(() => swarm.message(quinn.id, 'Rename the button.'));
+    const { terminal } = internals.agentRt.get(quinn.id) ?? {};
+    if (!terminal) throw new Error('no terminal');
+    terminal.outputAt = Date.now() + 60_000;
+    expect(internals.activeAt(quinn)).toBe(terminal.outputAt);
   });
 
   it('lets a tester finish the report they began', async () => {

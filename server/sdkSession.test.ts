@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import type { HookCallback, Options } from '@anthropic-ai/claude-agent-sdk';
 import { expect, it, vi } from 'vitest';
 import { startSession, type SessionCallbacks, type SessionOptions } from './agentRunner.ts';
-import { claudeRuleSettings } from './cliRules.ts';
+import { CLAUDE_CEO_DENIED_TOOLS, claudeRuleSettings } from './cliRules.ts';
 import { GIT_GUARD_SOURCE } from './gitGuard.ts';
 import { sessionRules } from './officeRules.ts';
 
@@ -58,6 +58,15 @@ it('starts with the rules, and says each refusal once', async () => {
   expect(sdk.options?.disallowedTools).toEqual(expect.arrayContaining(['EnterWorktree', 'ExitWorktree']));
   const context = { signal: new AbortController().signal } as Parameters<NonNullable<Options['canUseTool']>>[2];
   expect(await sdk.options?.canUseTool?.('Bash', { command: 'gh pr merge 5' }, context)).toMatchObject({ behavior: 'deny' });
+});
+
+it("gives the CEO the office's MCP server only, and nothing that runs or writes", async () => {
+  const rules = sessionRules({ role: 'ceo', defaultBranch: '', workDir: process.cwd(), temp: null, readOnlyDirs: [] });
+  const quiet = { log: vi.fn(), tool: vi.fn(), sessionId: vi.fn(), browserUrl: vi.fn(), screenshot: vi.fn() };
+  await new Promise<unknown>((resolve) => {
+    startSession({ cwd: process.cwd(), prompt: 'go', systemAppend: '', model: '', effort: 'high', browserTesting: false, additionalDirectories: [], role: 'ceo', rules } as unknown as SessionOptions, { ...quiet, finished: resolve } as unknown as SessionCallbacks);
+  });
+  expect(sdk.options).toMatchObject({ strictMcpConfig: true, allowedTools: ['Glob', 'Grep'], disallowedTools: expect.arrayContaining(CLAUDE_CEO_DENIED_TOOLS) });
 });
 
 it('gives a QA session no GitHub login, and every session a guard that is there', async () => {

@@ -173,7 +173,8 @@ interface PersistedAgent {
 /** A pull request's trip through QA. */
 interface QaRecord extends Omit<QaView, 'ceoLooking'> {
   issueNumber: number | null;
-  devSessionId: string | null; // the dev's Claude Code session, resumed to fix QA findings
+  devSessionId: string | null; // the dev's session, resumed to fix QA findings
+  devSessionCli?: AgentCli | null; // the coding agent that made it, the only one that can resume it (absent in older records)
   fixInstructions: string | null;
   sessionFailures: number;
   testedSha: string | null; // the head commit QA is testing
@@ -194,6 +195,10 @@ interface QaRecord extends Omit<QaView, 'ceoLooking'> {
   triages: number; // CEO triage jobs it has had (triage.ts caps them)
   escalated: boolean; // needs-human and the manager has been told; cleared when it leaves needs-human
 }
+
+/** The session a developer's next fix goes on with: their latest, if they have one. */
+const devSession = (dev: PersistedAgent | null | undefined, rec: Pick<QaRecord, 'devSessionId' | 'devSessionCli'>) =>
+  dev?.sessionId ? { devSessionId: dev.sessionId, devSessionCli: dev.sessionCli } : { devSessionId: rec.devSessionId, devSessionCli: rec.devSessionCli };
 
 /** The PR work a desk is being set up for. author: the PR's author before a fix was handed out (restored if it can't start). */
 type PrepJob = { rec: QaRecord; task: 'qa'; queuedAt: number } | { rec: QaRecord; task: 'fix'; author: string | null };
@@ -262,6 +267,7 @@ interface AgentRuntime {
   shots: Shot[]; // every screenshot of the current session (QA evidence)
   terminal: AgentTerminal | null; // their terminal, once they've run in the terminal runtime
   qaResume?: { cwd: string; systemAppend: string } | null; // the QA run's one resume for a missing report, until used
+  ran?: { cli: AgentCli; saved: boolean }; // their latest session: its coding agent, and whether sessionId is its own yet (Codex says at a turn's end)
 }
 
 interface RepoRuntime {
@@ -3355,6 +3361,8 @@ export class Swarm {
     const prRun = this.prRunOf(a);
     const { how, dropped } = this.sessionRuntime(a, resumeSessionId, mode);
     this.noteFreshSession(a, dropped, how.cli);
+    const ran = { cli: how.cli ?? 'claude', saved: !!how.resumeSessionId };
+    rt.ran = ran;
     const linkedDirs = linked ?? (a.host === 'box' ? [] : this.linkedRepos(repo).map((linkedRepo) => this.backend.mainDir(linkedRepo.fullName)));
     const machineEnv = this.machineEnv(a);
     this.emitAgent(a);
@@ -3398,8 +3406,9 @@ export class Swarm {
         },
         sessionId: (id) => {
           if (rt.run !== run) return;
+          ran.saved = !!id;
           a.sessionId = id;
-          a.sessionCli = id ? (how.cli ?? 'claude') : null;
+          a.sessionCli = id ? ran.cli : null;
         },
         browserUrl: (url) => {
           if (rt.run !== run) return;
@@ -3427,8 +3436,12 @@ export class Swarm {
             void this.lookForClis();
           }
           if (rt.run !== run) return this.lateResult(a, repo, run, prRun, result);
-          // A cloud agent's CLI whose login expired: the task carries on (the same conversation) once it's signed in again.
-          const again = () => this.startAgentSession(a, repo, cwd, a.sessionId ? SIGNED_IN_AGAIN : prompt, systemAppend, a.sessionId ?? undefined, outputSchema, 'carry-on');
+          // A cloud agent's CLI whose login expired: the task carries on once it's signed in again, in the same
+          // conversation if it has one to resume yet.
+          const again = () =>
+            ran.saved && a.sessionId
+              ? this.startAgentSession(a, repo, cwd, SIGNED_IN_AGAIN, systemAppend, a.sessionId, outputSchema, 'carry-on')
+              : this.startAgentSession(a, repo, cwd, prompt, systemAppend, resumeSessionId, outputSchema, mode);
           if (a.host === 'box' && result.signedOut) void this.signedOutMidTask(a, repo, result, how.cli ?? 'claude', again);
           else void this.onFinished(a, repo, result, mode === 'message');
         },
@@ -3537,7 +3550,7 @@ export class Swarm {
     const failedEarly = a.prNumber ? this.state.qa.find((q) => q.repoId === repo.id && q.prNumber === a.prNumber && q.status === 'failed') : undefined;
     if (failedEarly) {
       // QA failed the PR while this session was still going (#199): the fix was kept for them, and resumes this session.
-      this.setQa(failedEarly, { devAgentId: a.id, devSessionId: a.sessionId ?? failedEarly.devSessionId });
+      this.setQa(failedEarly, { devAgentId: a.id, ...devSession(a, failedEarly) });
       this.appendLog(a, [{ kind: 'system', text: `📨 QA already failed PR #${a.prNumber}; fixing it is next.` }]);
     } else if (a.prNumber) {
       this.queueQa(repo, a.prNumber, a, a.issueNumber);
@@ -3578,7 +3591,7 @@ export class Swarm {
     let rec = this.state.qa.find((q) => q.repoId === repo.id && q.prNumber === prNumber);
     if (rec) {
       if (rec.status === 'testing') return;
-      this.setQa(rec, { status: 'queued', devAgentId: dev?.id ?? rec.devAgentId, devSessionId: dev?.sessionId ?? rec.devSessionId });
+      this.setQa(rec, { status: 'queued', devAgentId: dev?.id ?? rec.devAgentId, ...devSession(dev, rec) });
     } else {
       rec = {
         repoId: repo.id,
@@ -3592,7 +3605,7 @@ export class Swarm {
         commentUrl: null,
         updatedAt: Date.now(),
         issueNumber,
-        devSessionId: dev && dev.prNumber === prNumber ? dev.sessionId : null,
+        ...devSession(dev?.prNumber === prNumber ? dev : null, { devSessionId: null }),
         fixInstructions: null,
         sessionFailures: 0,
         mergeNote: null,
@@ -4043,6 +4056,7 @@ export class Swarm {
     ] : null;
     const prompt = (managerFix ?? (mergeFix ? [...mergeFix, ownPrLine(repo.defaultBranch), mergeEnd] : qaFix)).filter((line) => line !== '').join('\n');
     const resume = original && rec.devSessionId ? rec.devSessionId : undefined;
+    if (resume && rec.devSessionCli) dev.sessionCli = rec.devSessionCli; // their latest session may be another coding agent's
     this.startAgentSession(dev, repo, cwd, prompt, this.buildSystemAppend(dev, repo, cwd, headRef, { pr: rec.prNumber, headRef }, desk.deps), resume);
   }
 
@@ -4083,7 +4097,7 @@ export class Swarm {
         this.fixNudged.delete(key);
         a.status = 'done';
         this.appendLog(a, [{ kind: 'done', text: `✔ No change needed for PR #${rec.prNumber}: ${noChange?.replace(/[.!\s]+$/, '')}. Back to QA for a re-test.` }]);
-        this.setQa(rec, { ...next.set, devSessionId: a.sessionId ?? rec.devSessionId });
+        this.setQa(rec, { ...next.set, ...devSession(a, rec) });
         this.toast('info', `${a.name} says PR #${rec.prNumber} needs no change; QA re-tests it`);
         return;
       }
@@ -4105,7 +4119,7 @@ export class Swarm {
     if (!step.pushed) return this.unpushed(a, repo, rec, step);
     a.status = 'done';
     this.appendLog(a, [step.log]);
-    this.setQa(rec, { ...step.set, devSessionId: a.sessionId ?? rec.devSessionId });
+    this.setQa(rec, { ...step.set, ...devSession(a, rec) });
     this.toast(
       'info',
       step.set.status === 'passed'
@@ -4135,7 +4149,7 @@ export class Swarm {
     agent.status = 'done';
     this.appendLog(agent, [{ kind: 'done', text: `✔ No change needed for PR #${rec.prNumber}: ${reason}. The manager decides.` }]);
     debugLog('refine', 'developer says no change needed', { repo: repo.fullName, pr: rec.prNumber, head });
-    this.setQa(rec, { status: 'needs-human', sessionFailures: 0, mergeNote: `the developer says no change is needed${unseen}`, stuckWhy: `the developer says no change is needed: ${reason}`, devSessionId: agent.sessionId ?? rec.devSessionId });
+    this.setQa(rec, { status: 'needs-human', sessionFailures: 0, mergeNote: `the developer says no change is needed${unseen}`, stuckWhy: `the developer says no change is needed: ${reason}`, ...devSession(agent, rec) });
     this.escalate(rec, null);
     this.toast('info', `${agent.name} says PR #${rec.prNumber} needs no change; it needs you`);
   }
@@ -4181,7 +4195,8 @@ export class Swarm {
       return;
     }
     if (BUSY.includes(a.status)) throw new HttpError(409, `${a.name} is still setting up; try again in a moment`);
-    if (!a.sessionId || !a.branch || a.task === 'qa') throw new HttpError(409, `${a.name} has no session to continue. Give them an issue or a PR to test instead.`);
+    // Typed at a CLI whose conversation has no id yet: sessionId is an earlier one's, which that CLI isn't in.
+    if (!a.sessionId || !a.branch || a.task === 'qa' || (typed && rt.ran && !rt.ran.saved)) throw new HttpError(409, `${a.name} has no session to continue. Give them an issue or a PR to test instead.`);
     this.ensureSlot();
     this.appendLog(a, [{ kind: 'manager', text: `▶ Manager: ${text}` }]);
     const cwd = this.deskOf(a, repo);
@@ -5311,8 +5326,9 @@ export class Swarm {
 
   /** When an agent's session last showed signs of life. Claude Code reports every step; other CLIs may only report a turn's end, so their terminal output counts too. */
   private activeAt(a: PersistedAgent) {
-    const term = this.agentRt.get(a.id)?.terminal;
-    const cli = a.sessionCli ?? (a.cli || this.state.settings.defaultCli);
+    const rt = this.agentRt.get(a.id);
+    const term = rt?.terminal;
+    const cli = rt?.ran?.cli ?? a.sessionCli ?? (a.cli || this.state.settings.defaultCli);
     return Math.max(this.activity.get(a.id) ?? a.startedAt ?? Date.now(), cli !== 'claude' && term ? term.outputAt : 0);
   }
 

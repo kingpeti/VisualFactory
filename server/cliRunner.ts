@@ -9,7 +9,7 @@ import { HOME_DIR } from './config.ts';
 import { BOX_CDP, BoxPty, boxHooksReady, finishedTurn, lookAtBoxCli, readFrom, type BoxCliRecord } from './boxCli.ts';
 import { BOX_BIN, BOX_CLI_BIN, BOX_HOME, boxSessionDir, signInCommand, tmuxKill } from './boxScripts.ts';
 import { BOX_ENV } from './cloud.ts';
-import { ADD_DIR_TITLE, bundledClaude, checkOpenCodeVersion, cliLabel, CLIS, CODEX_HOOK_SOURCE, codexServersOff, codexThread, commandFor, hookReviewKey, interruptions, isCli, launchArgs, managerQuestion, NOTIFY_SOURCE, OPENCODE_PLUGIN_SOURCE, screenSince, signedOutScreen, startupKey, STATUSLINE_SOURCE, trustKey } from './clis.ts';
+import { ADD_DIR_TITLE, bundledClaude, checkOpenCodeVersion, cliLabel, CLIS, CODEX_HOOK_SOURCE, codexFailure, codexServersOff, codexThread, commandFor, hookReviewKey, interruptions, isCli, launchArgs, managerQuestion, NOTIFY_SOURCE, OPENCODE_PLUGIN_SOURCE, screenSince, signedOutScreen, startupKey, STATUSLINE_SOURCE, trustKey } from './clis.ts';
 import { adoptPty, discardPty, hooksReady as keeperHooksReady, keeperHookUrl, keeperPid, leaveKeeper, spawnPty, startKeeper, terminalsAvailable, type Pty } from './ptyClient.ts';
 import type { BoxApi } from './box.ts';
 import {
@@ -57,6 +57,8 @@ const BIN_DIR = path.join(HOME_DIR, 'bin');
 const FINISH_GRACE_MS = 3000;
 /** Starting up: how long before the office says the CLI seems to be waiting on something. */
 const BOOT_MS = 60_000;
+/** How long Codex's screen has to stay the same before the office takes its error for the end of the turn. */
+const FAILED_QUIET_MS = 15_000;
 /** Claude's usage warning, the way the SDK's allowed_warning is used: pace new work from here. */
 const USAGE_WARN_PCT = 90;
 /** Prompts longer than this go in a file: Windows caps a command line at 32K characters. */
@@ -154,12 +156,12 @@ function toolOutput(response: unknown): { text: string; images: { data: string; 
   return { text: '', images };
 }
 
-/** A pseudo-terminal whose CLI just died throws on writes and resizes before it reports the exit: ignore that. */
+/** For what may fail and doesn't matter then: a pseudo-terminal whose CLI just died throws on writes and resizes before it reports the exit. */
 function quietly(fn: () => void) {
   try {
     fn();
   } catch {
-    // the CLI is gone; its exit is on the way
+    // the CLI is gone (its exit is on the way), or the file is
   }
 }
 
@@ -526,6 +528,7 @@ export const lostConversation = (screen: string) => /No conversation found with 
  * Where a prompt too long for the command line goes. The CEO's is in their own folder, which their read_file tool can
  * reach, under a name of its own: the session folder's holds the token of the office's endpoints.
  */
+const CEO_TASK_FILE = /^task-[0-9a-f-]{36}\.md$/;
 export function promptFile(role: AgentRole, cwd: string, sessionDir: string, pathApi: Pick<typeof path, 'join'>): string {
   return role === 'ceo' ? pathApi.join(cwd, `task-${crypto.randomUUID()}.md`) : pathApi.join(sessionDir, 'task.md');
 }
@@ -571,6 +574,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
   let finishTimer: NodeJS.Timeout | undefined;
   let bootTimer: NodeJS.Timeout | undefined;
   let screenTimer: NodeJS.Timeout | undefined;
+  let failureTimer: NodeJS.Timeout | undefined;
   let shotTimer: NodeJS.Timeout | undefined;
   const nudged = new Set<string>();
   let trustKeys = 0; // keys pressed on a folder-trust question (a few at most)
@@ -622,6 +626,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
     }
     for (const t of [finishTimer, bootTimer]) clearTimeout(t);
     clearInterval(screenTimer);
+    clearInterval(failureTimer);
     clearInterval(shotTimer);
     collectShots(true);
     if (term.onInput === watchKeys) term.onInput = null;
@@ -926,6 +931,8 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
     if (!box) {
       writeHelpers();
       fs.mkdirSync(dir, { recursive: true });
+      // A session the office closed on (or that died with it) left its long prompt behind, where the CEO would find it.
+      if (opts.role === 'ceo') for (const name of fs.readdirSync(opts.cwd)) if (CEO_TASK_FILE.test(name)) quietly(() => fs.rmSync(path.join(opts.cwd, name)));
     }
     const boxHook = `node ${BOX_BIN}/hook.cjs ${events}`;
     // Only the office's own copy: an older Claude Code stops at an event it doesn't know.
@@ -1056,6 +1063,19 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
     }, BOOT_MS + 5000 * addDirs.length);
   };
 
+  /**
+   * Codex tells the office nothing when a turn fails: only its screen does. The watchdog frees an agent left like that,
+   * but nobody would the CEO, and all their later work would wait.
+   */
+  const watchFailure = () => {
+    failureTimer = setInterval(() => {
+      const failure = Date.now() - term.outputAt > FAILED_QUIET_MS ? codexFailure(screenSince(term.screen(), header)) : null;
+      if (!failure) return;
+      if (interruptions(failure)) interrupted();
+      else finish({ ok: false, text: lastText, errors: [failure] });
+    }, 5_000);
+  };
+
   /** No CLI came of this session, so none will remove its folder when it closes. */
   const dropFiles = () => fs.rm(dir, { recursive: true, force: true, maxRetries: 5 }, () => undefined);
 
@@ -1075,6 +1095,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
     wire(launching, opts.office);
     shotTimer = setInterval(collectShots, 2000);
     watchBoot(pty);
+    if (cli === 'codex' && opts.role === 'ceo') watchFailure();
   };
 
   /** The same in the agent's Box: the session's files go there first, then the CLI starts under tmux. */

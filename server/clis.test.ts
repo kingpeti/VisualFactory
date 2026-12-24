@@ -2,7 +2,7 @@ import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
-import { boxVersions, ceoCliChoice, CLIS, CODEX_HOOK_EVENTS, codexHookCommand, codexServersOff, CROSS_TURN_TOOLS, hookReviewKey, interruptions, launchArgs, localUrl, managerQuestion, nextSession, oneAtATime, screenSince, signedOutScreen, startupKey, trustKey, unwrapCmdShim, type LaunchContext } from './clis.ts';
+import { boxVersions, ceoCliChoice, CLIS, CODEX_HOOK_EVENTS, codexFailure, codexHookCommand, codexServersOff, CROSS_TURN_TOOLS, hookReviewKey, interruptions, launchArgs, localUrl, managerQuestion, nextSession, oneAtATime, screenSince, signedOutScreen, startupKey, trustKey, unwrapCmdShim, type LaunchContext } from './clis.ts';
 import { CLAUDE_CEO_DENIED_TOOLS, codexCeoArgs } from './cliRules.ts';
 import { sessionRules } from './officeRules.ts';
 import { LOCAL_PROVIDERS } from '../shared/models.ts';
@@ -229,6 +229,25 @@ describe('interruptions', () => {
     expect(interruptions(['● Bash(sleep 4)', '  ⎿  Interrupted · What should Claude do instead?', '❯ '].join('\n'))).toBe(1);
     expect(interruptions('■ Conversation interrupted - tell the model what to do differently.\n› ')).toBe(1);
     expect(interruptions('● done\n❯ ')).toBe(0);
+  });
+});
+
+describe('codexFailure', () => {
+  const screen = (...rows: string[]) => ['› Review the company.', '', ...rows, '', '› Ask Codex to do anything', '', '  GPT-6-Sol medium · ~\\ceo      ⚠ 2 warnings · f2 to view', ''].join('\n');
+
+  it('reads why a turn failed, once Codex is back at its prompt', () => {
+    expect(codexFailure(screen('• Hook failed', '  └ hook exited with code 1', '', "■ The 'gpt-9' model is not supported.", ''))).toBe("The 'gpt-9' model is not supported.");
+    expect(codexFailure(screen('■ You’ve hit your usage limit. Visit', 'https://chatgpt.com/settings/usage or try again later.', ''))).toBe('You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage or try again later.');
+  });
+
+  it('finds none in a turn that goes on, or ended well', () => {
+    expect(codexFailure(screen('• All done.', ''))).toBeNull();
+    expect(codexFailure(screen('• Working (12s • esc to interrupt)', ''))).toBeNull();
+    expect(codexFailure(screen('  ■ in an answer', ''))).toBeNull();
+    expect(codexFailure('')).toBeNull();
+    // an earlier turn's error, with the next prompt below it
+    expect(codexFailure(screen('■ The model is at capacity.', '', '› Try again.', '', '• Working (3s • esc to interrupt)', ''))).toBeNull();
+    expect(codexFailure(screen('■ The model is at capacity.', '', '› Try again.', ''))).toBeNull();
   });
 });
 

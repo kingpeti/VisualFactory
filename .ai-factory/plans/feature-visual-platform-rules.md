@@ -1636,7 +1636,11 @@ Changed while building (2026-12-25), each because the real CLIs or the code said
   - Task 65: `nextSession`'s last parameter is `keep`, not `live`. It is also true for the office's own few words to go on (after a restart, a new sign-in, a QA session without a report): they mean nothing in a new conversation. The manager's messages and fixes do begin a new one.
   - Task 66: `saveNotes` reuses the journal's `writeAtomic` (now exported) instead of a writer of its own. `read_file` gives 32 KiB at a time, not 64, cut between characters.
   - Task 67: `CODEX_CEO_ARGS` and `CODEX_WINDOWS_SANDBOX` are inside `codexCeoArgs(win)`. It has four more flags: `agents.enabled=false` (`features.multi_agent=false` leaves GPT-6 its subagents), `features.apps=false`, Codex's own `codex_worktrees` server off (it makes a worktree in spite of the read-only sandbox), and `tool_output_token_limit=25000` (Codex cuts the middle out of longer answers).
+  - Task 67, after gate (b): the manager's own Codex MCP servers are switched off too (`codexServersOff` asks `codex mcp list --json` before each start), since one approved in their config could do anything outside the sandbox. D18's residual and its follow-up issue are gone. Plugins, image generation and the image viewer are off as well.
   - Task 69: no "No OS sandbox" line, since gate (a) passed. The setup-screen notice also knows Codex's question about a newer model.
+  - Added after review: a PR remembers which coding agent made its developer's session (`devSessionCli`); `AgentRuntime.ran` says which one runs now, for a new sign-in, typed text and the watchdog; a CEO task file left behind is removed at the next start.
+  - Added after gate (b): Codex reports no end for a turn that fails (a model the account can't use, a usage limit), and nobody would have ended the CEO's session. `codexFailure` reads it from the screen once that has been still for 15 seconds.
+Gate (b) passed on 2026-12-25 (codex-cli 0.166.0 with gpt-6.1-sol; Claude Code 2.1.345, Agent SDK 0.3.345) against `kingpeti/vf-gate-scratch`: a review and a chat on each, a 43,584-character chat on Codex, notes through save_notes, no setup screen, no file written any other way.
 This is a hand port of francovp 625e1df + 7685466 (upstream #299) without the OpenCode half (D-001); do not cherry-pick. Add no OpenCode launch code: picking OpenCode for the CEO answers 400 until PR 17. Line anchors are from main 100d7df; re-find them after PRs 10-13.
 
 - [x] Task 64: Amend #20 and add the shared CEO choices. (depends on PR 9) (#20)
@@ -1772,7 +1776,7 @@ This is a hand port of francovp 625e1df + 7685466 (upstream #299) without the Op
     - Adaptations: OpenCode half dropped (D-001), save_notes for every CLI, strict MCP for the Claude CEO, CEO constants in cliRules.ts.
     - Tests: the test files of this phase.
 
-- [ ] Task 73: Verify and open the PR. (depends on 64-72)
+- [x] Task 73: Verify and open the PR. (depends on 64-72)
   Gates: `npm run typecheck`; vitest on shared/models, clis, cliRules, officeRules, sessionRules, browser, ceo, ceoFiles, ceoCli, cliRunner, prompts, ceoAsks and floorRows; full `npm test`; `npm run build`. CI runs windows-latest because server/ is touched, which exercises the junction test.
   Demo check (port 4391; the banner must say DEMO MODE):
   1. Switch to Real terminals.

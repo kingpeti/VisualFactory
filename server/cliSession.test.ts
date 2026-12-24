@@ -88,6 +88,82 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
+describe('a Codex CEO in a terminal', () => {
+  let folder: string;
+  let ceo: string;
+  let handle: ReturnType<typeof start>;
+  /** A `codex` that answers everything with `answer`. */
+  const install = (answer: string) =>
+    process.platform === 'win32'
+      ? fs.writeFileSync(path.join(folder, 'codex.cmd'), `@echo ${answer}\r\n`)
+      : fs.writeFileSync(path.join(folder, 'codex'), `#!/bin/sh\necho '${answer}'\n`, { mode: 0o755 });
+  const long = `Read this.\n${'word '.repeat(2000)}`;
+  const begin = (cb: ReturnType<typeof callbacks>) => {
+    const terminal = new AgentTerminal();
+    handle = start(terminal, cb, { role: 'ceo', task: undefined, cli: 'codex', agentId: 'ceo', cwd: ceo, prompt: long, office: {} as SessionOptions['office'], rules: sessionRules({ role: 'ceo', defaultBranch: '', workDir: ceo, temp: null, readOnlyDirs: [] }) });
+    return terminal;
+  };
+
+  beforeEach(() => {
+    folder = fs.mkdtempSync(path.join(os.tmpdir(), 'fake-codex-'));
+    ceo = path.join(folder, 'ceo');
+    fs.mkdirSync(ceo);
+    vi.stubEnv('PATH', `${folder}${path.delimiter}${process.env.PATH}`);
+  });
+  afterEach(() => fs.rmSync(folder, { recursive: true, force: true, maxRetries: 5 }));
+
+  it("gets the office's tools, none of the manager's MCP servers, and a long prompt in their own folder while it runs", async () => {
+    install('[{"name":"mine"}]');
+    const stale = 'task-11111111-1111-4111-8111-111111111111.md';
+    for (const name of [stale, 'NOTES.md']) fs.writeFileSync(path.join(ceo, name), 'x');
+    begin(callbacks());
+    await vi.waitFor(() => expect(keeper.started).toHaveLength(1), 20_000);
+    const { args } = keeper.started[0];
+    expect(args[args.length - 1]).toMatch(/^Your task is in .*task-[0-9a-f-]{36}\.md/);
+    expect(args.slice(0, 2)).toEqual(['-c', 'mcp_servers={"mine"={enabled=false}}']);
+    expect(args.find((arg) => arg.startsWith('mcp_servers.office='))).toMatch(/url="http:\/\/localhost:1\/api\/mcp\/[0-9a-f-]{36}"/);
+    const files = fs.readdirSync(ceo).sort();
+    expect(files).toEqual(['NOTES.md', expect.stringMatching(/^task-/)]);
+    expect(files).not.toContain(stale);
+    expect(fs.readFileSync(path.join(ceo, files[1]), 'utf8')).toBe(long);
+    handle.stop();
+    await vi.waitFor(() => expect(fs.readdirSync(ceo)).toEqual(['NOTES.md']));
+  });
+
+  it.each([
+    { said: "■ The 'gpt-9' model is not supported.", ends: { ok: false, errors: ["The 'gpt-9' model is not supported."] } },
+    { said: '■ Conversation interrupted - tell the model what to do differently.', ends: { ok: false, interrupted: true } },
+  ])('is over when a turn fails, which Codex says only on its screen: $said', async ({ said, ends }) => {
+    install('[]');
+    const cb = callbacks();
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] }); // the terminal draws with setTimeout
+    const terminal = begin(cb);
+    await vi.waitUntil(() => keeper.started.length === 1, { timeout: 20_000, interval: 50 });
+    const show = async (last: string) => {
+      terminal.write(['\x1b[2J\x1b[H› Review the company.', '', last, '', '› Ask Codex'].join('\r\n'));
+      await vi.waitUntil(() => terminal.screen().includes(last), { timeout: 5_000, interval: 20 });
+    };
+    await show('• Working (1s • esc to interrupt)');
+    vi.advanceTimersByTime(60_000);
+    expect(cb.finished).not.toHaveBeenCalled(); // a long answer shows nothing either
+    await show(said);
+    vi.advanceTimersByTime(10_000);
+    expect(cb.finished).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(10_000);
+    expect(cb.finished).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(ends));
+  });
+
+  it("does not start when Codex won't say which MCP servers there are", async () => {
+    install('nothing to see');
+    const cb = callbacks();
+    begin(cb);
+    await vi.waitFor(() => expect(cb.finished).toHaveBeenCalled(), 20_000);
+    expect(cb.finished.mock.calls[0][0]).toMatchObject({ ok: false, errors: [expect.stringContaining('MCP servers')] });
+    expect(keeper.started).toHaveLength(0);
+    await vi.waitFor(() => expect(fs.readdirSync(ceo)).toEqual([]));
+  });
+});
+
 describe('a Claude Code session in a terminal', () => {
   it('answers its calls by its rules, from its settings to the log', () => {
     const cb = callbacks();

@@ -127,18 +127,22 @@ type Command = { file: string; args: string[] };
 
 const VERSION_MS = 20_000; // a CLI's first start after an update can be slow
 
-/** The first line of a CLI's `--version`, or null when it doesn't run. */
-async function versionLine({ file, args }: Command, exec: typeof run): Promise<string | null> {
+/** What a CLI prints for a few arguments; rejects when it fails or never ends. */
+function ask({ file, args }: Command, question: string[], exec: typeof run, cwd?: string): Promise<string> {
   // Node starts no batch file by itself (a shim unwrapCmdShim doesn't know, such as pnpm's), and cmd.exe finds one in its own folder whatever is in the path.
   const batch = /\.(cmd|bat)$/i.test(file);
   const local = !file.startsWith('\\\\'); // cmd.exe can't work in a network folder
   const [program, first] = batch ? ['cmd.exe', ['/d', '/c', local ? `.\\${path.win32.basename(file)}` : file]] : [file, args];
-  const cwd = batch && local ? path.win32.dirname(file) : undefined;
-  const output = await Promise.race([
-    exec(program, [...first, '--version'], { cwd, timeoutMs: VERSION_MS }).catch(() => null),
+  return Promise.race([
+    exec(program, [...first, ...question], { cwd: batch && local ? path.win32.dirname(file) : cwd, timeoutMs: VERSION_MS }),
     // Its timeout stops only the program itself: one that stays, or whose child does, would keep a session waiting.
-    new Promise<null>((resolve) => setTimeout(() => resolve(null), VERSION_MS + 1_000).unref()),
+    new Promise<never>((_resolve, reject) => setTimeout(() => reject(new Error('it never answered')), VERSION_MS + 1_000).unref()),
   ]);
+}
+
+/** The first line of a CLI's `--version`, or null when it doesn't run. */
+async function versionLine(command: Command, exec: typeof run): Promise<string | null> {
+  const output = await ask(command, ['--version'], exec).catch(() => null);
   return output?.split(/\r?\n/)[0].trim().slice(0, 60) || null;
 }
 
@@ -210,8 +214,8 @@ export function ceoCliChoice(value: string, problemOf: (cli: AgentCli) => string
  * Flags that switch off the MCP servers in the manager's own Codex config, for the CEO: they run outside Codex's sandbox,
  * and one the manager approved there may do anything. Throws when Codex doesn't say which there are.
  */
-export async function codexServersOff({ file, args }: Command, cwd: string, exec = run): Promise<string[]> {
-  const answer = await exec(file, [...args, '-c', 'features.plugins=false', 'mcp', 'list', '--json'], { cwd, timeoutMs: VERSION_MS });
+export async function codexServersOff(command: Command, cwd: string, exec = run): Promise<string[]> {
+  const answer = await ask(command, ['-c', 'features.plugins=false', 'mcp', 'list', '--json'], exec, cwd);
   const servers = z.array(z.object({ name: z.string() })).parse(JSON.parse(answer));
   return servers.length ? ['-c', `mcp_servers={${servers.map(({ name }) => `${JSON.stringify(name)}={enabled=false}`).join(',')}}`] : [];
 }
@@ -548,6 +552,19 @@ export function managerQuestion(screen: string): 'idle resume' | 'other account'
  */
 export function interruptions(screen: string): number {
   return screen.split('\n').filter((l) => /\binterrupted\b/i.test(l)).length;
+}
+
+/**
+ * What Codex says went wrong when it stands at its prompt after a turn that failed (a model it can't use, a usage
+ * limit), or was interrupted: its "■" line, when nothing came after it. Null otherwise.
+ */
+export function codexFailure(screen: string): string | null {
+  const rows = screen.split('\n').map((row) => row.trimEnd());
+  const start = rows.findLastIndex((row) => row.startsWith('■ '));
+  if (start < 0) return null;
+  const end = rows.findIndex((row, index) => index > start && !row);
+  const after = rows.slice(end < 0 ? rows.length : end).filter((row) => /^[›•]/.test(row));
+  return after.length === 1 && after[0].startsWith('›') ? rows.slice(start, end).join(' ').slice(2) : null;
 }
 
 /**

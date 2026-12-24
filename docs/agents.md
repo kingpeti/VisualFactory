@@ -93,7 +93,7 @@ What an agent may do follows from its task, not from who it is. Before each tool
 | builder | building an issue, fixing a PR | push to the default branch, force-push, push tags, merge, review, release, change repository settings, write files outside its worktree and temp folder |
 | tester | QA | all of that, and commit, push, or open, edit or comment on issues and PRs |
 | read-only | none yet | run anything but reading commands, write files |
-| ceo | the CEO | use a shell, write any file but its notes |
+| ceo | the CEO | use a shell, write files (its notes go through `save_notes`) |
 
 A refused call shows as `⛔ Office rule: ...` in the agent's log (in a real terminal, Claude Code shows the same reason in its own words), with what to do instead, and the agent carries on. The rules also hold for what the agent does when you type at its prompt, but not for a command you run there yourself with `!`. A CLI that was already running when the office got these rules can't take them all on, so the office closes it when it starts: work it was doing goes on in a fresh CLI, as after any cut-off (a PR under test goes back in line), and so does the conversation when you send a message. See the [safety model](how-it-works.md#safety-model) for what isn't covered.
 
