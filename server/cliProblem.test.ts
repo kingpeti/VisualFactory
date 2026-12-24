@@ -259,6 +259,23 @@ describe('an office with OpenCode 1', () => {
     start.mockRestore();
   });
 
+  it('has filed an issue even when who it was for got other work meanwhile', async () => {
+    const office = swarm as unknown as { state: { agents: { id: string; status: string }[] }; backend: { createIssue(): Promise<number> }; toast(level: string, text: string): void };
+    const { repo, agent: chosen } = floor();
+    const agent = office.state.agents.find(({ id }) => id === chosen.id) ?? { id: '', status: '' };
+    const { status } = agent;
+    const toast = vi.spyOn(office, 'toast');
+    const file = vi.spyOn(office.backend, 'createIssue').mockImplementation(async () => {
+      agent.status = 'working';
+      return 99;
+    });
+    expect(await swarm.createIssue(repo.id, 'Add a menu', '', chosen.id)).toBe(99);
+    expect(toast).toHaveBeenLastCalledWith('error', expect.stringContaining('Issue #99 stays on the board'));
+    agent.status = status;
+    file.mockRestore();
+    toast.mockRestore();
+  });
+
   it('lets an idle agent who can take no work go before one at work', () => {
     const office = swarm as unknown as { state: { repos: { id: string }[]; agents: { id: string; cli: string; status: string }[] }; teamNow(repo: object): { agents: { id: string; free: boolean }[] } };
     const agent = office.state.agents.find(({ id }) => id === floor().agent.id);
@@ -379,6 +396,8 @@ describe('an office with OpenCode 1', () => {
     await expect(swarm.assign(held.id, 5)).rejects.toEqual(refusal(409, `${held.name} can't take work: ${problem}`));
     const file = vi.spyOn(backend, 'createIssue');
     await expect(swarm.createIssue(repos[0].id, 'Add a menu', '', held.id)).rejects.toEqual(refusal(409, `${held.name} can't take work: ${problem}`));
+    const ceo = swarm.snapshot().agents.find(({ role }) => role === 'ceo');
+    await expect(swarm.createIssue(repos[0].id, 'Add a menu', '', ceo?.id)).rejects.toEqual(refusal(400, `${ceo?.name} doesn't work on ${repos[0].fullName}`));
     expect(file).not.toHaveBeenCalled(); // or trying again would file it twice
     expect(() => swarm.hireAgent(repos[0].id, { strict: true })).toThrow(refusal(400, problem));
     expect(() => swarm.updateAgent(last.id, { cli: '' })).toThrow(refusal(400, problem));

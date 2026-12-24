@@ -2068,12 +2068,18 @@ export class Swarm {
   async createIssue(repoId: string, title: string, body: string, assignTo?: string) {
     const repo = this.repo(repoId);
     if (!title.trim()) throw new HttpError(400, 'An issue needs a title');
-    if (assignTo) this.checkCanWork(this.agent(assignTo)); // before it's filed: trying again would file it twice
+    if (assignTo) {
+      // Before it's filed: trying again would file it twice.
+      const assignee = this.agent(assignTo);
+      if (assignee.repoId !== repo.id || assignee.role === 'ceo') throw new HttpError(400, `${assignee.name} doesn't work on ${repo.fullName}`);
+      this.checkCanWork(assignee);
+    }
     const number = await this.backend.createIssue(repo.fullName, title.trim(), body);
     await this.syncRepo(repo.id);
     this.toast('success', `Issue #${number} filed on ${repo.fullName}`);
-    if (assignTo) await this.assign(assignTo, number);
-    else setTimeout(() => this.schedule(), 200);
+    // It is filed now, whoever works on it: someone who got other work meanwhile leaves it on the board.
+    if (assignTo) await this.assign(assignTo, number).catch((error: Error) => this.toast('error', `Issue #${number} stays on the board: ${error.message}`));
+    setTimeout(() => this.schedule(), 200);
     return number;
   }
 
