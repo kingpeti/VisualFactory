@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { checkRunOf, jsonLines, ownIssues, readTwice } from './github.ts';
+import { checkRunOf, jsonLines, otherIssues, ownIssues, readTwice } from './github.ts';
 
 describe('jsonLines', () => {
   it('keeps a path with a newline in it whole', () => {
@@ -41,6 +41,8 @@ describe('ownIssues', () => {
     const issue = (repository: string, number: number) => ({ number, url: `https://github.com/${repository}/issues/${number}` });
     expect(ownIssues('https://github.com/acme/app/pull/7', [issue('acme/app', 12), issue('acme/lib', 5), issue('acme/app-two', 6)])).toEqual([12]);
     expect(ownIssues('https://github.com/acme/app/pull/7', null)).toEqual([]);
+    expect(otherIssues('https://github.com/acme/app/pull/7', [issue('acme/app', 12), issue('acme/lib', 5), issue('acme/app-two', 6)])).toEqual(['acme/lib#5', 'acme/app-two#6']);
+    expect(otherIssues('https://github.com/acme/app/pull/7', null)).toEqual([]);
   });
 });
 

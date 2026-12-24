@@ -271,7 +271,7 @@ describe('re-QA when a passed PR moves', () => {
     vi.spyOn(office, 'schedule').mockImplementation(() => undefined);
     // Its branch is behind; GitHub doesn't answer right after the update, and the branch is still where it was later.
     backend.prDetails = vi.fn(async () => details(7, MOVED))
-      .mockResolvedValueOnce({ ...details(7, MOVED), mergeState: 'BEHIND', closesIssues: [12, 13] })
+      .mockResolvedValueOnce({ ...details(7, MOVED), mergeState: 'BEHIND', closesIssues: [12, 13], closesElsewhere: ['acme/lib#5'] })
       .mockRejectedValueOnce(new Error('HTTP 502'));
     backend.issueDetails = async (_fullName, number) => {
       if (number === 13) throw new Error('HTTP 502');
@@ -281,6 +281,7 @@ describe('re-QA when a passed PR moves', () => {
     expect(prompt).toContain(`GitHub checks on commit ${MOVED} (`);
     expect(prompt).toContain('Linked issue #12: Issue 12\nText of 12');
     expect(prompt).toContain('Linked issue #13: the office has no text of it');
+    expect(prompt).toContain('Linked issue acme/lib#5: the office has no text of it');
     expect(backend.updateBranch).toHaveBeenCalledWith('demo-co/pixel-todo', 7);
     expect(prompt).toContain('Linked issue #7: Issue 7'); // its branch's
   });

@@ -74,12 +74,11 @@ function retest(input: QaPromptInput): string {
   return '';
 }
 
-/** The issues a PR closes, for QA's task: they can't look them up, so one the office couldn't read is named as such. */
-export function linkedIssuesText(issues: { number: number; issue: { title: string; body: string } | null }[]): string {
-  return issues
-    .map(({ number, issue }) =>
-      issue
-        ? `\nLinked issue #${number}: ${issue.title}\n${issue.body.trim() || '(no description)'}`
-        : `\nLinked issue #${number}: the office has no text of it for you. Go by the PR description, and say so in your report.`)
-    .join('\n');
+/** The issues a PR closes, for QA's task: they can't look them up, so one the office couldn't read, or of another repository (`elsewhere`), is named as such. */
+export function linkedIssuesText(issues: { number: number; issue: { title: string; body: string } | null }[], elsewhere: string[] = []): string {
+  const unread = (name: string) => `\nLinked issue ${name}: the office has no text of it for you. Go by the PR description, and say so in your report.`;
+  return [
+    ...issues.map(({ number, issue }) => (issue ? `\nLinked issue #${number}: ${issue.title}\n${issue.body.trim() || '(no description)'}` : unread(`#${number}`))),
+    ...elsewhere.map(unread),
+  ].join('\n');
 }

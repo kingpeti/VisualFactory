@@ -3746,7 +3746,7 @@ export class Swarm {
       '',
       'PR description:',
       pr.body.trim() || '(empty)',
-      linkedIssuesText(issues),
+      linkedIssuesText(issues, pr.closesElsewhere),
     ]
       .filter((l) => l !== '')
       .join('\n');
