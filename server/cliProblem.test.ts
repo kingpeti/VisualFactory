@@ -4,7 +4,8 @@ import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentCli, CliView } from '../shared/types.ts';
 import type { SessionCallbacks, SessionResult } from './agentRunner.ts';
-import { detachBoxClis, startCliSession } from './cliRunner.ts';
+import type { BoxApi } from './box.ts';
+import { detachBoxClis, startBoxSignIn, startCliSession } from './cliRunner.ts';
 import { checkOpenCodeVersion, cliProblem, commandFor, openCodeVersionProblem } from './clis.ts';
 import { HOME_DIR, STATE_FILE } from './config.ts';
 import { createDemoBackend } from './demo.ts';
@@ -149,6 +150,14 @@ echo opencode v${version}
     detachBoxClis(); // its first step, before it writes its state
     await vi.waitFor(() => expect(fs.readdirSync(sessions)).toEqual([]), 20_000);
     expect(finished).not.toHaveBeenCalled(); // this one ends as soon as it has started
+
+    // Nor a cloud agent's sign-in, whose Box would keep it: its file is written, and that is all.
+    const asked: string[] = [];
+    const api = new Proxy({} as BoxApi, { get: (_box, name) => async () => void asked.push(String(name)) });
+    startBoxSignIn({ api, boxId: 'box-1', cli: 'claude', term: new AgentTerminal(), agentId: 'ada' }, finished);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(asked).toEqual(['write']);
+    expect(finished).not.toHaveBeenCalled();
   });
 });
 
@@ -401,9 +410,17 @@ describe('an office with OpenCode 1', () => {
     expect(file).not.toHaveBeenCalled(); // or trying again would file it twice
     expect(() => swarm.hireAgent(repos[0].id, { strict: true })).toThrow(refusal(400, problem));
     expect(() => swarm.updateAgent(last.id, { cli: '' })).toThrow(refusal(400, problem));
-    const { scaleTeam } = swarm as unknown as { scaleTeam(change: { floor: number; size: number; reason: string }): string };
+    const { scaleTeam } = swarm as unknown as { scaleTeam(change: { floor: number; size: number; reason: string; cli?: AgentCli }): string };
     expect(() => scaleTeam.call(swarm, { floor: 1, size: 5, reason: 'more work' })).toThrow(`${problem} You can use: claude, codex.`);
     expect(swarm.hireAgent(repos[0].id, {})).toMatchObject({ cli: '' }); // a floor that is being connected gets its team
+
+    // One a session was just refused on counts the same, though the last look found nothing wrong.
+    const { refusedClis } = swarm as unknown as { refusedClis: Map<AgentCli, string> };
+    refusedClis.set('codex', problem);
+    expect(() => swarm.hireAgent(repos[0].id, { cli: 'codex', strict: true })).toThrow(refusal(400, problem));
+    expect(() => swarm.updateAgent(last.id, { cli: 'codex' })).toThrow(refusal(400, problem));
+    expect(() => scaleTeam.call(swarm, { floor: 1, size: 5, reason: 'more work', cli: 'codex' })).toThrow(`${problem} You can use: claude.`);
+    refusedClis.clear();
 
     swarm.updateSettings({ defaultCli: 'claude' });
     expect(swarm.hireAgent(repos[0].id, { strict: true })).toMatchObject({ cli: '' });

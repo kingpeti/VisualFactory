@@ -416,7 +416,7 @@ export function startBoxSignIn(o: { api: BoxApi; boxId: string; cli: 'claude' | 
   void (async () => {
     try {
       await o.api.write(o.boxId, `${dir}/launch.json`, JSON.stringify({ ...signInCommand(o.cli), cwd: BOX_HOME, events: `${dir}/events.jsonl` }));
-      if (over) return;
+      if (over || leaving) return;
       const pty = boxPty(l, { api: o.api, boxId: o.boxId, record: () => undefined }, o.term.cols, o.term.rows, 0, {});
       l.proc = pty;
       wire(l);

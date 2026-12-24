@@ -2369,7 +2369,7 @@ export class Swarm {
     const host = this.hostFor(opts.host, cli || this.state.settings.defaultCli, !!opts.strict);
     // A cloud agent's CLI is the one the office installs in their Box, not this computer's.
     // On the default, only the manager's own hire is refused: a floor being connected gets its team anyway.
-    const problem = host !== 'local' ? null : cli ? cliProblem(this.clis, cli) : opts.strict ? this.cannotStart({ host, cli }) : null;
+    const problem = host !== 'local' ? null : cli ? this.namedTrouble(cli) : opts.strict ? this.cannotStart({ host, cli }) : null;
     if (problem) throw new HttpError(400, problem);
     const id = opts.id && !this.state.agents.some((a) => a.id === opts.id) ? opts.id : crypto.randomUUID();
     const agent: PersistedAgent = {
@@ -2748,7 +2748,7 @@ export class Swarm {
     if (changed || host !== (a.host ?? 'local')) {
       // All of it before the move, which can't be taken back.
       if (changed && host === 'box' && (cli || this.state.settings.defaultCli) === 'opencode') throw new HttpError(400, `${a.name} works in the cloud, where OpenCode can't run yet: move them to this computer first.`);
-      const problem = (changed && cli && host !== 'box' && cliProblem(this.clis, cli)) || this.cannotStart({ host, cli });
+      const problem = (changed && cli && host !== 'box' && this.namedTrouble(cli)) || this.cannotStart({ host, cli });
       if (problem) throw new HttpError(400, problem);
     }
     if (newHost) this.moveAgent(a, newHost, cli);
@@ -4261,6 +4261,11 @@ export class Swarm {
   /** The same for a CLI. OpenCode's version decides, so it has to wait until the office has read it. */
   private cliTrouble(cli: AgentCli): string | null {
     if (!this.clis.length && cli === 'opencode') return "The office hasn't read OpenCode's version yet.";
+    return this.namedTrouble(cli);
+  }
+
+  /** The same for one picked by its name, which can be before the office has looked. */
+  private namedTrouble(cli: AgentCli): string | null {
     return this.refusedClis.get(cli) ?? cliProblem(this.clis, cli);
   }
 
@@ -5829,8 +5834,8 @@ export class Swarm {
     const before = plannedSize(team);
     const plan = scalePlan(team, Number(x.size), max);
     const { defaultCli } = this.state.settings;
-    const problem = cli ? cliProblem(this.clis, cli) : plan.hire ? this.cannotStart({ host: this.hostFor('', defaultCli, false), cli }) : null;
-    if (problem) throw new Error(`${problem} You can use: ${this.clis.filter(({ id }) => !cliProblem(this.clis, id)).map(({ id }) => id).join(', ') || 'none'}.`);
+    const problem = cli ? this.namedTrouble(cli) : plan.hire ? this.cannotStart({ host: this.hostFor('', defaultCli, false), cli }) : null;
+    if (problem) throw new Error(`${problem} You can use: ${this.clis.filter(({ id }) => !this.namedTrouble(id)).map(({ id }) => id).join(', ') || 'none'}.`);
     const counting = team.pendingHires.length + team.pendingLetGos.length ? ', counting the team changes waiting for the manager' : '';
     if (plan.size === before) return `Floor ${repo.floor} already has ${before} agent${before === 1 ? '' : 's'}${counting}${Number(x.size) > max ? ` (its most: ${max})` : ''}. Nothing changed.`;
     for (const id of [...plan.cancelHires, ...plan.cancelLetGos]) {
