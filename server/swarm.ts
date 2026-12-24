@@ -42,7 +42,7 @@ import { drainDecision, lastUpdateMessage, POSTPONE_MS, type DrainInput, type La
 import { clampPacingSessions, DEFAULT_PACING_SESSIONS, mayStart, PACING_MS, pacingMessage, resumeRefusal, usageLabel, usageView, waived, warningView, type UsageWarning, type Waiver, type WorkKind } from './pacing.ts';
 import { emptyHistory, loadHistory, opsView, recordChecks, recordCost, recordMerges, recordQa, type OpsFloorState, type OpsHistory } from './metrics.ts';
 import { clampTrimIdleMin, DEFAULT_TRIM_IDLE_MIN, desksToTrim, formatBytes, freedMessage, idleSince, TRIM_SWEEP_MS } from './deskTrim.ts';
-import { boxVersions, cliLabel, isCli } from './clis.ts';
+import { boxVersions, cliLabel, cliProblem, isCli } from './clis.ts';
 import { machineName, type MachineProvider } from './machines.ts';
 import { MACHINES_DIR, type DeskTrim } from './workspace.ts';
 import { envSecrets, Journal } from './journal.ts';
@@ -939,6 +939,11 @@ export class Swarm {
       .then((clis) => {
         this.clis = clis;
         this.broadcast({ type: 'clis', clis });
+        for (const { id, version, problem } of clis) {
+          if (problem) console.warn(problem);
+          if (id === 'opencode') debugLog('opencode', 'version check', { version, ok: !problem });
+        }
+        this.tellWhoCannotStart();
       })
       .catch((err) => console.warn('could not look for agent CLIs', err));
     await this.journal.start();
@@ -2361,7 +2366,8 @@ export class Swarm {
     const cli = isCli(opts.cli) ? opts.cli : '';
     const host = this.hostFor(opts.host, cli || this.state.settings.defaultCli, !!opts.strict);
     // A cloud agent's CLI is the one the office installs in their Box, not this computer's.
-    if (cli && host === 'local' && !this.cliReady(cli)) throw new HttpError(400, `${cliLabel(cli)} isn't installed on this computer.`);
+    const problem = cli && host === 'local' ? cliProblem(this.clis, cli) : null;
+    if (problem) throw new HttpError(400, problem);
     const id = opts.id && !this.state.agents.some((a) => a.id === opts.id) ? opts.id : crypto.randomUUID();
     const agent: PersistedAgent = {
       id,
@@ -2730,18 +2736,14 @@ export class Swarm {
     return NAMES.find((n) => !taken.has(n)) || `Agent ${this.state.agents.length + 1}`;
   }
 
-  /** The coding agent is installed here (or the office hasn't looked yet: then the session says so if it isn't). */
-  private cliReady(cli: AgentCli) {
-    return !this.clis.length || this.clis.some((c) => c.id === cli && c.installed);
-  }
-
   updateAgent(id: string, patch: { name?: string; model?: string; effort?: string; cli?: string; host?: string; look?: string; color?: string; hair?: string; style?: unknown }) {
     const a = this.agent(id);
     if (patch.host !== undefined && a.role !== 'ceo' && (patch.host === 'box' || patch.host === 'local')) this.moveAgent(a, patch.host);
     if (patch.cli !== undefined && a.role !== 'ceo') {
       const cli = isCli(patch.cli) ? patch.cli : '';
       if (a.host === 'box' && (cli || this.state.settings.defaultCli) === 'opencode') throw new HttpError(400, `${a.name} works in the cloud, where OpenCode can't run yet: move them to this computer first.`);
-      if (cli && a.host !== 'box' && !this.cliReady(cli)) throw new HttpError(400, `${cliLabel(cli)} isn't installed on this computer.`);
+      const problem = cli && a.host !== 'box' ? cliProblem(this.clis, cli) : null;
+      if (problem) throw new HttpError(400, problem);
       const changed = cli !== a.cli;
       a.cli = cli;
       // Another coding agent in their Box has a login of its own (or needs one).
@@ -2903,8 +2905,10 @@ export class Swarm {
     const inTerminal = a.host === 'box' || (this.state.settings.runtime === 'terminal' && this.backend.terminals);
     let cli: AgentCli = a.role === 'ceo' ? 'claude' : a.cli || this.state.settings.defaultCli;
     if (resume && a.sessionCli && a.sessionCli !== cli) {
-      if (inTerminal) cli = a.sessionCli;
-      else if (a.sessionCli !== 'claude') resume = undefined;
+      // One that can't start here any more (an OpenCode 1) would refuse every follow-up: they begin again with their own.
+      const starts = a.host === 'box' || !cliProblem(this.clis, a.sessionCli);
+      if (inTerminal && starts) cli = a.sessionCli;
+      else if (inTerminal || a.sessionCli !== 'claude') resume = undefined;
     }
     if (!inTerminal) return { resumeSessionId: resume };
     const what = a.role === 'ceo' ? a.issueTitle : a.task === 'qa' ? `QA · PR #${a.prNumber}` : a.task === 'fix' ? `fixing PR #${a.prNumber}` : a.issueNumber ? `#${a.issueNumber} ${a.issueTitle ?? ''}` : null;
@@ -3314,6 +3318,7 @@ export class Swarm {
     const { run } = rt;
     const prRun = this.prRunOf(a);
     const how = this.sessionRuntime(a, resumeSessionId);
+    if (resumeSessionId && !how.resumeSessionId) this.appendLog(a, [{ kind: 'system', text: `Their last session was ${cliLabel(a.sessionCli ?? 'claude')}'s, which can't go on here: they start a new one.` }]);
     const linkedDirs = linked ?? (a.host === 'box' ? [] : this.linkedRepos(repo).map((linkedRepo) => this.backend.mainDir(linkedRepo.fullName)));
     const machineEnv = this.machineEnv(a);
     this.emitAgent(a);
@@ -4220,7 +4225,27 @@ export class Swarm {
    */
   private isFree(a: PersistedAgent) {
     if (a.needsSignIn) return false; // a cloud agent waiting to be signed in takes no work (docs/cloud.md)
+    if (this.cannotStart(a)) return false; // each try would count against the issue or PR they got
     return FREE.includes(a.status) || (a.status === 'error' && Date.now() - (a.endedAt ?? 0) >= ERROR_COOLDOWN_MS);
+  }
+
+  /** Why an agent's coding agent can't start on this computer; null when it can, or when it isn't started here (in the cloud, by the SDK). */
+  private cannotStart(agent: PersistedAgent): string | null {
+    if (agent.host === 'box' || this.state.settings.runtime !== 'terminal' || !this.backend.terminals) return null;
+    const cli = agent.cli || this.state.settings.defaultCli;
+    if (!this.clis.length && cli === 'opencode') return "The office hasn't read its version yet.";
+    return cliProblem(this.clis, cli);
+  }
+
+  /** At the start, once the office knows its CLIs: whose can't start, so the manager knows why they take no work. */
+  private tellWhoCannotStart() {
+    const team = this.state.agents.filter(({ role }) => role !== 'ceo');
+    for (const problem of new Set(team.map((agent) => this.cannotStart(agent)))) {
+      if (!problem) continue;
+      const agents = team.filter((agent) => this.cannotStart(agent) === problem);
+      for (const agent of agents) this.appendLog(agent, [{ kind: 'error', text: `⏸ They take no work: ${problem}` }]);
+      this.postMessage('office', `⏸ ${agents.map(({ name }) => name).join(', ')} can't take work: ${problem} You can also give them another coding agent (Team tab, or Settings for the default).`);
+    }
   }
 
   /** A floor's agents who can take work now, by desk. */
@@ -4283,7 +4308,7 @@ export class Swarm {
     const fixes = waiting('failed', 'fix');
     const owed = new Set(fixes.map((q) => q.devAgentId).filter((id): id is string => !!id));
     for (const rec of waiting('queued', 'qa')) {
-      const othersCan = this.state.agents.some((a) => a.repoId === repo.id && a.role !== 'ceo' && a.id !== rec.devAgentId && a.status !== 'stopped');
+      const othersCan = this.state.agents.some((a) => a.repoId === repo.id && a.role !== 'ceo' && a.id !== rec.devAgentId && a.status !== 'stopped' && !this.cannotStart(a));
       const tester = pickTester(free, rec.devAgentId, owed, othersCan, now - rec.updatedAt);
       if (!tester) continue;
       void this.runQa(tester, repo, rec);
@@ -5748,7 +5773,8 @@ export class Swarm {
     const reason = String(x.reason ?? '').trim().slice(0, 600);
     if (!reason) throw new Error('Say why: the manager reads the reason.');
     const cli: AgentCli | '' = isCli(x.cli) ? x.cli : '';
-    if (cli && !this.cliReady(cli)) throw new Error(`${cliLabel(cli)} isn't installed here. Installed: ${this.clis.filter((c) => c.installed).map((c) => c.id).join(', ') || 'none'}.`);
+    const problem = cli && cliProblem(this.clis, cli);
+    if (problem) throw new Error(`${problem} You can use: ${this.clis.filter(({ id }) => !cliProblem(this.clis, id)).map(({ id }) => id).join(', ') || 'none'}.`);
     const max = this.state.settings.maxAgents;
     const team = this.teamNow(repo);
     const before = plannedSize(team);

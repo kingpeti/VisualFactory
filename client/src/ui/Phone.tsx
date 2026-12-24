@@ -2,6 +2,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type Comp
 import { api } from '../api';
 import { floorPrCounts, isBusy, pendingRequests, unreadMessages, useStore, type PhoneTab } from '../store';
 import { CEO_ID, type AgentCli, type CliView, type EffortLevel, type HireRequestView, type MachineHost, type PhoneMessage, type SwarmSettings } from '../../../shared/types';
+import { CliOptions } from './cliChoice';
 import { Markdown } from './Markdown';
 import { MessageBox } from './MessageBox';
 import { MicButton } from './MicButton';
@@ -92,14 +93,7 @@ export function HireSetupFields({ value, onChange, disabled }: { value: HireSetu
           onChange={(e) => set({ cli: e.target.value as AgentCli | '' })}
         >
           <option value="">{sdk ? 'Claude Code' : `${cliLabel(clis, settings.defaultCli)} (default)`}</option>
-          {[...clis]
-            .sort((a, b) => Number(b.installed) - Number(a.installed))
-            .map((c) => (
-              <option key={c.id} value={c.id} disabled={!c.installed}>
-                {c.label}
-                {c.installed ? '' : ' (not installed)'}
-              </option>
-            ))}
+          <CliOptions clis={clis} />
         </select>
       </label>
       <label className="field" htmlFor={`${id}-model`}>

@@ -9,7 +9,7 @@ import { HOME_DIR } from './config.ts';
 import { BOX_CDP, BoxPty, boxHooksReady, finishedTurn, lookAtBoxCli, readFrom, type BoxCliRecord } from './boxCli.ts';
 import { BOX_BIN, BOX_CLI_BIN, BOX_HOME, boxSessionDir, signInCommand, tmuxKill } from './boxScripts.ts';
 import { BOX_ENV } from './cloud.ts';
-import { ADD_DIR_TITLE, bundledClaude, cliLabel, CLIS, CODEX_HOOK_SOURCE, codexThread, commandFor, hookReviewKey, interruptions, isCli, launchArgs, managerQuestion, NOTIFY_SOURCE, OPENCODE_PLUGIN_SOURCE, screenSince, signedOutScreen, startupKey, STATUSLINE_SOURCE, trustKey } from './clis.ts';
+import { ADD_DIR_TITLE, bundledClaude, checkOpenCodeVersion, cliLabel, CLIS, CODEX_HOOK_SOURCE, codexThread, commandFor, hookReviewKey, interruptions, isCli, launchArgs, managerQuestion, NOTIFY_SOURCE, OPENCODE_PLUGIN_SOURCE, screenSince, signedOutScreen, startupKey, STATUSLINE_SOURCE, trustKey } from './clis.ts';
 import { adoptPty, discardPty, hooksReady as keeperHooksReady, keeperHookUrl, keeperPid, leaveKeeper, spawnPty, startKeeper, terminalsAvailable, type Pty } from './ptyClient.ts';
 import type { BoxApi } from './box.ts';
 import {
@@ -195,6 +195,7 @@ interface LiveCli {
 }
 const lives = new Map<AgentTerminal, LiveCli>();
 /** How to trust Codex's hooks was said once this run (Codex asks at the start of every session until they are). */
+let leaving = false; // the office is stopping: no CLI starts any more
 let hooksHinted = false;
 /** A CLI left at its prompt this long is closed; its session can still be resumed. */
 const IDLE_MS = 30 * 60_000;
@@ -453,6 +454,7 @@ export function officeProcesses(): { pids: number[]; markers: string[] } {
  * until it's back; when it quits for good they stop with it (once they're gone, their Codex threads are archived).
  */
 export async function releaseClis(restart: boolean): Promise<void> {
+  leaving = true;
   // Cloud agents' CLIs carry on in their Boxes either way: the office only lets go of them.
   for (const l of [...lives.values()].filter((x) => x.box)) {
     lives.delete(l.term);
@@ -836,6 +838,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
 
   const handle: SessionHandle = {
     send(text) {
+      if (!done && !live) throw new HttpError(409, `${label} is still starting; send it again in a moment.`);
       if (!done && live && !hasGitGuard(live.guard)) throw new HttpError(409, 'This agent is finishing a turn from before the office was updated and takes no new message. Send it again when the turn is over.');
       const proc = live?.proc;
       if (done || !proc) return;
@@ -1036,13 +1039,17 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
     }, BOOT_MS + 5000 * addDirs.length);
   };
 
+  /** No CLI came of this session, so none will remove its folder when it closes. */
+  const dropFiles = () => fs.rm(dir, { recursive: true, force: true, maxRetries: 5 }, () => undefined);
+
   const begin = () => {
-    if (done) return; // stopped while its thread was being unarchived
+    if (done || leaving) return dropFiles(); // stopped while its thread was being unarchived, or its version read
     let pty: Pty;
     try {
       pty = spawnPty(cmd!.file, [...cmd!.args, ...launch.args], { cols: term.cols, rows: term.rows, cwd: opts.cwd, env }, metaOf(launching));
     } catch (err) {
       setTimeout(() => finish({ ok: false, text: '', errors: [`Could not start ${label}: ${(err as Error).message}`] }), 0);
+      dropFiles();
       return;
     }
     launching.proc = pty;
@@ -1073,7 +1080,14 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
   if (box) void beginInBox(box);
   // Codex won't resume a thread the office archived (see codexThread): it's unarchived first.
   else if (cli === 'codex' && opts.resumeSessionId) void codexThread('unarchive', opts.resumeSessionId).then(begin);
-  else begin();
+  // The office looked at its version when it started; another one may be installed since.
+  else if (cli === 'opencode' && cmd) {
+    void checkOpenCodeVersion(cmd).then((problem) => {
+      debugLog('opencode', 'pre-spawn version', { agentId: opts.agentId, ok: !problem });
+      if (problem) finish({ ok: false, text: '', errors: [problem] });
+      begin(); // which only tidies up after a session that is over
+    });
+  } else begin();
 
   return handle;
 }

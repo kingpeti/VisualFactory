@@ -3,6 +3,7 @@ import { api } from '../api';
 import { isBusy, useStore, type Agent } from '../store';
 import type { AgentCli, AgentPromptView, CliView, CloudMachineState, EffortLevel, MachineHost } from '../../../shared/types';
 import { CLAUDE_MODELS, effectiveModel, modelSuggestions } from '../../../shared/models';
+import { CliOptions } from './cliChoice';
 import { workerCli } from './floorRows';
 import { confirmDialog } from './Confirm';
 
@@ -21,20 +22,6 @@ export async function save(id: string, patch: Patch) {
   } catch {
     // api() already toasted the error
   }
-}
-
-/** The coding agents to pick from, installed ones first, each saying if it's missing on this machine. */
-export function CliOptions({ clis }: { clis: CliView[] }) {
-  return (
-    <>
-      {[...clis].sort((a, b) => Number(b.installed) - Number(a.installed)).map((c) => (
-        <option key={c.id} value={c.id} disabled={!c.installed}>
-          {c.label}
-          {c.installed ? '' : ' (not installed)'}
-        </option>
-      ))}
-    </>
-  );
 }
 
 interface FieldProps {

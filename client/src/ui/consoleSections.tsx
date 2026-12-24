@@ -10,13 +10,14 @@ import { agentsOnRepo, pendingRequests, useStore, type Agent } from '../store';
 import { CEO_ID, DEFAULT_MAX_AGENTS, FLOOR_SEATS, type AgentCli, type EffortLevel, type OfficeUpdateView, type RepoView, type UpstreamDrift } from '../../../shared/types';
 import { messageProblem } from '../../../shared/message';
 import { CLAUDE_MODELS, modelSuggestions } from '../../../shared/models';
-import { CliOptions, CliSelect, cliName, EFFORTS, EffortSelect, LookSelect, ModelInput, NameInput, PromptPreview } from './AgentSettings';
+import { CliSelect, cliName, EFFORTS, EffortSelect, LookSelect, ModelInput, NameInput, PromptPreview } from './AgentSettings';
 import { canPostpone, canUpdateNow, drainDeadline, officeUpdateText } from '../officeUpdate';
 import { confirmDialog } from './Confirm';
 import { holdDraftKey, holdDraftsSynced, holdPathsAnswered, holdPathsBlurred, holdPathsDraft, holdPathsHeldBack, savedHoldPathsOf, type HoldPathsDraft, type SavedHoldPaths } from './holdPathsDraft';
 import { IssueForm } from './KanbanView';
 import { LiveTerminal } from './LiveTerminal';
 import { MicButton } from './MicButton';
+import { CliOptions } from './cliChoice';
 import { Resume } from './Phone';
 import { ProjectPicker } from './ProjectPicker';
 import { StatusPill } from './TerminalView';
@@ -794,6 +795,7 @@ export function SettingsCards({ tour = false }: { tour?: boolean }) {
           </select>
         </label>
       )}
+      {terminal && clis.map(({ id, problem }) => problem && <p key={id} className="muted small">⚠️ {problem}</p>)}
       <label className="field">
         <span>Default model{terminal ? ` for ${cliName(clis, settings.defaultCli)}` : ''}</span>
         <input
