@@ -1615,14 +1615,16 @@ touched line (naming rule). No new Backend method; the demo fake changes in Task
   No AI attribution (D37). Tick Tasks 58-63 in the plan file.
 
   As built: one text for every version below 2 (0.x too). The listed problem ends in "Then restart the office.", because
-  the office looks for CLIs only when it starts. Settings shows it under "Default coding agent", since a disabled
+  the office lists the CLIs only when it starts (OpenCode's version is read again before each session). Settings shows it under "Default coding agent", since a disabled
   option's title is easy to miss. The list is a component of its own, `client/src/ui/cliChoice.tsx`, which the Phone uses
   too. Task 60 was tried with a made-up `opencode` on PATH: too old, new enough, stopped during the check, and the office
   quitting during it.
   Added after review: agents whose CLI can't start take no work (each try would count against their issue or PR) and the
   office says so once at the start; a follow-up to an OpenCode 1 session begins a new one with the agent's own CLI; a
   message to a session that is still starting gets a 409 instead of being lost; a session that never started leaves no
-  files; `--version` of a .cmd shim that isn't npm's (pnpm) runs through cmd.exe.
+  files; `--version` of a .cmd shim that isn't npm's (pnpm) runs through cmd.exe; work, hires and setups the manager gives by
+  hand are checked too, also where they follow the default. README.md and docs/how-it-works.md say that OpenCode agents
+  don't work until PR 16, which takes those sentences out again.
 
 ### Phase 14: The CEO on Claude Code or Codex, read-only (M2, PR 14)
 PR: `feat(ceo): run the CEO read-only on Claude Code or Codex`. Closes #20. Branch `feature/visual-ceo-any-cli`. Depends on PR 9, 10, 11, 12, 13.
@@ -1909,6 +1911,7 @@ Manager gate: real Codex checks (Task 79) on codex-cli 0.166.0 and on the latest
   phase's boxes.
 
 ### Phase 16: OpenCode 2 launch and turn plugin (M2, PR 16)
+Also takes out the sentences in README.md and docs/how-it-works.md that OpenCode agents don't work yet (PR 13).
 PR: `feat(clis): run OpenCode 2 with a private server and V2 plugin`. Closes #19. Branch
 `feature/visual-opencode2-launch`. Depends on PR 13, 14, 15.
 Manager gate: one real OpenCode 2 run on Windows before merge (#19 acceptance, D15), steps in Task 85.

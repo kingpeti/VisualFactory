@@ -17,7 +17,7 @@ import { holdDraftKey, holdDraftsSynced, holdPathsAnswered, holdPathsBlurred, ho
 import { IssueForm } from './KanbanView';
 import { LiveTerminal } from './LiveTerminal';
 import { MicButton } from './MicButton';
-import { CliOptions } from './cliChoice';
+import { CliOptions, defaultChoice } from './cliChoice';
 import { Resume } from './Phone';
 import { ProjectPicker } from './ProjectPicker';
 import { StatusPill } from './TerminalView';
@@ -552,7 +552,7 @@ function AddAgent({ repo, size }: { repo: RepoView; size: number }) {
       <input value={draft.name} onChange={(e) => edit({ name: e.target.value })} placeholder="Name (optional)" maxLength={24} aria-label={`New agent's name on floor ${repo.floor}`} style={{ maxWidth: 150 }} />
       {terminal && (
         <select value={draft.cli} onChange={(e) => edit({ cli: e.target.value as AgentCli | '' })} aria-label="New agent's coding agent" style={{ width: 'auto' }}>
-          <option value="">{cliName(clis, settings.defaultCli)} (default)</option>
+          <option value="">{defaultChoice(clis, settings.defaultCli)}</option>
           <CliOptions clis={clis} />
         </select>
       )}

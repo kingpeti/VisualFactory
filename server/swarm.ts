@@ -2366,7 +2366,8 @@ export class Swarm {
     const cli = isCli(opts.cli) ? opts.cli : '';
     const host = this.hostFor(opts.host, cli || this.state.settings.defaultCli, !!opts.strict);
     // A cloud agent's CLI is the one the office installs in their Box, not this computer's.
-    const problem = cli && host === 'local' ? cliProblem(this.clis, cli) : null;
+    // On the default, only the manager's own hire is refused: a floor being connected gets its team anyway.
+    const problem = host !== 'local' ? null : cli ? cliProblem(this.clis, cli) : opts.strict ? this.cannotStart({ host, cli }) : null;
     if (problem) throw new HttpError(400, problem);
     const id = opts.id && !this.state.agents.some((a) => a.id === opts.id) ? opts.id : crypto.randomUUID();
     const agent: PersistedAgent = {
@@ -2742,9 +2743,9 @@ export class Swarm {
     if (patch.cli !== undefined && a.role !== 'ceo') {
       const cli = isCli(patch.cli) ? patch.cli : '';
       if (a.host === 'box' && (cli || this.state.settings.defaultCli) === 'opencode') throw new HttpError(400, `${a.name} works in the cloud, where OpenCode can't run yet: move them to this computer first.`);
-      const problem = cli && a.host !== 'box' ? cliProblem(this.clis, cli) : null;
-      if (problem) throw new HttpError(400, problem);
       const changed = cli !== a.cli;
+      const problem = !changed || a.host === 'box' ? null : cli ? cliProblem(this.clis, cli) : this.cannotStart({ host: a.host, cli });
+      if (problem) throw new HttpError(400, problem);
       a.cli = cli;
       // Another coding agent in their Box has a login of its own (or needs one).
       if (changed && a.host === 'box') void this.checkSignIn(a, true);
@@ -2870,7 +2871,7 @@ export class Swarm {
     const a = this.agent(agentId);
     const repo = this.repo(a.repoId);
     if (a.role === 'ceo') throw new HttpError(400, `${a.name} runs the company; give issues to the agents on the floors.`);
-    if (BUSY.includes(a.status)) throw new HttpError(409, `${a.name} is busy: ${this.agentDoing(a)}`);
+    this.checkCanWork(a);
     this.ensureSlot();
     const issues = this.repoRt.get(repo.id)?.issues ?? [];
     const issue = issues.find((i) => i.number === issueNumber);
@@ -3591,7 +3592,7 @@ export class Swarm {
     const dev = this.state.agents.find((a) => a.repoId === repo.id && a.role !== 'ceo' && a.task !== 'qa' && (a.prNumber === prNumber || a.branch === pr.headRefName));
     const tester = agentId ? this.agent(agentId) : null;
     if (tester && (tester.repoId !== repo.id || tester.role === 'ceo')) throw new HttpError(400, `${tester.name} doesn't work on ${repo.fullName}`);
-    if (tester && BUSY.includes(tester.status)) throw new HttpError(409, `${tester.name} is busy: ${this.agentDoing(tester)}`);
+    if (tester) this.checkCanWork(tester);
     if (tester) this.ensureSlot();
     this.clearPrepStrikes(repo.id, prNumber);
     this.queueQa(repo, prNumber, dev ?? null, pr.closesIssues[0] ?? null);
@@ -4152,6 +4153,7 @@ export class Swarm {
     if (isCli(patch.defaultCli) && patch.defaultCli !== s.defaultCli) {
       s.defaultCli = patch.defaultCli;
       if (patch.defaultModel === undefined) s.defaultModel = s.defaultCli === 'claude' ? DEFAULT_MODEL : '';
+      this.tellWhoCannotStart();
     }
     if (patch.defaultModel !== undefined) s.defaultModel = String(patch.defaultModel).trim() || (s.defaultCli === 'claude' ? DEFAULT_MODEL : '');
     if (patch.defaultEffort !== undefined && EFFORTS.includes(patch.defaultEffort)) s.defaultEffort = patch.defaultEffort;
@@ -4230,14 +4232,21 @@ export class Swarm {
   }
 
   /** Why an agent's coding agent can't start on this computer; null when it can, or when it isn't started here (in the cloud, by the SDK). */
-  private cannotStart(agent: PersistedAgent): string | null {
+  private cannotStart(agent: Pick<PersistedAgent, 'host' | 'cli'>): string | null {
     if (agent.host === 'box' || this.state.settings.runtime !== 'terminal' || !this.backend.terminals) return null;
     const cli = agent.cli || this.state.settings.defaultCli;
     if (!this.clis.length && cli === 'opencode') return "The office hasn't read its version yet.";
     return cliProblem(this.clis, cli);
   }
 
-  /** At the start, once the office knows its CLIs: whose can't start, so the manager knows why they take no work. */
+  /** Refuses work the manager hands to an agent who is busy or couldn't start on it. */
+  private checkCanWork(agent: PersistedAgent) {
+    if (BUSY.includes(agent.status)) throw new HttpError(409, `${agent.name} is busy: ${this.agentDoing(agent)}`);
+    const problem = this.cannotStart(agent);
+    if (problem) throw new HttpError(409, `${agent.name} can't take work: ${problem}`);
+  }
+
+  /** Once the office knows its CLIs, or its default changed: whose can't start, so the manager knows why they take no work. */
   private tellWhoCannotStart() {
     const team = this.state.agents.filter(({ role }) => role !== 'ceo');
     for (const problem of new Set(team.map((agent) => this.cannotStart(agent)))) {
@@ -5773,12 +5782,13 @@ export class Swarm {
     const reason = String(x.reason ?? '').trim().slice(0, 600);
     if (!reason) throw new Error('Say why: the manager reads the reason.');
     const cli: AgentCli | '' = isCli(x.cli) ? x.cli : '';
-    const problem = cli && cliProblem(this.clis, cli);
-    if (problem) throw new Error(`${problem} You can use: ${this.clis.filter(({ id }) => !cliProblem(this.clis, id)).map(({ id }) => id).join(', ') || 'none'}.`);
     const max = this.state.settings.maxAgents;
     const team = this.teamNow(repo);
     const before = plannedSize(team);
     const plan = scalePlan(team, Number(x.size), max);
+    const { defaultCli } = this.state.settings;
+    const problem = cli ? cliProblem(this.clis, cli) : plan.hire ? this.cannotStart({ host: this.hostFor('', defaultCli, false), cli }) : null;
+    if (problem) throw new Error(`${problem} You can use: ${this.clis.filter(({ id }) => !cliProblem(this.clis, id)).map(({ id }) => id).join(', ') || 'none'}.`);
     const counting = team.pendingHires.length + team.pendingLetGos.length ? ', counting the team changes waiting for the manager' : '';
     if (plan.size === before) return `Floor ${repo.floor} already has ${before} agent${before === 1 ? '' : 's'}${counting}${Number(x.size) > max ? ` (its most: ${max})` : ''}. Nothing changed.`;
     for (const id of [...plan.cancelHires, ...plan.cancelLetGos]) {

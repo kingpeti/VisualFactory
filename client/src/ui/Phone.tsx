@@ -2,7 +2,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type Comp
 import { api } from '../api';
 import { floorPrCounts, isBusy, pendingRequests, unreadMessages, useStore, type PhoneTab } from '../store';
 import { CEO_ID, type AgentCli, type CliView, type EffortLevel, type HireRequestView, type MachineHost, type PhoneMessage, type SwarmSettings } from '../../../shared/types';
-import { CliOptions } from './cliChoice';
+import { CliOptions, defaultChoice } from './cliChoice';
 import { Markdown } from './Markdown';
 import { MessageBox } from './MessageBox';
 import { MicButton } from './MicButton';
@@ -92,7 +92,7 @@ export function HireSetupFields({ value, onChange, disabled }: { value: HireSetu
           title={sdk ? 'The Agent SDK runs Claude Code for every agent (Settings → How agents run)' : undefined}
           onChange={(e) => set({ cli: e.target.value as AgentCli | '' })}
         >
-          <option value="">{sdk ? 'Claude Code' : `${cliLabel(clis, settings.defaultCli)} (default)`}</option>
+          <option value="">{sdk ? 'Claude Code' : defaultChoice(clis, settings.defaultCli)}</option>
           <CliOptions clis={clis} />
         </select>
       </label>

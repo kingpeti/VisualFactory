@@ -201,6 +201,22 @@ describe('an office with OpenCode 1', () => {
     expect(told).toHaveLength(1);
     expect(told[0].text).toContain(problem);
     for (const { id, name } of team) expect(told[0].text.includes(name)).toBe(id !== last.id);
+
+    // Nor by hand, where the default isn't named.
+    const [held] = team;
+    const { repos } = swarm.snapshot();
+    const refusal = (status: number, message: string) => expect.objectContaining({ status, message });
+    await expect(swarm.assign(held.id, 5)).rejects.toEqual(refusal(409, `${held.name} can't take work: ${problem}`));
+    expect(() => swarm.hireAgent(repos[0].id, { strict: true })).toThrow(refusal(400, problem));
+    expect(() => swarm.updateAgent(last.id, { cli: '' })).toThrow(refusal(400, problem));
+    const { scaleTeam } = swarm as unknown as { scaleTeam(change: { floor: number; size: number; reason: string }): string };
+    expect(() => scaleTeam.call(swarm, { floor: 1, size: 5, reason: 'more work' })).toThrow(`${problem} You can use: claude, codex.`);
+    expect(swarm.hireAgent(repos[0].id, {})).toMatchObject({ cli: '' }); // a floor that is being connected gets its team
+
+    swarm.updateSettings({ defaultCli: 'claude' });
+    expect(swarm.hireAgent(repos[0].id, { strict: true })).toMatchObject({ cli: '' });
+    swarm.updateSettings({ defaultCli: 'opencode' });
+    expect(swarm.snapshot().messages.filter(({ text }) => text.includes("can't take work"))).toHaveLength(2); // told again
   });
 
   it('tells the CEO which ones to use instead', () => {

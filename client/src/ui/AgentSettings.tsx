@@ -3,7 +3,7 @@ import { api } from '../api';
 import { isBusy, useStore, type Agent } from '../store';
 import type { AgentCli, AgentPromptView, CliView, CloudMachineState, EffortLevel, MachineHost } from '../../../shared/types';
 import { CLAUDE_MODELS, effectiveModel, modelSuggestions } from '../../../shared/models';
-import { CliOptions } from './cliChoice';
+import { CliOptions, defaultChoice } from './cliChoice';
 import { workerCli } from './floorRows';
 import { confirmDialog } from './Confirm';
 
@@ -51,7 +51,7 @@ export function CliSelect({ agent, id, style }: FieldProps) {
   const clis = useStore((s) => s.clis);
   return (
     <select id={id} value={agent.cli} title="Their coding agent" aria-label={id ? undefined : 'Coding agent'} style={style} onChange={(e) => void save(agent.id, { cli: e.target.value as AgentCli | '' })}>
-      <option value="">{cliName(clis, settings.defaultCli)} (default)</option>
+      <option value="">{defaultChoice(clis, settings.defaultCli)}</option>
       <CliOptions clis={clis} />
     </select>
   );

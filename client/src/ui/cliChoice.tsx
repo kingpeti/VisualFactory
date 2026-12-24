@@ -20,6 +20,9 @@ export function cliChoices(clis: CliView[]): CliChoice[] {
     .sort((one, other) => Number(one.disabled) - Number(other.disabled));
 }
 
+/** The label of the choice that follows the office's default, which may be one that can't run either. */
+export const defaultChoice = (clis: CliView[], defaultCli: AgentCli) => `${cliChoices(clis).find(({ id }) => id === defaultCli)?.label ?? defaultCli} (default)`;
+
 export function CliOptions({ clis }: { clis: CliView[] }) {
   return cliChoices(clis).map(({ id, label, disabled, title }) => (
     <option key={id} value={id} disabled={disabled} title={title}>

@@ -1064,7 +1064,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
     try {
       boxFiles.push([`${dir}/launch.json`, JSON.stringify({ file: cmd!.file, args: [...cmd!.args, ...launch.args], cwd: opts.cwd, events })]);
       for (const [file, text] of boxFiles) await b.api.write(b.boxId, file, text);
-      if (done) return;
+      if (done || leaving) return;
       const pty = boxPty(launching, b, term.cols, term.rows, 0, env);
       launching.proc = pty;
       live = launching;
