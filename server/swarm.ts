@@ -934,18 +934,7 @@ export class Swarm {
     setInterval(() => this.emitOps(), OPS_TICK_MS); // the clock moves the numbers too: the last hour, today, errors turning into alarms
     setInterval(() => this.notifyStuck(), 60_000);
     setInterval(() => this.watchdogTick(), WATCHDOG_MS);
-    void this.backend
-      .detectClis()
-      .then((clis) => {
-        this.clis = clis;
-        this.broadcast({ type: 'clis', clis });
-        for (const { id, version, problem } of clis) {
-          if (problem) console.warn(problem);
-          if (id === 'opencode') debugLog('opencode', 'version check', { version, ok: !problem });
-        }
-        this.tellWhoCannotStart();
-      })
-      .catch((err) => console.warn('could not look for agent CLIs', err));
+    void this.lookForClis();
     await this.journal.start();
     // A fresh demo office has yesterday to replay too.
     if (this.backend.demo) void this.journal.hasPastDays().then((has) => (has ? undefined : this.journalSample())).catch((err) => console.warn('could not write the sample day', err));
@@ -2739,13 +2728,18 @@ export class Swarm {
 
   updateAgent(id: string, patch: { name?: string; model?: string; effort?: string; cli?: string; host?: string; look?: string; color?: string; hair?: string; style?: unknown }) {
     const a = this.agent(id);
-    if (patch.host !== undefined && a.role !== 'ceo' && (patch.host === 'box' || patch.host === 'local')) this.moveAgent(a, patch.host);
-    if (patch.cli !== undefined && a.role !== 'ceo') {
-      const cli = isCli(patch.cli) ? patch.cli : '';
-      if (a.host === 'box' && (cli || this.state.settings.defaultCli) === 'opencode') throw new HttpError(400, `${a.name} works in the cloud, where OpenCode can't run yet: move them to this computer first.`);
-      const changed = cli !== a.cli;
-      const problem = !changed || a.host === 'box' ? null : cli ? cliProblem(this.clis, cli) : this.cannotStart({ host: a.host, cli });
+    const newHost = a.role !== 'ceo' && (patch.host === 'box' || patch.host === 'local') ? patch.host : null;
+    const cli = a.role === 'ceo' || patch.cli === undefined ? null : isCli(patch.cli) ? patch.cli : '';
+    if (cli !== null) {
+      // All of it before the move, which can't be taken back.
+      const host = newHost ?? a.host;
+      if (host === 'box' && (cli || this.state.settings.defaultCli) === 'opencode') throw new HttpError(400, `${a.name} works in the cloud, where OpenCode can't run yet: move them to this computer first.`);
+      const problem = cli === a.cli || host === 'box' ? null : cli ? cliProblem(this.clis, cli) : this.cannotStart({ host, cli });
       if (problem) throw new HttpError(400, problem);
+    }
+    if (newHost) this.moveAgent(a, newHost);
+    if (cli !== null) {
+      const changed = cli !== a.cli;
       a.cli = cli;
       // Another coding agent in their Box has a login of its own (or needs one).
       if (changed && a.host === 'box') void this.checkSignIn(a, true);
@@ -2907,7 +2901,7 @@ export class Swarm {
     let cli: AgentCli = a.role === 'ceo' ? 'claude' : a.cli || this.state.settings.defaultCli;
     if (resume && a.sessionCli && a.sessionCli !== cli) {
       // One that can't start here any more (an OpenCode 1) would refuse every follow-up: they begin again with their own.
-      const starts = a.host === 'box' || !cliProblem(this.clis, a.sessionCli);
+      const starts = a.host === 'box' || !this.cliTrouble(a.sessionCli);
       if (inTerminal && starts) cli = a.sessionCli;
       else if (inTerminal || a.sessionCli !== 'claude') resume = undefined;
     }
@@ -3443,6 +3437,11 @@ export class Swarm {
     if (result.interrupted) this.interrupted(a);
 
     if (this.dropping.has(a.id)) this.dropTask(a, '↺ Cleared desk. Ready for new work.'); // stopped: its issue or PR closed
+    else if (result.cliRefused) {
+      a.status = 'idle';
+      this.requeue(a, "their coding agent can't start");
+      void this.lookForClis(); // it was replaced since: the others on it shouldn't try
+    }
     else if (a.task === 'qa') await this.onQaFinished(a, repo, result);
     else if (a.task === 'fix') await this.onFixFinished(a, repo, result);
     else await this.onIssueFinished(a, repo, result);
@@ -4234,9 +4233,25 @@ export class Swarm {
   /** Why an agent's coding agent can't start on this computer; null when it can, or when it isn't started here (in the cloud, by the SDK). */
   private cannotStart(agent: Pick<PersistedAgent, 'host' | 'cli'>): string | null {
     if (agent.host === 'box' || this.state.settings.runtime !== 'terminal' || !this.backend.terminals) return null;
-    const cli = agent.cli || this.state.settings.defaultCli;
-    if (!this.clis.length && cli === 'opencode') return "The office hasn't read its version yet.";
-    return cliProblem(this.clis, cli);
+    return this.cliTrouble(agent.cli || this.state.settings.defaultCli);
+  }
+
+  /** The same for a CLI. OpenCode's version decides, so it has to wait until the office has read it. */
+  private cliTrouble(cli: AgentCli): string | null {
+    return !this.clis.length && cli === 'opencode' ? "The office hasn't read OpenCode's version yet." : cliProblem(this.clis, cli);
+  }
+
+  /** Which CLIs this computer has: when the office starts, and when one was replaced while it ran. */
+  private async lookForClis() {
+    const clis = await this.backend.detectClis().catch((error) => void console.warn('could not look for agent CLIs', error));
+    if (!clis || JSON.stringify(clis) === JSON.stringify(this.clis)) return;
+    this.clis = clis;
+    this.broadcast({ type: 'clis', clis });
+    for (const { id, version, problem } of clis) {
+      if (problem) console.warn(problem);
+      if (id === 'opencode') debugLog('opencode', 'version check', { version, ok: !problem });
+    }
+    this.tellWhoCannotStart();
   }
 
   /** Refuses work the manager hands to an agent who is busy or couldn't start on it. */

@@ -1084,7 +1084,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
   else if (cli === 'opencode' && cmd) {
     void checkOpenCodeVersion(cmd).then((problem) => {
       debugLog('opencode', 'pre-spawn version', { agentId: opts.agentId, ok: !problem });
-      if (problem) finish({ ok: false, text: '', errors: [problem] });
+      if (problem) finish({ ok: false, text: '', errors: [problem], cliRefused: true });
       begin(); // which only tidies up after a session that is over
     });
   } else begin();

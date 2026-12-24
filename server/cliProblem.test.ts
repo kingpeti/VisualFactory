@@ -6,7 +6,7 @@ import type { AgentCli, CliView } from '../shared/types.ts';
 import type { SessionCallbacks, SessionResult } from './agentRunner.ts';
 import { startCliSession } from './cliRunner.ts';
 import { checkOpenCodeVersion, cliProblem, commandFor, openCodeVersionProblem } from './clis.ts';
-import { HOME_DIR } from './config.ts';
+import { HOME_DIR, STATE_FILE } from './config.ts';
 import { createDemoBackend } from './demo.ts';
 import { Swarm } from './swarm.ts';
 import { AgentTerminal } from './terminal.ts';
@@ -47,6 +47,17 @@ describe('checkOpenCodeVersion', () => {
     const exec = vi.fn(async () => 'opencode v2.6.7');
     expect(await checkOpenCodeVersion({ file: 'C:\\Users\\Ann (work)\\pnpm\\opencode.CMD', args: [] }, exec)).toBeNull();
     expect(exec).toHaveBeenCalledWith('cmd.exe', ['/d', '/c', '.\\opencode.CMD', '--version'], { cwd: 'C:\\Users\\Ann (work)\\pnpm', timeoutMs: 20_000 });
+  });
+
+  it('gives up on one that never answers', async () => {
+    vi.useFakeTimers();
+    try {
+      const problem = checkOpenCodeVersion(command, () => new Promise(() => undefined));
+      await vi.advanceTimersByTimeAsync(21_000);
+      expect(await problem).toContain('Could not read');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('refuses one that does not run', async () => {
@@ -125,16 +136,24 @@ describe('an office with OpenCode 1', () => {
   const warnings: unknown[] = [];
   let swarm: Swarm;
 
+  /** Starts an office of its own: the one before stops, and leaves it no state. */
+  const open = async (backend: ReturnType<typeof createDemoBackend>, defaultCli: AgentCli) => {
+    vi.clearAllTimers();
+    fs.rmSync(STATE_FILE, { force: true });
+    swarm = new Swarm(backend);
+    swarm.updateSettings({ defaultCli });
+    const started = swarm.init();
+    await vi.advanceTimersByTimeAsync(5_000);
+    await started;
+  };
+
   beforeAll(async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
     vi.spyOn(console, 'warn').mockImplementation((text) => void warnings.push(text));
     const backend = createDemoBackend({ floors: 1, agents: 2 });
     backend.detectClis = async () => [view('claude'), view('codex'), view('opencode', { version: 'opencode v1.19.6', problem })];
-    swarm = new Swarm(backend);
-    const started = swarm.init();
-    await vi.advanceTimersByTimeAsync(5_000);
-    await started;
+    await open(backend, 'claude');
   });
 
   afterAll(() => {
@@ -170,11 +189,55 @@ describe('an office with OpenCode 1', () => {
   });
 
   it("begins a new session where the last one was OpenCode's", () => {
-    const { sessionRuntime, state } = swarm as unknown as { sessionRuntime(agent: object, resume: string): { cli: AgentCli; resumeSessionId?: string }; state: { agents: { id: string }[] } };
+    const office = swarm as unknown as { sessionRuntime(agent: object, resume: string): { cli: AgentCli; resumeSessionId?: string }; state: { agents: { id: string }[] }; clis: CliView[] };
+    const { sessionRuntime, state, clis } = office;
     const agent = state.agents.find(({ id }) => id === floor().agent.id);
     const resumed = (sessionCli: AgentCli) => sessionRuntime.call(swarm, { ...agent, cli: 'claude', sessionCli }, 'ses_1');
     expect(resumed('opencode')).toMatchObject({ cli: 'claude', resumeSessionId: undefined });
     expect(resumed('codex')).toMatchObject({ cli: 'codex', resumeSessionId: 'ses_1' }); // it can still go on
+    office.clis = []; // right after a restart, when its version isn't read yet
+    expect(resumed('opencode')).toMatchObject({ cli: 'claude', resumeSessionId: undefined });
+    office.clis = clis;
+  });
+
+  it('moves no agent whose new coding agent it refuses', () => {
+    const office = swarm as unknown as { state: { agents: { id: string; host?: string }[] }; moveAgent(): void };
+    const move = vi.spyOn(office, 'moveAgent').mockImplementation(() => undefined);
+    const agent = office.state.agents.find(({ id }) => id === floor().agent.id);
+    if (agent) agent.host = 'box';
+    expect(() => swarm.updateAgent(floor().agent.id, { host: 'local', cli: 'opencode' })).toThrow(problem);
+    expect(move).not.toHaveBeenCalled();
+    swarm.updateAgent(floor().agent.id, { host: 'local', cli: 'claude' });
+    expect(move).toHaveBeenCalledOnce();
+    if (agent) agent.host = 'local';
+    move.mockRestore();
+  });
+
+  it('puts work back without a strike when OpenCode 1 replaced the one it found', { timeout: 40_000 }, async () => {
+    const backend = createDemoBackend({ floors: 1, agents: 2 });
+    let replaced = false;
+    backend.detectClis = async () => [view('claude'), view('codex'), view('opencode', replaced ? { problem } : {})];
+    const { startSession } = backend;
+    const refused = vi.fn();
+    backend.startSession = (opts, callbacks) => {
+      if (opts.role === 'ceo') return startSession(opts, callbacks);
+      replaced = true;
+      refused(opts.agentId);
+      setTimeout(() => callbacks.finished({ ok: false, text: '', costUsd: 0, turns: 0, errors: [problem], cliRefused: true }), 100);
+      return { send: () => undefined, stop: () => undefined };
+    };
+    await open(backend, 'opencode');
+    const deadline = performance.now() + 25_000;
+    const listed = () => swarm.snapshot().clis.find(({ id }) => id === 'opencode')?.problem;
+    while (!listed() && performance.now() < deadline) await vi.advanceTimersByTimeAsync(1_000);
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(listed()).toBe(problem);
+    expect(refused.mock.calls.length).toBeLessThanOrEqual(2); // once each at most
+    const { issueFailures } = swarm as unknown as { issueFailures: Map<string, number> };
+    expect(issueFailures.size).toBe(0);
+    const { agents, messages } = swarm.snapshot();
+    for (const { status, task } of agents.filter(({ role }) => role !== 'ceo')) expect({ status, task }).toEqual({ status: 'idle', task: null });
+    expect(messages.filter(({ text }) => text.includes("can't take work"))).toHaveLength(1);
   });
 
   it('gives no work to those on it, and says so once', { timeout: 40_000 }, async () => {
@@ -183,11 +246,7 @@ describe('an office with OpenCode 1', () => {
     backend.detectClis = () => new Promise((resolve) => setTimeout(() => resolve([view('claude'), view('codex'), view('opencode', { problem })]), 20_000));
     const start = vi.spyOn(backend, 'startSession');
     const startedOn = () => new Set(start.mock.calls.flatMap(([{ role, cli }]) => (role === 'ceo' ? [] : [cli])));
-    swarm = new Swarm(backend);
-    swarm.updateSettings({ defaultCli: 'opencode' });
-    const started = swarm.init();
-    await vi.advanceTimersByTimeAsync(5_000);
-    await started;
+    await open(backend, 'opencode');
     const team = swarm.snapshot().agents.filter(({ role }) => role !== 'ceo').sort((one, other) => one.desk - other.desk);
     const last = team[team.length - 1]; // work goes to the first free desk
     swarm.updateAgent(last.id, { cli: 'claude' });

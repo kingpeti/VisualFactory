@@ -124,11 +124,17 @@ export function commandFor(id: AgentCli): { file: string; args: string[] } | nul
 
 type Command = { file: string; args: string[] };
 
+const VERSION_MS = 20_000; // a CLI's first start after an update can be slow
+
 /** The first line of a CLI's `--version`, or null when it doesn't run. */
 async function versionLine({ file, args }: Command, exec: typeof run): Promise<string | null> {
   // Node starts no batch file by itself (a shim unwrapCmdShim doesn't know, such as pnpm's), and cmd.exe finds one in its own folder whatever is in the path.
   const [program, first, cwd] = /\.(cmd|bat)$/i.test(file) ? ['cmd.exe', ['/d', '/c', `.\\${path.win32.basename(file)}`], path.win32.dirname(file)] : [file, args, undefined];
-  const output = await exec(program, [...first, '--version'], { cwd, timeoutMs: 20_000 }).catch(() => null);
+  const output = await Promise.race([
+    exec(program, [...first, '--version'], { cwd, timeoutMs: VERSION_MS }).catch(() => null),
+    // Its timeout stops only the program itself: one that stays, or whose child does, would keep a session waiting.
+    new Promise<null>((resolve) => setTimeout(() => resolve(null), VERSION_MS + 1_000).unref()),
+  ]);
   return output?.split(/\r?\n/)[0].trim().slice(0, 60) || null;
 }
 
