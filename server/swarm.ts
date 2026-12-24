@@ -627,7 +627,8 @@ export class Swarm {
     handedOver: false, // sessions cut off by the hand-over are the restarted office's to recover
   };
   private lastOfficeView = '';
-  private clis: CliView[] = []; // coding-agent CLIs found on this machine (detected at startup)
+  private clis: CliView[] = []; // coding-agent CLIs found on this machine (lookForClis)
+  private cliLooks = 0;
   /** Phone messages read aloud. The demo keeps its own key and clips, so it never touches the real ones. */
   readonly voice: Voice;
   /** The real local weather (Settings → Weather), read by the server so it's cached and survives a restart. */
@@ -2452,10 +2453,10 @@ export class Swarm {
    * Move an agent between this computer and the cloud, while they have no task. Their old machine goes (unpushed work
    * saved to leftovers); sessions can't move between machines, so their next one starts fresh.
    */
-  private moveAgent(a: PersistedAgent, to: MachineHost) {
+  private moveAgent(a: PersistedAgent, to: MachineHost, cli = a.cli) {
     if ((a.host ?? 'local') === to) return;
     if (a.task || BUSY.includes(a.status)) throw new HttpError(409, `${a.name} is on a task: move them once it's done.`);
-    const host = this.hostFor(to, a.cli || this.state.settings.defaultCli, true, a);
+    const host = this.hostFor(to, cli || this.state.settings.defaultCli, true, a);
     const from = a.host ?? 'local';
     this.agentRt.get(a.id)?.terminal?.releaseIdle?.(); // a CLI still waiting at its prompt stays where it was
     const rt = this.agentRt.get(a.id);
@@ -2737,7 +2738,7 @@ export class Swarm {
       const problem = cli === a.cli || host === 'box' ? null : cli ? cliProblem(this.clis, cli) : this.cannotStart({ host, cli });
       if (problem) throw new HttpError(400, problem);
     }
-    if (newHost) this.moveAgent(a, newHost);
+    if (newHost) this.moveAgent(a, newHost, cli ?? a.cli);
     if (cli !== null) {
       const changed = cli !== a.cli;
       a.cli = cli;
@@ -4243,8 +4244,9 @@ export class Swarm {
 
   /** Which CLIs this computer has: when the office starts, and when one was replaced while it ran. */
   private async lookForClis() {
+    const look = ++this.cliLooks;
     const clis = await this.backend.detectClis().catch((error) => void console.warn('could not look for agent CLIs', error));
-    if (!clis || JSON.stringify(clis) === JSON.stringify(this.clis)) return;
+    if (!clis || look !== this.cliLooks || JSON.stringify(clis) === JSON.stringify(this.clis)) return; // a later look knows better
     this.clis = clis;
     this.broadcast({ type: 'clis', clis });
     for (const { id, version, problem } of clis) {

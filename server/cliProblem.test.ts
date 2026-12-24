@@ -136,15 +136,24 @@ describe('an office with OpenCode 1', () => {
   const warnings: unknown[] = [];
   let swarm: Swarm;
 
+  let close = async () => {};
+
   /** Starts an office of its own: the one before stops, and leaves it no state. */
   const open = async (backend: ReturnType<typeof createDemoBackend>, defaultCli: AgentCli) => {
-    vi.clearAllTimers();
+    await close();
     fs.rmSync(STATE_FILE, { force: true });
     swarm = new Swarm(backend);
     swarm.updateSettings({ defaultCli });
     const started = swarm.init();
     await vi.advanceTimersByTimeAsync(5_000);
     await started;
+    const office = swarm;
+    close = async () => {
+      let closed = false;
+      void office.shutdown().finally(() => (closed = true));
+      for (const deadline = performance.now() + 5_000; !closed && performance.now() < deadline; ) await vi.advanceTimersByTimeAsync(100);
+      vi.clearAllTimers();
+    };
   };
 
   beforeAll(async () => {
@@ -156,8 +165,8 @@ describe('an office with OpenCode 1', () => {
     await open(backend, 'claude');
   });
 
-  afterAll(() => {
-    vi.clearAllTimers();
+  afterAll(async () => {
+    await close();
     vi.useRealTimers();
     vi.restoreAllMocks();
   });
@@ -208,9 +217,23 @@ describe('an office with OpenCode 1', () => {
     expect(() => swarm.updateAgent(floor().agent.id, { host: 'local', cli: 'opencode' })).toThrow(problem);
     expect(move).not.toHaveBeenCalled();
     swarm.updateAgent(floor().agent.id, { host: 'local', cli: 'claude' });
-    expect(move).toHaveBeenCalledOnce();
+    expect(move).toHaveBeenCalledExactlyOnceWith(agent, 'local', 'claude'); // weighed with the new one, not the old
     if (agent) agent.host = 'local';
     move.mockRestore();
+  });
+
+  it('goes by its latest look at the CLIs', async () => {
+    const office = swarm as unknown as { backend: { detectClis(): Promise<CliView[]> }; clis: CliView[]; lookForClis(): Promise<void> };
+    const { clis } = office;
+    const answers: ((clis: CliView[]) => void)[] = [];
+    const detect = vi.spyOn(office.backend, 'detectClis').mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
+    const looks = [office.lookForClis(), office.lookForClis()];
+    answers[1]([view('codex')]);
+    answers[0]([view('claude')]); // begun before it, and only now done
+    await Promise.all(looks);
+    expect(office.clis).toEqual([view('codex')]);
+    detect.mockRestore();
+    office.clis = clis;
   });
 
   it('puts work back without a strike when OpenCode 1 replaced the one it found', { timeout: 40_000 }, async () => {
