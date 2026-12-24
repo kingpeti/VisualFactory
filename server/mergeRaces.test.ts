@@ -300,6 +300,14 @@ describe("auto-merge while the manager's request lands", () => {
     expect(rec).toMatchObject({ status: 'passed', heldFor: 'docs/setup.md' });
   });
 
+  it("leave a stuck PR as it is when the tester the manager picked can't take it", async () => {
+    const { swarm, rec, repoId } = await floor(FAILING);
+    Object.assign(rec, { status: 'needs-human', fixReason: 'checks', sessionFailures: 2 });
+    const tester = swarm.hireAgent(repoId, { cli: 'opencode' }); // whose version this office hasn't read
+    await expect(swarm.sendToQa(repoId, 7, tester.id)).rejects.toMatchObject({ status: 409, message: expect.stringContaining("can't take work") });
+    expect(rec).toMatchObject({ status: 'needs-human', round: 1, fixReason: 'checks', sessionFailures: 2 });
+  });
+
   it("refuse a Retry QA, a Send back and the CEO's check re-run while the manager's Merge anyway waits on GitHub", async () => {
     const { swarm, internals, backend, rec, mergePull, repoId } = await floor(FAILING);
     Object.assign(rec, { status: 'needs-human', fixReason: 'checks' });

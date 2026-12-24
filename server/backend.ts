@@ -121,7 +121,7 @@ export interface CloudBackend {
   gitIdentity(login: string | null): Promise<{ name: string; email: string }>;
   /** The office started: cloud agents' CLIs that kept working in their Boxes, back in their terminals. */
   reconnect(kept: KeptBoxCli[], terminalFor: (agentId: string) => AgentTerminal | null): Promise<ReconnectedCli[]>;
-  /** The office is stopping: stop following cloud agents' CLIs, which carry on. */
+  /** The office is stopping: start no CLI any more, and stop following cloud agents' CLIs, which carry on. */
   detach(): void;
   /** A cloud agent's CLI signing in with its own login, in their terminal (docs/cloud.md). */
   signIn(o: { api: BoxApi; boxId: string; cli: 'claude' | 'codex'; term: AgentTerminal; agentId: string }, exited: (code: number) => void): BoxSignIn;

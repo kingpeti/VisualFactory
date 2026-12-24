@@ -1911,7 +1911,8 @@ Manager gate: real Codex checks (Task 79) on codex-cli 0.166.0 and on the latest
   phase's boxes.
 
 ### Phase 16: OpenCode 2 launch and turn plugin (M2, PR 16)
-Also takes out the sentences in README.md and docs/how-it-works.md that OpenCode agents don't work yet (PR 13).
+Also takes out what README.md (its table's Status row too) and docs/how-it-works.md say about OpenCode agents not
+working yet (PR 13).
 PR: `feat(clis): run OpenCode 2 with a private server and V2 plugin`. Closes #19. Branch
 `feature/visual-opencode2-launch`. Depends on PR 13, 14, 15.
 Manager gate: one real OpenCode 2 run on Windows before merge (#19 acceptance, D15), steps in Task 85.

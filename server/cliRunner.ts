@@ -466,8 +466,9 @@ export async function releaseClis(restart: boolean): Promise<void> {
   leaveKeeper();
 }
 
-/** Stop reading cloud agents' events (before the office writes its state for the last time), keeping their CLIs. */
+/** The office is stopping: no CLI starts from here on, and cloud agents' events are read no more (before it writes its state for the last time). Their CLIs carry on. */
 export function detachBoxClis() {
+  leaving = true;
   for (const l of lives.values()) if (l.box) (l.proc as BoxPty | null)?.detach();
 }
 

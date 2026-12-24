@@ -4,7 +4,7 @@ import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentCli, CliView } from '../shared/types.ts';
 import type { SessionCallbacks, SessionResult } from './agentRunner.ts';
-import { startCliSession } from './cliRunner.ts';
+import { detachBoxClis, startCliSession } from './cliRunner.ts';
 import { checkOpenCodeVersion, cliProblem, commandFor, openCodeVersionProblem } from './clis.ts';
 import { HOME_DIR, STATE_FILE } from './config.ts';
 import { createDemoBackend } from './demo.ts';
@@ -113,21 +113,35 @@ echo opencode v${version}
     expect(command && (await checkOpenCodeVersion(command))).toBeNull();
   });
 
-  it('starts no session when it is too old, takes no message meanwhile and leaves no files', async () => {
-    install('1.19.6');
-    let ended: SessionResult | undefined;
+  const sessions = path.join(HOME_DIR, 'sessions');
+  const start = (finished: (result: SessionResult) => void) => {
     const nothing = () => undefined;
-    const callbacks: SessionCallbacks = { log: nothing, tool: nothing, sessionId: nothing, browserUrl: nothing, screenshot: nothing, turn: nothing, limited: nothing, usageWarning: nothing, finished: (result) => void (ended = result) };
-    const session = startCliSession(
+    const callbacks: SessionCallbacks = { log: nothing, tool: nothing, sessionId: nothing, browserUrl: nothing, screenshot: nothing, turn: nothing, limited: nothing, usageWarning: nothing, finished };
+    return startCliSession(
       { cwd: folder, prompt: 'Build it', systemAppend: '', model: '', effort: 'medium', browserTesting: false, additionalDirectories: [], role: 'agent', terminal: new AgentTerminal(), cli: 'opencode', agentId: 'ada', label: 'Ada' },
       callbacks,
     );
-    const sessions = path.join(HOME_DIR, 'sessions');
+  };
+
+  it('starts no session when it is too old, takes no message meanwhile and leaves no files', async () => {
+    install('1.19.6');
+    let ended: SessionResult | undefined;
+    const session = start((result) => void (ended = result));
     expect(fs.readdirSync(sessions)).toHaveLength(1);
     expect(() => session.send('Hello')).toThrow(expect.objectContaining({ status: 409, message: 'OpenCode is still starting; send it again in a moment.' }));
     await vi.waitFor(() => expect(ended).toBeDefined(), 20_000);
-    expect(ended).toMatchObject({ ok: false, errors: [openCodeVersionProblem('1.19.6')] });
+    expect(ended).toMatchObject({ ok: false, errors: [openCodeVersionProblem('1.19.6')], cliRefused: true });
     await vi.waitFor(() => expect(fs.readdirSync(sessions)).toEqual([]));
+  });
+
+  // The last one here: an office that is stopping starts nothing any more.
+  it('starts no session once the office is stopping', async () => {
+    install('2.6.7');
+    const finished = vi.fn();
+    start(finished);
+    detachBoxClis(); // its first step, before it writes its state
+    await vi.waitFor(() => expect(fs.readdirSync(sessions)).toEqual([]), 20_000);
+    expect(finished).not.toHaveBeenCalled(); // this one ends as soon as it has started
   });
 });
 
@@ -223,8 +237,9 @@ describe('an office with OpenCode 1', () => {
   });
 
   it('goes by its latest look at the CLIs', async () => {
-    const office = swarm as unknown as { backend: { detectClis(): Promise<CliView[]> }; clis: CliView[]; lookForClis(): Promise<void> };
+    const office = swarm as unknown as { backend: { detectClis(): Promise<CliView[]> }; clis: CliView[]; refusedClis: Map<AgentCli, string>; lookForClis(): Promise<void> };
     const { clis } = office;
+    office.refusedClis.set('codex', problem);
     const answers: ((clis: CliView[]) => void)[] = [];
     const detect = vi.spyOn(office.backend, 'detectClis').mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
     const looks = [office.lookForClis(), office.lookForClis()];
@@ -232,6 +247,7 @@ describe('an office with OpenCode 1', () => {
     answers[0]([view('claude')]); // begun before it, and only now done
     await Promise.all(looks);
     expect(office.clis).toEqual([view('codex')]);
+    expect(office.refusedClis.size).toBe(0); // it runs again
     detect.mockRestore();
     office.clis = clis;
   });
@@ -239,7 +255,11 @@ describe('an office with OpenCode 1', () => {
   it('puts work back without a strike when OpenCode 1 replaced the one it found', { timeout: 40_000 }, async () => {
     const backend = createDemoBackend({ floors: 1, agents: 2 });
     let replaced = false;
-    backend.detectClis = async () => [view('claude'), view('codex'), view('opencode', replaced ? { problem } : {})];
+    // The second look takes a while: until it's in, the refusal counts.
+    backend.detectClis = async () => {
+      if (replaced) await new Promise((resolve) => setTimeout(resolve, 60_000));
+      return [view('claude'), view('codex'), view('opencode', replaced ? { problem } : {})];
+    };
     const { startSession } = backend;
     const refused = vi.fn();
     backend.startSession = (opts, callbacks) => {
@@ -261,6 +281,17 @@ describe('an office with OpenCode 1', () => {
     const { agents, messages } = swarm.snapshot();
     for (const { status, task } of agents.filter(({ role }) => role !== 'ceo')) expect({ status, task }).toEqual({ status: 'idle', task: null });
     expect(messages.filter(({ text }) => text.includes("can't take work"))).toHaveLength(1);
+
+    // A message the manager sends is no assignment: whoever can't start on it keeps what they have.
+    const { state } = swarm as unknown as { state: { agents: object[] } };
+    const theirs = { task: 'issue', issueNumber: 5, branch: 'issue-5', sessionId: 'ses_1' };
+    const builder = agents.find(({ role }) => role !== 'ceo');
+    Object.assign(state.agents.find((agent) => 'id' in agent && agent.id === builder?.id) ?? {}, theirs, { status: 'done', sessionCli: 'opencode' });
+    const before = refused.mock.calls.length;
+    await swarm.message(builder?.id ?? '', 'Rename it too');
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(refused).toHaveBeenCalledTimes(before + 1);
+    expect(state.agents).toContainEqual(expect.objectContaining({ ...theirs, status: 'error', lastError: problem }));
   });
 
   it('gives no work to those on it, and says so once', { timeout: 40_000 }, async () => {
