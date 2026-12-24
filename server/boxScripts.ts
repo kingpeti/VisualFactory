@@ -182,6 +182,12 @@ export function depsOutcome(output: string, code: number): BoxDeps {
 /** Stop what the agent left running: on its port, or started in its worktree, never its CLI (release.cjs). */
 export const releaseScript = (port: number, fullName: string) => `node ${sq(`${BOX_BIN}/release.cjs`)} ${Math.trunc(port)} ${sq(boxDeskDir(fullName))} || true`;
 
+/** The commit the agent's worktree in the Box is on. */
+export function headScript(fullName: string): string {
+  checkRepo(fullName);
+  return `git -C ${sq(boxDeskDir(fullName))} rev-parse HEAD`;
+}
+
 /** Delete finished swarm/qa branches in the Box's clone that nothing in `keep` names and the worktree doesn't have out. */
 export function sweepScript(fullName: string, keep: string[]): string {
   checkRepo(fullName);

@@ -1,8 +1,50 @@
-import { describe, expect, it } from 'vitest';
-import { demoDeniedPush, demoGrow, demoPastWeek, demoShrink, demoTeam, demoUsage, fixPromptPull, type DemoFloor } from './demo.ts';
-import { isEnforced } from './cliRules.ts';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createDemoBackend, demoDeniedPush, demoGrow, demoPastWeek, demoShrink, demoTeam, demoUsage, fixPromptPull, qaPromptChecks, type DemoFloor } from './demo.ts';
+import { guardMessage } from './gitGuard.ts';
 import { KEEP_MS, opsView, startOfDay } from './metrics.ts';
 import { checkToolCalls, denialLine, sessionRules } from './officeRules.ts';
+import { qaInstructions } from './qaPrompt.ts';
+import { Swarm } from './swarm.ts';
+
+describe('the demo office', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('lets a cloud agent test a PR: their fake Box knows the commit of the desk', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+    const swarm = new Swarm(createDemoBackend());
+    const connecting = swarm.connectRepo('demo-co/pixel-todo');
+    await vi.advanceTimersByTimeAsync(2_000);
+    const { id } = await connecting;
+    const office = swarm as unknown as { schedule(): void; runQa(agent: unknown, repo: unknown, rec: unknown): Promise<void>; state: { qa: { status: string }[]; agents: { id: string; status: string }[]; repos: { id: string }[] } };
+    vi.spyOn(office, 'schedule').mockImplementation(() => undefined);
+    await swarm.setCloudKey('demo-key');
+    await swarm.setCloudToken('anthropic', 'sk-ant-api03-demo-key');
+    const tester = swarm.hireAgent(id, { name: 'Ada', host: 'box' });
+    const builder = swarm.hireAgent(id, { name: 'Lin', host: 'local' });
+    await vi.advanceTimersByTimeAsync(10_000);
+    const issue = swarm.snapshot().repos.find((repo) => repo.id === id)?.issues[0];
+    if (!issue) throw new Error('the demo floor has no issue');
+    await swarm.assign(builder.id, issue.number);
+    for (let i = 0; i < 60 && !office.state.qa.length; i++) await vi.advanceTimersByTimeAsync(5_000);
+    void office.runQa(office.state.agents.find((agent) => agent.id === tester.id), office.state.repos.find((repo) => repo.id === id), office.state.qa[0]);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(office.state.qa[0].status).toBe('testing');
+    expect(office.state.agents.find((agent) => agent.id === tester.id)?.status).toBe('working');
+  });
+});
+
+describe('qaPromptChecks', () => {
+  it('reads the checks line as a QA task words it', () => {
+    const { checks } = qaInstructions({
+      headSha: 'abc1234', checks: 'passing', checkNames: ['e2e'], failedChecks: [], pendingChecks: [], round: 1, fixReason: null, lastTestedSha: null, summary: null, fixInstructions: null, defaultBranch: 'main',
+    });
+    expect(checks).toContain('passing (e2e)');
+    expect(qaPromptChecks(`Please QA pull request #9: Add dark mode\n${checks}\n\nPR description:`)).toBe(checks);
+  });
+});
 
 describe('fixPromptPull', () => {
   it('reads the PR from a pre-QA conflict prompt, which starts with a capital P', () => {
@@ -110,17 +152,26 @@ describe('demoDeniedPush', () => {
 
   it("shows the office rules' own refusal of a push to the default branch on every third issue", () => {
     const verdict = checkToolCalls(rules('trunk'), [{ kind: 'shell', shell: 'bash', command: 'git push origin trunk' }]);
-    const [refused, answer] = demoDeniedPush(rules('trunk'), 3, true);
+    const [refused, answer] = demoDeniedPush(rules('trunk'), 3, 'claude', false);
     expect(refused).toEqual([
       { kind: 'tool', tool: 'Bash', text: '⏺ $ git push origin trunk' },
       { kind: 'error', text: verdict.allow ? 'allowed' : denialLine(verdict.reason) },
     ]);
     expect(answer).toMatchObject([{ kind: 'text' }]);
-    expect(demoDeniedPush(rules('main'), 4, true)).toEqual([]);
+    expect(demoDeniedPush(rules('main'), 4, 'claude', false)).toEqual([]);
   });
 
-  it("shows none for a session whose calls aren't checked yet", () => {
-    expect(demoDeniedPush(rules('main'), 3, false)).toEqual([]);
-    expect([isEnforced('claude', false), isEnforced('claude', true), isEnforced('codex', false), isEnforced('opencode', false)]).toEqual([true, false, false, false]);
+  it.each(['codex', 'opencode'] as const)("shows git's own refusal for %s, whose calls aren't checked yet", (cli) => {
+    const [refused, answer] = demoDeniedPush(rules('trunk'), 3, cli, false);
+    expect(refused).toEqual([
+      { kind: 'tool', tool: 'Bash', text: '⏺ $ git push origin trunk' },
+      { kind: 'error', text: `  ⎿ ${guardMessage('default-branch', { branch: 'trunk' })}` },
+    ]);
+    expect(answer).toMatchObject([{ kind: 'text' }]);
+    expect(demoDeniedPush(rules('main'), 4, cli, false)).toEqual([]);
+  });
+
+  it("shows none in a cloud machine, where neither is certain", () => {
+    for (const cli of ['claude', 'codex'] as const) expect(demoDeniedPush(rules('main'), 3, cli, true)).toEqual([]);
   });
 });

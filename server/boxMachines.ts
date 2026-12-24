@@ -23,6 +23,7 @@ import {
   signInOutcome,
   signOutScript,
   sq,
+  headScript,
   sweepScript,
   TMUX_CONF,
   worktreesScript,
@@ -200,6 +201,12 @@ export class BoxMachines implements MachineProvider {
     return boxDeskDir(fullName);
   }
 
+  async head(machine: string, fullName: string): Promise<string> {
+    const answer = await this.api().run(await this.ensure(machine), headScript(fullName), { timeoutMs: 60_000 });
+    if (answer.code !== 0) throw failure(`Couldn't read the commit on ${fullName}'s desk`, answer.output, this.deps.secrets());
+    return answer.output.trim();
+  }
+
   /** Fresh read-only copies of the floor's linked repos; their paths in the Box (never fails the task). */
   async linkRepos(machine: string, fullNames: string[], note?: (text: string) => void): Promise<string[]> {
     if (!fullNames.length) return [];
@@ -295,14 +302,17 @@ export class BoxMachines implements MachineProvider {
         cb.log(['Dependencies unchanged since the last install; skipping it.']);
         return 'skipped';
       }
+      cb.signal?.throwIfAborted(); // one that runs is stopped by release()
       cb.log(['Installing dependencies in the cloud machine…', '$ npm ci']);
       cb.installing();
       const r = await api.run(id, depsScript(fullName), { timeoutMs: 20 * 60_000 });
       const outcome = depsOutcome(r.output, r.code);
+      if (cb.signal?.aborted) return 'failed';
       if (outcome === 'installed') cb.log(['Dependencies installed.']);
       else cb.log([`⚠ Could not install the dependencies (${redact(r.output, this.deps.secrets()).trim().split('\n').slice(-2, -1)[0]?.slice(0, 300) ?? 'npm ci failed'}); the agent will run npm install itself.`]);
       return outcome === 'installed' ? 'installed' : 'failed';
     } catch (err) {
+      if (cb.signal?.aborted) return 'failed';
       cb.log([`⚠ Could not install the dependencies (${(err as Error).message.split('\n')[0].slice(0, 300)}); the agent will run npm install itself.`]);
       return 'failed';
     }

@@ -1148,6 +1148,9 @@ export function prepareMachineDesk(machine: string, fullName: string, base: Desk
   return withRepoLock(machineLock(machine, fullName), async () => setUpWorktree(await ensureMachineClone(machine, fullName), machineDesk(machine, fullName), fullName, base, branch, note));
 }
 
+/** The commit an agent's worktree is on. Asked with -C: Windows looks for git in the working folder first, and that one holds a PR's files. */
+export const machineHead = async (machine: string, fullName: string) => (await git(['-C', machineDesk(machine, fullName), 'rev-parse', 'HEAD'])).trim();
+
 /** trimDesk for an agent's worktree on its machine. */
 export function trimMachineDesk(machine: string, fullName: string, stillIdle: () => boolean = () => true): Promise<DeskTrim | null> {
   return trimWorktree(machineDesk(machine, fullName), path.join(machineDir(machine), 'trash'), repoFolder(fullName), machineLock(machine, fullName), stillIdle);

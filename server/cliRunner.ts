@@ -29,6 +29,8 @@ import {
 } from './agentRunner.ts';
 import type { OfficeTools } from './ceo.ts';
 import { CLAUDE_ALLOW, claudeAddDirs, claudeGuard, claudeHooks, claudeRuleSettings, isEnforced, noDecisionAnswer, sessionRulesOf } from './cliRules.ts';
+import { HttpError } from './httpError.ts';
+import { boxGitGuardEnv, gitGuardMark, gitGuardProblem, hasGitGuard, localGitGuardEnv, prepareGitGuard } from './gitGuard.ts';
 import { debugLog } from './log.ts';
 import { denialLine, officeRulesSchema, type OfficeRules } from './officeRules.ts';
 import type { AgentTerminal } from './terminal.ts';
@@ -182,10 +184,14 @@ interface LiveCli {
   /** The office session driving it; null while it waits at its prompt. */
   session: { hook(b: Record<string, unknown>): Record<string, unknown>; exited(code: number): void } | null;
   idleTimer?: NodeJS.Timeout;
+  /** It was at work when the office closed, and no session follows it again yet: still saved as busy. */
+  unfollowed?: boolean;
   /** The cloud agent's Box it runs in (absent: this computer). */
   box?: { api: BoxApi; boxId: string };
   /** Its last session's rules. */
   rules?: OfficeRules;
+  /** gitGuardMark of its environment; absent for one from before the git guard. */
+  guard?: string;
 }
 const lives = new Map<AgentTerminal, LiveCli>();
 /** How to trust Codex's hooks was said once this run (Codex asks at the start of every session until they are). */
@@ -232,27 +238,29 @@ interface CliMeta {
   resumeId: string | null;
   /** An office session was driving it (not waiting at its prompt). */
   busy: boolean;
-  /** Absent for a CLI started before the office had rules (reconnectClis closes it). */
+  /** Absent for a CLI started before the office had rules or the git guard (reconnectClis closes it). */
   rules?: OfficeRules;
+  guard?: string;
 }
 
-const metaOf = (live: LiveCli): CliMeta => ({ agentId: live.agentId, cli: live.cli, token: live.token, dir: live.dir, resumeId: live.resumeId, busy: !!live.session, rules: live.rules });
+const metaOf = (live: LiveCli): CliMeta => ({ agentId: live.agentId, cli: live.cli, token: live.token, dir: live.dir, resumeId: live.resumeId, busy: !!live.session || !!live.unfollowed, rules: live.rules, guard: live.guard });
 const remember = (l: LiveCli) => l.proc?.setMeta(metaOf(l));
 
-/** A CLI is running in its terminal: its output, its keys and its hooks are connected. */
-function wire(l: LiveCli, office?: OfficeTools) {
-  const p = l.proc!;
-  lives.set(l.term, l);
-  routes.set(l.token, { hook: (b) => (l.session ? l.session.hook(b) : idleHook(l, b)), office });
-  l.term.bind({ write: (d) => quietly(() => p.write(d)), resize: (c, r) => quietly(() => p.resize(c, r)) });
-  p.onData((data) => {
-    if (lives.get(l.term) === l) l.term.write(data);
+/** A CLI is running in its terminal: its output, its hooks, the terminal's size and (`takesKeys`) what is typed there are connected. */
+function wire(live: LiveCli, office?: OfficeTools, takesKeys = true) {
+  const pty = live.proc!;
+  lives.set(live.term, live);
+  routes.set(live.token, { hook: (body) => (live.session ? live.session.hook(body) : idleHook(live, body)), office });
+  const write = (data: string) => quietly(() => live.proc?.write(data));
+  live.term.bind({ ...(takesKeys && { write }), resize: (cols, rows) => quietly(() => live.proc?.resize(cols, rows)) });
+  pty.onData((data) => {
+    if (lives.get(live.term) === live) live.term.write(data);
   });
-  p.onExit((code) => {
-    l.proc = null;
-    if (lives.get(l.term) !== l) return; // already replaced or closed
-    if (l.session) l.session.exited(code);
-    else endLive(l); // quit while waiting at its prompt
+  pty.onExit((code) => {
+    live.proc = null;
+    if (lives.get(live.term) !== live) return; // already replaced or closed
+    if (live.session) live.session.exited(code);
+    else endLive(live); // quit while waiting at its prompt
   });
 }
 
@@ -282,28 +290,29 @@ export async function reconnectClis(terminalFor: (agentId: string) => AgentTermi
   const held = await startKeeper(HOME_DIR, handleHook);
   const back: ReconnectedCli[] = [];
   const closing: Promise<void>[] = [];
-  for (const h of held) {
-    const meta = (h.meta ?? {}) as Partial<CliMeta>;
+  for (const heldCli of held) {
+    const meta = (heldCli.meta ?? {}) as Partial<CliMeta>;
     const term = meta.agentId ? terminalFor(meta.agentId) : null;
-    if (h.exit !== null || !term || lives.has(term) || !isCli(meta.cli) || !meta.token || !meta.dir || !meta.agentId) {
-      discardPty(h);
-      if (meta.cli === 'codex' && meta.resumeId) void codexThread('archive', meta.resumeId, h.exit === null ? new Promise((r) => setTimeout(r, 5000)) : undefined);
+    if (heldCli.exit !== null || !term || lives.has(term) || !isCli(meta.cli) || !meta.token || !meta.dir || !meta.agentId) {
+      discardPty(heldCli);
+      if (meta.cli === 'codex' && meta.resumeId) void codexThread('archive', meta.resumeId, heldCli.exit === null ? new Promise((resolve) => setTimeout(resolve, 5000)) : undefined);
       continue;
     }
     const rules = officeRulesSchema.safeParse(meta.rules).data;
     if (meta.rules && !rules) debugLog('rules', 'dropped saved rules', { agentId: meta.agentId });
-    const l: LiveCli = { agentId: meta.agentId, cli: meta.cli, term, proc: adoptPty(h), token: meta.token, dir: meta.dir, resumeId: meta.resumeId ?? null, statusLine: '🏢 cubefarm', shots: new Set(), session: null, rules };
-    wire(l);
-    if (isEnforced(l.cli, false) && !rules) {
-      // Its hooks and static rules are launch settings, which it can't take on any more: a fresh CLI goes on with its work.
-      debugLog('rules', 'closed a CLI started without the rules', { agentId: l.agentId, busy: !!meta.busy });
-      closing.push(endLive(l));
+    const live: LiveCli = { agentId: meta.agentId, cli: meta.cli, term, proc: adoptPty(heldCli), token: meta.token, dir: meta.dir, resumeId: meta.resumeId ?? null, statusLine: '🏢 cubefarm', shots: new Set(), session: null, unfollowed: !!meta.busy, rules, guard: meta.guard };
+    wire(live, undefined, hasGitGuard(live.guard));
+    if ((isEnforced(live.cli, false) && !rules) || (!meta.busy && !hasGitGuard(meta.guard))) {
+      // Its hooks, static rules and git guard are launch settings, which it can't take on any more: a fresh CLI goes on
+      // with its work. One at work without the git guard finishes its turn first (finish).
+      debugLog('rules', 'closed a CLI started without the rules or the git guard', { agentId: live.agentId, cli: live.cli, busy: !!meta.busy });
+      closing.push(endLive(live));
       continue;
     }
-    waitAtPrompt(l);
+    waitAtPrompt(live);
     // Resizing makes the CLI draw its whole screen again, over whatever the saved copy of the terminal missed.
-    setTimeout(() => quietly(() => (l.proc?.resize(term.cols - 1, term.rows), l.proc?.resize(term.cols, term.rows))), 500);
-    back.push({ agentId: l.agentId, cli: l.cli, resumeId: l.resumeId, busy: !!meta.busy });
+    setTimeout(() => quietly(() => (live.proc?.resize(term.cols - 1, term.rows), live.proc?.resize(term.cols, term.rows))), 500);
+    back.push({ agentId: live.agentId, cli: live.cli, resumeId: live.resumeId, busy: !!meta.busy });
   }
   await Promise.all(closing);
   return back;
@@ -325,31 +334,32 @@ export interface KeptBoxCli {
  * is attached again and its events since the office last looked are replayed once the office follows its session; one
  * that ended while the office was away comes back too when it finished a turn first (its events replayed, then its
  * exit), so its task finishes as it would have. A Box Upstash can't be reached about is attached optimistically: it
- * keeps trying, and a CLI that turns out to be gone ends then. Ones whose agent or terminal is gone are stopped.
+ * keeps trying, and a CLI that turns out to be gone ends then. Ones whose agent or terminal is gone are stopped, and so
+ * are ones without the git guard: those at work once their turn is over (finish), the others right here.
  */
 export async function reconnectBoxClis(kept: KeptBoxCli[], terminalFor: (agentId: string) => AgentTerminal | null): Promise<ReconnectedCli[]> {
   const back: ReconnectedCli[] = [];
   await Promise.all(
-    kept.map(async (k) => {
-      const term = terminalFor(k.agentId);
-      if (!term || lives.has(term)) {
-        k.record(null);
-        await k.api.run(k.rec.boxId, tmuxKill(k.rec.token)).catch(() => undefined);
+    kept.map(async (keptCli) => {
+      const term = terminalFor(keptCli.agentId);
+      if (!term || lives.has(term) || (!keptCli.rec.busy && !hasGitGuard(keptCli.rec.guard))) {
+        keptCli.record(null);
+        await keptCli.api.run(keptCli.rec.boxId, tmuxKill(keptCli.rec.token)).catch(() => undefined);
         return;
       }
-      const look = await Promise.race([lookAtBoxCli(k.api, k.rec), new Promise<null>((r) => setTimeout(() => r(null), 45_000))]).catch(() => null);
+      const look = await Promise.race([lookAtBoxCli(keptCli.api, keptCli.rec), new Promise<null>((resolve) => setTimeout(() => resolve(null), 45_000))]).catch(() => null);
       if (look && !look.alive && !finishedTurn(look.events)) {
-        k.record(null); // gone without finishing: the office resumes or requeues its task
+        keptCli.record(null); // gone without finishing: the office resumes or requeues its task
         return;
       }
-      const l: LiveCli = { agentId: k.agentId, cli: k.rec.cli, term, proc: null, token: k.rec.token, dir: k.rec.dir, resumeId: k.rec.resumeId, statusLine: '🏢 cubefarm', shots: new Set(), session: null, box: { api: k.api, boxId: k.rec.boxId } };
-      const p = boxPty(l, { api: k.api, boxId: k.rec.boxId, record: (r) => k.record(r), connection: k.connection }, term.cols, term.rows, readFrom(k.rec));
-      l.proc = p;
-      wire(l);
-      waitAtPrompt(l);
-      if (look && !look.alive) p.replay(look.events, look);
-      else await p.open('attach');
-      back.push({ agentId: l.agentId, cli: l.cli, resumeId: l.resumeId, busy: k.rec.busy });
+      const live: LiveCli = { agentId: keptCli.agentId, cli: keptCli.rec.cli, term, proc: null, token: keptCli.rec.token, dir: keptCli.rec.dir, resumeId: keptCli.rec.resumeId, statusLine: '🏢 cubefarm', shots: new Set(), session: null, unfollowed: keptCli.rec.busy, box: { api: keptCli.api, boxId: keptCli.rec.boxId }, guard: keptCli.rec.guard };
+      const pty = boxPty(live, { api: keptCli.api, boxId: keptCli.rec.boxId, record: (rec) => keptCli.record(rec), connection: keptCli.connection }, term.cols, term.rows, readFrom(keptCli.rec));
+      live.proc = pty;
+      wire(live, undefined, hasGitGuard(live.guard));
+      waitAtPrompt(live);
+      if (look && !look.alive) pty.replay(look.events, look);
+      else await pty.open('attach');
+      back.push({ agentId: live.agentId, cli: live.cli, resumeId: live.resumeId, busy: keptCli.rec.busy });
     }),
   );
   return back;
@@ -357,7 +367,7 @@ export async function reconnectBoxClis(kept: KeptBoxCli[], terminalFor: (agentId
 
 /** A Box CLI's terminal, saving its record as its events are handled. */
 function boxPty(
-  l: LiveCli,
+  live: LiveCli,
   box: { api: BoxApi; boxId: string; record(rec: BoxCliRecord | null): void; connection?(up: boolean): void },
   cols: number,
   rows: number,
@@ -365,12 +375,12 @@ function boxPty(
   env?: Record<string, string>,
 ): BoxPty {
   const save = (off: number, turnAt: number, meta: unknown) => {
-    const m = (meta ?? {}) as Partial<CliMeta>;
-    box.record({ boxId: box.boxId, token: l.token, cli: l.cli, dir: l.dir, offset: off, turnAt, resumeId: m.resumeId ?? l.resumeId, busy: m.busy ?? !!l.session });
+    const saved = (meta ?? {}) as Partial<CliMeta>;
+    box.record({ boxId: box.boxId, token: live.token, cli: live.cli, dir: live.dir, offset: off, turnAt, resumeId: saved.resumeId ?? live.resumeId, busy: saved.busy ?? !!live.session, guard: live.guard });
   };
   return new BoxPty(
-    { api: box.api, boxId: box.boxId, token: l.token, cols, rows, env, offset, event: (b) => handleHook(l.token, b), save, gone: () => box.record(null), connection: (up) => box.connection?.(up) },
-    l.dir,
+    { api: box.api, boxId: box.boxId, token: live.token, cols, rows, env, offset, event: (b) => handleHook(live.token, b), save, gone: () => box.record(null), connection: (up) => box.connection?.(up) },
+    live.dir,
   );
 }
 
@@ -517,14 +527,16 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
   const waiting = !!prev?.proc && !prev.session;
   // A CLI is only picked up where the session is to run: on this computer, or in that same Box.
   const sameHost = (prev?.box?.boxId ?? null) === (opts.box?.boxId ?? null);
-  const adopt = waiting && (!!opts.reattach || (sameHost && prev!.cli === (opts.cli ?? 'claude') && !!opts.resumeSessionId && prev!.resumeId === opts.resumeSessionId));
+  const rules = sessionRulesOf(opts);
+  // One the manager just typed at is already working: that isn't the moment to replace it.
+  const sameGuard = !!opts.typed || prev?.guard === gitGuardMark(rules);
+  const adopt = waiting && (!!opts.reattach || (sameHost && sameGuard && prev!.cli === (opts.cli ?? 'claude') && !!opts.resumeSessionId && prev!.resumeId === opts.resumeSessionId));
   if (prev && !adopt) endLive(prev);
   let live: LiveCli | null = adopt ? prev! : null;
   const cli = live?.cli ?? opts.cli ?? 'claude';
   const label = cliLabel(cli);
   const box = adopt ? null : (opts.box ?? null);
   const inBox = !!(box ?? live?.box);
-  const rules = sessionRulesOf(opts);
   const enforced = isEnforced(cli, inBox);
 
   const token = crypto.randomUUID();
@@ -601,22 +613,26 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
     clearInterval(shotTimer);
     collectShots(true);
     if (term.onInput === watchKeys) term.onInput = null;
-    const l = live;
+    const ending = live;
     const close = () => {
-      if (l && lives.get(term) === l) {
-        l.session = null;
-        if (keep && opts.keepAlive && l.proc) waitAtPrompt(l);
-        else endLive(l);
+      if (ending && lives.get(term) === ending) {
+        ending.session = null;
+        if (keep && opts.keepAlive && ending.proc && hasGitGuard(ending.guard)) waitAtPrompt(ending);
+        else endLive(ending);
       }
       cb.tool(null);
       cb.finished({ ...r, costUsd, turns });
     };
     // A Box's screenshots are fetched before its CLI (and its session folder) can go.
-    if (l?.box && cli !== 'claude' && opts.browserTesting) void collectBoxShots().catch(() => undefined).finally(close);
+    if (ending?.box && cli !== 'claude' && opts.browserTesting) void collectBoxShots().catch(() => undefined).finally(close);
     else close();
   };
 
-  /** A turn ended: finished, unless the CLI picks up another prompt within the grace period. */
+  /**
+   * A turn ended: finished, unless the CLI picks up another prompt within the grace period. One without the git guard
+   * is closed then, not at once: that would lose a prompt it already had, and after a restart this may be an earlier
+   * turn's end, held by the keeper or read again in a Box (readFrom). It gets no new one (wire's takesKeys, send).
+   */
   const turnEnded = (text: string) => {
     lastText = text;
     cb.tool(null);
@@ -820,6 +836,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
 
   const handle: SessionHandle = {
     send(text) {
+      if (!done && live && !hasGitGuard(live.guard)) throw new HttpError(409, 'This agent is finishing a turn from before the office was updated and takes no new message. Send it again when the turn is over.');
       const proc = live?.proc;
       if (done || !proc) return;
       busy();
@@ -841,9 +858,10 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
     clearTimeout(live.idleTimer);
     term.releaseIdle = null;
     live.session = { hook, exited };
-    Object.assign(live, { statusLine, rules });
+    Object.assign(live, { statusLine, rules, unfollowed: false });
     remember(live);
     if (live.resumeId) cb.sessionId(live.resumeId);
+    if (!hasGitGuard(live.guard)) cb.log([{ kind: 'system', text: 'Started before the office was updated: they finish this turn, and take no message or typing until it is over.' }]);
     if (opts.typed || opts.reattach) busy(); // typed at the prompt, or still at it after a restart: already running
     else handle.send(opts.prompt);
     shotTimer = setInterval(collectShots, 2000);
@@ -880,6 +898,8 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
   const browser = !opts.browserTesting ? null : box ? (box.browser ? { command: `${BOX_CLI_BIN}/playwright-mcp`, args: ['--cdp-endpoint', BOX_CDP, '--output-dir', `${dir}/browser`] } : null) : playwrightMcp(path.join(dir, 'browser'));
   const browserIssue = !opts.browserTesting ? null : box ? (box.browser ? null : "⚠ This cloud machine has no browser, so this session can't test in one.") : browserProblem(browser);
   if (browserIssue) log([{ kind: 'error', text: browserIssue }]);
+  const guardIssue = box ? null : gitGuardProblem(prepareGitGuard(), rules.kind);
+  if (guardIssue) log([{ kind: 'error', text: guardIssue }]);
   let prompt = opts.prompt;
   if (opts.outputSchema) {
     prompt += `\n\nWhen you are done, end your final message with your report as one JSON object in a \`\`\`json block, matching this JSON schema:\n${JSON.stringify(opts.outputSchema)}`;
@@ -946,23 +966,25 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
   // Code's billing to the API) and nothing inherited from a Claude Code session the office itself was started from.
   // In a Box nothing of the office's own environment goes along (a Windows PATH, the manager's other secrets): only
   // what a Box needs and the credentials this CLI signs in with.
-  const env: Record<string, string> = {};
-  if (box) Object.assign(env, BOX_ENV, box.env, launch.env, { CUBEFARM_STATUS: statusLine });
+  const baseEnv: Record<string, string> = {};
+  if (box) Object.assign(baseEnv, BOX_ENV, box.env, launch.env, { CUBEFARM_STATUS: statusLine });
   else {
-    for (const [k, v] of Object.entries(process.env)) {
-      if (v === undefined) continue;
-      if (/^(ANTHROPIC_|CLAUDE)/i.test(k) && k !== 'CLAUDE_CONFIG_DIR') continue;
-      if (/^(NO_COLOR|FORCE_COLOR|TERM_PROGRAM|TERM_PROGRAM_VERSION|CODEX_THREAD_ID|OPENCODE_CONFIG_CONTENT)$/i.test(k)) continue;
-      env[k] = v;
+    for (const [name, value] of Object.entries(process.env)) {
+      if (value === undefined) continue;
+      if (/^(ANTHROPIC_|CLAUDE)/i.test(name) && name !== 'CLAUDE_CONFIG_DIR') continue;
+      if (/^(NO_COLOR|FORCE_COLOR|TERM_PROGRAM|TERM_PROGRAM_VERSION|CODEX_THREAD_ID|OPENCODE_CONFIG_CONTENT)$/i.test(name)) continue;
+      baseEnv[name] = value;
     }
-    Object.assign(env, { TERM: 'xterm-256color', COLORTERM: 'truecolor' }, opts.env, launch.env);
+    Object.assign(baseEnv, { TERM: 'xterm-256color', COLORTERM: 'truecolor' }, opts.env, launch.env);
   }
+  const env = box ? boxGitGuardEnv(baseEnv, rules) : localGitGuardEnv(baseEnv, rules, opts.role === 'ceo' ? [opts.cwd] : [opts.cwd, ...opts.additionalDirectories]); // git's own guard, for every CLI
+  debugLog('gitguard', 'session env', { agentId: opts.agentId, cli, kind: rules.kind, defaultBranch: rules.defaultBranch, box: !!box });
 
   if (cli === 'claude' && opts.resumeSessionId) cb.sessionId(sessionId);
   const header = `── ${label}${opts.label ? ` · ${opts.label}` : ''}${box ? ' · ☁ cloud machine' : ''} ──`;
   term.note(header);
   const resumeId = cli === 'claude' ? sessionId : (opts.resumeSessionId ?? null);
-  const l: LiveCli = { agentId: opts.agentId ?? '', cli, term, proc: null, token, dir, resumeId, statusLine, shots: new Set(), session: { hook, exited }, rules, ...(box ? { box: { api: box.api, boxId: box.boxId } } : {}) };
+  const launching: LiveCli = { agentId: opts.agentId ?? '', cli, term, proc: null, token, dir, resumeId, statusLine, shots: new Set(), session: { hook, exited }, rules, guard: gitGuardMark(rules), ...(box ? { box: { api: box.api, boxId: box.boxId } } : {}) };
 
   // Starting up: answer the folder-trust question for the office's own worktrees (the answer that trusts it), and say
   // so when a CLI is waiting on something only the manager can do (signing in). Each --add-dir folder can add one more
@@ -1018,14 +1040,14 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
     if (done) return; // stopped while its thread was being unarchived
     let pty: Pty;
     try {
-      pty = spawnPty(cmd!.file, [...cmd!.args, ...launch.args], { cols: term.cols, rows: term.rows, cwd: opts.cwd, env }, metaOf(l));
+      pty = spawnPty(cmd!.file, [...cmd!.args, ...launch.args], { cols: term.cols, rows: term.rows, cwd: opts.cwd, env }, metaOf(launching));
     } catch (err) {
       setTimeout(() => finish({ ok: false, text: '', errors: [`Could not start ${label}: ${(err as Error).message}`] }), 0);
       return;
     }
-    l.proc = pty;
-    live = l;
-    wire(l, opts.office);
+    launching.proc = pty;
+    live = launching;
+    wire(launching, opts.office);
     shotTimer = setInterval(collectShots, 2000);
     watchBoot(pty);
   };
@@ -1036,12 +1058,12 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
       boxFiles.push([`${dir}/launch.json`, JSON.stringify({ file: cmd!.file, args: [...cmd!.args, ...launch.args], cwd: opts.cwd, events })]);
       for (const [file, text] of boxFiles) await b.api.write(b.boxId, file, text);
       if (done) return;
-      const pty = boxPty(l, b, term.cols, term.rows, 0, env);
-      l.proc = pty;
-      live = l;
-      wire(l);
+      const pty = boxPty(launching, b, term.cols, term.rows, 0, env);
+      launching.proc = pty;
+      live = launching;
+      wire(launching);
       await pty.open('new');
-      remember(l);
+      remember(launching);
       watchBoot(pty);
     } catch (err) {
       finish({ ok: false, text: '', errors: [`Could not start ${label} in the cloud machine: ${(err as Error).message}`] });

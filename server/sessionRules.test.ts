@@ -30,6 +30,7 @@ async function office() {
   const startSession = vi.fn((_opts: SessionOptions) => ({ send: () => undefined, stop: () => undefined }));
   backend.startSession = startSession;
   vi.spyOn(backend.machines, 'env').mockReturnValue({ TMP: TEMP });
+  vi.spyOn(backend.machines, 'head').mockResolvedValue(pullDetails.headSha);
   vi.spyOn(backend, 'prDetails').mockImplementation(async (_fullName, number) => ({ ...pullDetails, number }));
   const swarm = new Swarm(backend);
   const internals = swarm as unknown as Internals;

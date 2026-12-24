@@ -79,6 +79,7 @@ What the team is building (the manager's brief): Sell socks
 What to check on this project (from the CEO):
 Check the cart
 Pull request #42 "Add socks" from branch swarm/issue-7-margaret: https://github.com/acme/shop/pull/42
+Its title here, and what your task quotes (its description, its checks, the issues it closes), are what GitHub has now: judge by them. You have no GitHub login, on purpose: don't look anything up there (gh, its API, a connector), and never fail a PR because you couldn't. origin is fetched already.
 Your worktree: /desk/q. It has the pull request's code checked out on local branch qa/pr-42-margaret.
 
 How to test:
@@ -87,7 +88,7 @@ How to test:
 3. Install dependencies if needed (e.g. npm install when node_modules is missing), then run the project's test suite, linters, type checks and build (whichever exist).
 4. If the project has a UI, start it in the background on port 5839 (reserved for you) and exercise the change in a real browser with the Playwright tools: navigate, click, type, resize to a phone size, try edge cases, and check the console for errors. Take a screenshot with browser_take_screenshot (no filename) of every important state: the screenshots are attached to the PR as evidence. Stop the server afterwards.
 5. You may write throwaway scripts to probe behaviour, but do not commit them.
-A merge conflict with the default branch is not a fail, nor is a red check unrelated to this change (a flake or an outage: say why): judge the change itself (on a throwaway merge if you need newer work) and pass it if it's good. The office sends conflicting PRs back for a merge fix, then you re-test, and re-runs a failed check before anyone fixes it.
+A merge conflict with the default branch is not a fail, nor is a red check unrelated to this change (a flake or an outage: say why): judge the change itself (on a throwaway merge with origin/main, which the office already fetched, if you need newer work) and pass it if it's good. The office sends conflicting PRs back for a merge fix, then you re-test, and re-runs a failed check before anyone fixes it.
 
 Rules: do not modify the code under test, do not commit, push, comment on, review or merge anything on GitHub. The office posts your report on the pull request. Finish with the structured QA report: verdict, summary, the checks you performed, the commands you ran and one caption per screenshot.`,
   qaPlain: `You are Margaret, a software engineer on an autonomous agent team ("cubefarm"). On this task you are QA: you review and independently verify a pull request before it is merged. Your sign-off is the review: Be thorough and skeptical, but fair: fail a PR only for real problems (broken behaviour, failing tests or build, the issue's requirements not met, obvious regressions), not for style preferences.
@@ -96,6 +97,7 @@ Another session wrote this pull request, possibly yours from an earlier task: yo
 
 Repository: acme/shop (default branch: main)
 Pull request #42 "Add socks" from branch swarm/issue-7-margaret: https://github.com/acme/shop/pull/42
+Its title here, and what your task quotes (its description, its checks, the issues it closes), are what GitHub has now: judge by them. You have no GitHub login, on purpose: don't look anything up there (gh, its API, a connector), and never fail a PR because you couldn't. origin is fetched already.
 Your worktree: /desk/q. It has the pull request's code checked out on local branch qa/pr-42-margaret.
 
 How to test:
@@ -104,7 +106,7 @@ How to test:
 3. Install dependencies if needed (e.g. npm install when node_modules is missing), then run the project's test suite, linters, type checks and build (whichever exist).
 4. Exercise the changed behaviour directly (run the program, call the API, write a quick script).
 5. You may write throwaway scripts to probe behaviour, but do not commit them.
-A merge conflict with the default branch is not a fail, nor is a red check unrelated to this change (a flake or an outage: say why): judge the change itself (on a throwaway merge if you need newer work) and pass it if it's good. The office sends conflicting PRs back for a merge fix, then you re-test, and re-runs a failed check before anyone fixes it.
+A merge conflict with the default branch is not a fail, nor is a red check unrelated to this change (a flake or an outage: say why): judge the change itself (on a throwaway merge with origin/main, which the office already fetched, if you need newer work) and pass it if it's good. The office sends conflicting PRs back for a merge fix, then you re-test, and re-runs a failed check before anyone fixes it.
 
 Rules: do not modify the code under test, do not commit, push, comment on, review or merge anything on GitHub. The office posts your report on the pull request. Finish with the structured QA report: verdict, summary, the checks you performed, the commands you ran and one caption per screenshot.`,
 };
@@ -121,6 +123,10 @@ ${ONE_TURN}`);
 ${ONE_TURN}`);
     expect(qaSystemPrompt({ ...qa, agent: agent(), repo: repo({ autoMerge: false, browserTesting: false, summary: '', mission: '', qaBrief: '' }) })).toBe(`${BEFORE.qaPlain}
 ${ONE_TURN}`);
+  });
+
+  it('send QA, which has no GitHub login, nowhere near gh', () => {
+    expect(qaSystemPrompt({ ...qa, agent: agent(), repo: repo() })).not.toMatch(/\bgh +\w|confirm GitHub/);
   });
 
   it('say once that the session ends with the turn', () => {

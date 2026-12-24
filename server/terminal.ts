@@ -22,7 +22,8 @@ const MOUSE_ENCODINGS = [1006, 1016];
 
 /** Where a terminal's keystrokes and size go: the running CLI. */
 export interface TerminalSink {
-  write(data: string): void;
+  /** Absent when the CLI takes no keys: then it only follows the terminal's size. */
+  write?(data: string): void;
   resize(cols: number, rows: number): void;
 }
 
@@ -84,6 +85,11 @@ export class AgentTerminal {
     return this.sink !== null;
   }
 
+  /** What the viewers are told of the CLI: it runs, and takes what is typed. */
+  private get cli() {
+    return { live: this.live, keys: !!this.sink?.write };
+  }
+
   /** Someone has it open right now. */
   get watched() {
     return this.viewers.size > 0;
@@ -98,7 +104,7 @@ export class AgentTerminal {
   bind(sink: TerminalSink | null) {
     this.sink = sink;
     sink?.resize(this.cols, this.rows);
-    this.send({ t: 'live', live: sink !== null });
+    this.send({ t: 'live', ...this.cli });
   }
 
   resize(cols: number, rows: number) {
@@ -156,7 +162,7 @@ export class AgentTerminal {
     this.term.write('', () => {
       const queued = viewer.queued ?? [];
       viewer.queued = null;
-      this.sendTo(ws, { t: 'snapshot', data: this.snapshot(), cols: this.cols, rows: this.rows, live: this.live });
+      this.sendTo(ws, { t: 'snapshot', data: this.snapshot(), cols: this.cols, rows: this.rows, ...this.cli });
       for (const json of queued) if (ws.readyState === ws.OPEN) ws.send(json);
     });
     ws.on('message', (raw) => {
@@ -167,8 +173,9 @@ export class AgentTerminal {
         return;
       }
       if (msg.t === 'input' && typeof msg.data === 'string') {
+        if (this.sink && !this.sink.write) return; // it reaches no CLI, so nobody may act on it (an Esc, say)
         const data = msg.data.slice(0, 64 * 1024);
-        this.sink?.write(data);
+        this.sink?.write?.(data);
         this.onInput?.(data);
       } else if (msg.t === 'resize') {
         this.resize(msg.cols, msg.rows);
@@ -221,7 +228,7 @@ export class AgentTerminal {
           continue;
         }
         v.stale = false;
-        this.sendTo(ws, { t: 'snapshot', data: this.snapshot(), cols: this.cols, rows: this.rows, live: this.live });
+        this.sendTo(ws, { t: 'snapshot', data: this.snapshot(), cols: this.cols, rows: this.rows, ...this.cli });
       }
       if (waiting) this.scheduleResync();
     }, 1000);

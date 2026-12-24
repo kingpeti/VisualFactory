@@ -27,17 +27,18 @@ export function qaInstructions(i: QaPromptInput): QaInstructions {
   return { checks: checksLine(i), testStep: testStep(i.checks !== 'none'), retest: retest(i) };
 }
 
-function checksLine(i: QaPromptInput): string {
+function checksLine(input: QaPromptInput): string {
   const names = (list: string[]) => list.join(', ') || 'unnamed';
   const state =
-    i.checks === 'passing'
-      ? `passing (${names(i.checkNames)})`
-      : i.checks === 'failing'
-        ? `failing: ${names(i.failedChecks)}${i.pendingChecks.length ? `; still running: ${i.pendingChecks.join(', ')}` : ''}`
-        : i.checks === 'pending'
-          ? `pending: ${names(i.pendingChecks)}`
+    input.checks === 'passing'
+      ? `passing (${names(input.checkNames)})`
+      : input.checks === 'failing'
+        ? `failing: ${names(input.failedChecks)}${input.pendingChecks.length ? `; still running: ${input.pendingChecks.join(', ')}` : ''}`
+        : input.checks === 'pending'
+          ? `pending: ${names(input.pendingChecks)}`
           : 'none';
-  return `GitHub checks right now: ${state}`;
+  // The branch can move between the office's look at GitHub and the checkout.
+  return `GitHub checks on commit ${input.headSha.slice(0, 7)} (still pending for you if your HEAD is another one): ${state}`;
 }
 
 function testStep(hasChecks: boolean): string {
@@ -62,7 +63,7 @@ function retest(input: QaPromptInput): string {
     const merges = since ? ` (git log --merges ${range})` : '';
     // The same fix may push its own commits too (e.g. adapting to the base's new API): those are code QA never saw.
     const others = since ? ` Also review any other commits since then (git log --no-merges -p ${range}): they are code changes and get a full review.` : '';
-    return `\nQA passed it before, but since then the branch was updated with ${input.defaultBranch} to resolve merge conflicts. Review the resolution with git show --remerge-diff on the merge commit(s)${merges}, confirm GitHub's checks are green on the new head, and smoke-test this PR's feature plus whatever the conflicting files touch.${others} Don't repeat the full test plan.`;
+    return `\nQA passed it before, but since then the branch was updated with ${input.defaultBranch} to resolve merge conflicts. Review the resolution with git show --remerge-diff on the merge commit(s)${merges}, check the GitHub checks line above for the new head, and smoke-test this PR's feature plus whatever the conflicting files touch.${others} Don't repeat the full test plan.`;
   }
   if (input.fixReason === 'checks') {
     return `\nQA passed it before, but since then the developer changed the code to fix failing GitHub checks. ${diff ? `Test what changed since QA passed it ${diff}` : 'Re-check everything.'}`;
@@ -71,4 +72,13 @@ function retest(input: QaPromptInput): string {
     return `\nThis is a re-test after fixes. Last round's findings:\n${input.summary}\n${input.fixInstructions ?? ''}\nCheck those first, then ${diff ? `test what changed since the last round ${diff}` : 're-check everything else.'}`;
   }
   return '';
+}
+
+/** The issues a PR closes, for QA's task: they can't look them up, so they hear of one the office couldn't read, and how many are other repositories' (`elsewhere`). */
+export function linkedIssuesText(issues: { number: number; issue: { title: string; body: string } | null }[], elsewhere = 0): string {
+  const unread = 'for you. Go by the PR description, and say so in your report.';
+  return [
+    ...issues.map(({ number, issue }) => (issue ? `\nLinked issue #${number}: ${issue.title}\n${issue.body.trim() || '(no description)'}` : `\nLinked issue #${number}: the office has no text of it ${unread}`)),
+    ...(elsewhere ? [`\nIt also closes issues of other repositories (${elsewhere}): the office has no text of them ${unread}`] : []),
+  ].join('\n');
 }

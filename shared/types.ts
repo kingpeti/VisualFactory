@@ -43,6 +43,8 @@ export interface PullInfo {
   mergeable: string; // MERGEABLE | CONFLICTING | UNKNOWN
   reviewDecision: string | null;
   closesIssues: number[];
+  /** Its branch is in a fork, so an issue number in the branch's name is the fork's. */
+  isCrossRepository?: boolean;
   createdAt: string;
   mergedAt: string | null;
   additions: number;
@@ -230,10 +232,10 @@ export interface CliView {
 
 /** Messages on an agent's terminal socket (/ws/term?agent=<id>), server to browser. */
 export type TermServerMessage =
-  | { t: 'snapshot'; data: string; cols: number; rows: number; live: boolean } // the screen and scrollback so far
+  | { t: 'snapshot'; data: string; cols: number; rows: number; live: boolean; keys: boolean } // the screen and scrollback so far
   | { t: 'data'; data: string }
   | { t: 'size'; cols: number; rows: number } // another viewer resized the terminal
-  | { t: 'live'; live: boolean }; // a CLI is (or is no longer) running in it
+  | { t: 'live'; live: boolean; keys: boolean }; // a CLI is (or is no longer) running in it, and takes what is typed there
 
 /** Browser to server: keystrokes go to the running CLI; the size is the viewer's fitted terminal. */
 export type TermClientMessage = { t: 'input'; data: string } | { t: 'resize'; cols: number; rows: number };

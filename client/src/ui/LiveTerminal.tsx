@@ -4,6 +4,7 @@ import { FitAddon } from '@xterm/addon-fit';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import '@xterm/xterm/css/xterm.css';
 import type { TermClientMessage, TermServerMessage } from '../../../shared/types';
+import { termFoot } from './termFoot';
 import { termMessage } from './termSend';
 import { nestedScroll, pastScrollThreshold, sidewaysDrag, touchScrollLines } from './termTouch';
 
@@ -38,7 +39,7 @@ const THEME: ITheme = {
 
 export function LiveTerminal({ agentId, className, interactive = true }: { agentId: string; className?: string; interactive?: boolean }) {
   const host = useRef<HTMLDivElement>(null);
-  const [live, setLive] = useState(false);
+  const [cli, setCli] = useState({ live: false, keys: false });
   const [connected, setConnected] = useState(true);
   const [focused, setFocused] = useState(false);
 
@@ -85,7 +86,6 @@ export function LiveTerminal({ agentId, className, interactive = true }: { agent
       const proto = location.protocol === 'https:' ? 'wss' : 'ws';
       const socket = new WebSocket(`${proto}://${location.host}/ws/term?agent=${encodeURIComponent(agentId)}`);
       ws = socket;
-      socket.onopen = () => setConnected(true);
       socket.onmessage = (e) => {
         const m = JSON.parse(String(e.data)) as TermServerMessage;
         if (m.t === 'snapshot') {
@@ -98,10 +98,11 @@ export function LiveTerminal({ agentId, className, interactive = true }: { agent
             fitAndTell();
             term.scrollToBottom();
           });
-          setLive(m.live);
+          setCli({ live: m.live, keys: m.keys });
+          setConnected(true); // only now: until here the line under the terminal would tell of the CLI before the drop
         } else if (m.t === 'data') term.write(m.data);
         else if (m.t === 'size' && (m.cols !== term.cols || m.rows !== term.rows)) term.resize(m.cols, m.rows);
-        else if (m.t === 'live') setLive(m.live);
+        else if (m.t === 'live') setCli({ live: m.live, keys: m.keys });
       };
       socket.onclose = (e) => {
         if (ws === socket) ws = null;
@@ -232,8 +233,8 @@ export function LiveTerminal({ agentId, className, interactive = true }: { agent
     <div className={`live-term ${interactive ? '' : 'live-term-readonly'} ${className ?? ''}`}>
       <div className="live-term-screen" ref={host} />
       <div className="live-term-foot">
-        <span className={`live-dot ${live ? 'live-dot-on' : ''}`} />
-        {!connected ? 'Reconnecting…' : !interactive ? (live ? 'Live · read-only here; open them to type' : 'Not running') : live ? (focused ?'Typing goes straight to the agent · Esc goes to them too; click outside to use the office keys' : 'Live · click the terminal to type into it') : 'Not running · a message below picks the session back up'}
+        <span className={`live-dot ${cli.live ? 'live-dot-on' : ''}`} />
+        {termFoot({ ...cli, connected, interactive, focused })}
       </div>
     </div>
   );

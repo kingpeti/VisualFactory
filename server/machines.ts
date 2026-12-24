@@ -13,6 +13,8 @@ export interface MachineProvider {
   deskDir(machine: string, fullName: string): string;
   /** Put the agent's worktree on `branch` for a task; their clone is made the first time. */
   prepareDesk(machine: string, fullName: string, base: DeskBase, branch: string, note?: (text: string) => void): Promise<string>;
+  /** The commit the agent's worktree is on. */
+  head(machine: string, fullName: string): Promise<string>;
   /** What every session on the machine runs with, on top of the office's environment. */
   env(machine: string): Record<string, string>;
   /** Stop what the agent left running: on their port, or started in their worktree. */
@@ -39,6 +41,7 @@ export function localMachines(keep: () => OfficeProcesses): MachineProvider {
   return {
     deskDir: (machine, fullName) => workspace.machineDesk(machine, fullName),
     prepareDesk: (machine, fullName, base, branch, note) => workspace.prepareMachineDesk(machine, fullName, base, branch, note),
+    head: (machine, fullName) => workspace.machineHead(machine, fullName),
     env: (machine) => {
       const tmp = workspace.machineTmp(machine);
       fs.mkdirSync(tmp, { recursive: true });

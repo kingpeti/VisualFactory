@@ -4,13 +4,29 @@
 // Pure: no fs, no env, no logging.
 import { Buffer } from 'node:buffer';
 
+/**
+ * How a computed word may become several when it runs. unquoted: bash splits the value at its blanks. array: PowerShell
+ * passes an array's elements as words. Quotes keep both whole, and so does a variable the line sets to one word only
+ * (`D=/x; git -C $D status`). several: quotes don't help ("$@", a splat, xargs' input, cmd's %i and !X!, which are
+ * pasted into the line). A glob isn't counted: its words are file names. option: it stays one word, but the line sets it
+ * to an option in a string (PowerShell's `$o = '--no-verify'; git commit $o`), as good as written out.
+ */
+export type WordSplit = 'unquoted' | 'array' | 'several' | 'option';
+
 /** One command a shell line runs. */
 export interface ShellCommand {
   /** Its words, quotes removed and wrappers stripped; argv[0] normalized (basename, lowercase, no .exe/.cmd/.bat). */
   argv: string[];
   /** dynamic[index]: argv[index] holds a substitution or a variable, so its value is only known when it runs. */
   dynamic: boolean[];
-  /** Names of the environment variables it sets. */
+  /**
+   * splits[index]: how argv[index] may become several words; null when it stays one. splits[0] is a wrapper's word
+   * before the command, which could hold assignments or another command (`env A=$X git commit`, `timeout $T git x`).
+   */
+  splits: (WordSplit | null)[];
+  /** parts[index]: the values in argv[index] that may split and quotes would keep whole, as written. */
+  parts: string[][];
+  /** Names of the environment variables it sets (NAME=value for OFFICE_SETTINGS). */
   assigns: string[];
   /** Names of the environment variables it removes; '*' when it clears the environment or names it by wildcard. */
   unsets: string[];
@@ -26,10 +42,15 @@ interface Word {
   raw: string;
   /** Holds a substitution or a variable. */
   dynamic: boolean;
+  splits: WordSplit | null;
+  /** The values that make it split and quotes would keep whole, as written. */
+  parts: string[];
   /** Some part of it was quoted or escaped (so it is never a keyword). */
   quoted: boolean;
   /** PowerShell: raw without the insides of its (...), @(...) and $(...) groups. */
   bare?: string;
+  /** PowerShell: part of a list with a blank at only some commas (`a,b, c`), which a command gets as separate words. */
+  mixed?: boolean;
 }
 
 type Token =
@@ -59,12 +80,49 @@ export function splitCommands(text: string, shell: 'bash' | 'powershell' | 'cmd'
  * line set for a recursed bash line, whose values may hold code (see ArithmeticScope).
  */
 function splitDialect(text: string, dialect: Dialect, depth: number, bound: string[] = []): ShellCommand[] {
-  if (dialect === 'bash') {
-    const scope = { read: new Set<string>(), bound: new Set([...bound, ...LINE_SET_VARIABLES]), references: new Set<string>(), loops: new Set<string>() };
-    return new BashParser(bashText(text), depth, scope, true).parseAll();
+  if (dialect === 'cmd') return new CmdParser(text, depth).parseAll();
+  // Whether $NAME stays one word depends on every value the line gives it, later ones too (a loop's body): a line where
+  // that matters is read a second time, with the first reading's names.
+  const mayMatter = (commands: ShellCommand[]): boolean => commands.some(({ splits }) => splits.some((split) => split === 'unquoted' || split === 'array'));
+  if (dialect === 'powershell') {
+    const lists = new Map<string, WordSplit>(POWERSHELL_LISTS.map((name) => [name, 'array']));
+    const commands = new PowerShellParser(text, depth, lists, null).parseAll();
+    return mayMatter(commands) ? new PowerShellParser(text, depth, new Map(), lists).parseAll() : commands;
   }
-  if (dialect === 'powershell') return new PowerShellParser(text, depth).parseAll();
-  return new CmdParser(text, depth).parseAll();
+  const source = bashText(text);
+  const outer = [...bound, ...LINE_SET_VARIABLES];
+  const read = (settled: ReadonlySet<string> | null): { commands: ShellCommand[]; oneWord: string[] } => {
+    const scope: BashScope = { read: new Set(), bound: new Set(outer), references: new Set(), loops: new Set(), oneWord: [], settled };
+    return { commands: new BashParser(source, depth, scope, true).parseAll(), oneWord: scope.oneWord };
+  };
+  const first = read(null);
+  return mayMatter(first.commands) ? read(settledNames(first.commands, first.oneWord, outer)).commands : first.commands;
+}
+
+/**
+ * The names a bash line sets to one word each time (oneWord, a name per such setting) and in no other way: the commands
+ * hold every setting and removal. Null, so nothing is sure to stay one word, when the line sets IFS or a computed name;
+ * outer names have values from outside.
+ */
+function settledNames(commands: ShellCommand[], oneWord: string[], outer: string[]): Set<string> | null {
+  // In front of read (`while IFS= read -r line`) IFS changes for that command only.
+  const own = ({ argv }: ShellCommand): boolean => argv[0] === 'read' && !argv.some((arg) => arg.includes('IFS'));
+  const settings = countEach(commands.flatMap((command) => [...command.assigns, ...command.unsets].filter((name) => name !== 'IFS' || !own(command))));
+  if (settings.has('*') || settings.has('IFS')) return null;
+  const settled = [...countEach(oneWord)].filter(([name, count]) => settings.get(name) === count && !outer.includes(name));
+  return new Set(settled.map(([name]) => name));
+}
+
+/**
+ * A literal bash keeps whole unquoted: no blank, no glob, not empty, no option on its own (`X=--no-verify`), and no ~+,
+ * ~- or ~1, which are folders cd and pushd went to.
+ */
+const ONE_WORD_VALUE = /^(?!-|(?:.*:)?~[-+\d])[^\s*?[\]]+$/;
+/** Substitutions that print one branch name, which git lets neither hold a blank nor start with a dash. */
+const ONE_WORD_OUTPUT = /^(?:\$\(|`)git (?:branch --show-current|rev-parse --abbrev-ref HEAD|symbolic-ref --short HEAD)[)`]$/;
+
+function isOneWord(word: Word, value: string): boolean {
+  return (word.dynamic ? ONE_WORD_OUTPUT : ONE_WORD_VALUE).test(value);
 }
 
 /**
@@ -93,8 +151,16 @@ interface ArithmeticScope {
   loops: Set<string>;
 }
 
+/** A bash line's bookkeeping: arithmetic's, and which unquoted variables stay one word (settledNames). */
+interface BashScope extends ArithmeticScope {
+  /** The name of each variable set to one word so far, once per setting. */
+  oneWord: string[];
+  /** Names the whole line only sets that way (settledNames); null the first time it is read. */
+  settled: ReadonlySet<string> | null;
+}
+
 /** Variables the shell sets from the line's own text ($_, [[ =~ ]], cd, pushd, getopts, the -c line): always bound. */
-const LINE_SET_VARIABLES = ['_', 'BASH_REMATCH', 'PWD', 'OLDPWD', 'DIRSTACK', 'OPTARG', 'BASH_ARGV', 'BASH_COMMAND', 'BASH_EXECUTION_STRING'];
+const LINE_SET_VARIABLES = ['_', 'BASH_REMATCH', 'PWD', 'OLDPWD', 'DIRSTACK', 'OPTARG', 'BASH_ARGV', 'BASH_ARGV0', 'BASH_COMMAND', 'BASH_EXECUTION_STRING'];
 
 function identifiers(text: string): string[] {
   return text.match(/[A-Za-z_][A-Za-z0-9_]*/g) ?? [];
@@ -155,6 +221,13 @@ function variableName(word: Word): string | null {
   return computedName(word.dynamic, word.text.split('=')[0]) ? '*' : null;
 }
 
+/** Settings the office itself makes: these alone are reported with their value, so the rules can let them pass. */
+const OFFICE_SETTINGS = new Set(['GIT_TERMINAL_PROMPT=0', 'GCM_INTERACTIVE=never', 'GH_PROMPT_DISABLED=1']);
+
+function settingName(setting: string, name: string): string {
+  return OFFICE_SETTINGS.has(setting) ? setting : name;
+}
+
 function computedName(dynamic: boolean, name: string): boolean {
   return dynamic && /[$`*?[]/.test(name);
 }
@@ -178,7 +251,7 @@ function commandName(word: string): string {
 
 function onlyEnvironment(assigns: string[], unsets: string[], redirects: string[]): ShellCommand[] {
   if (assigns.length === 0 && unsets.length === 0 && redirects.length === 0) return [];
-  return [{ argv: [], dynamic: [], assigns, unsets, redirects }];
+  return [{ argv: [], dynamic: [], splits: [], parts: [], assigns, unsets, redirects }];
 }
 
 /**
@@ -197,9 +270,9 @@ function countEach(names: string[]): Map<string, number> {
 
 /**
  * One simple command's words as the commands it runs: wrappers stripped, inner shell lines opened. scope: bash's
- * arithmetic bookkeeping (ArithmeticScope), null for the other dialects.
+ * bookkeeping (BashScope), null for the other dialects.
  */
-function buildCommands(source: Word[], redirects: string[], dialect: Dialect, depth: number, scope: ArithmeticScope | null = null): ShellCommand[] {
+function buildCommands(source: Word[], redirects: string[], dialect: Dialect, depth: number, scope: BashScope | null = null): ShellCommand[] {
   const safe: string[] = [];
   const commands = simpleCommands(source, redirects, dialect, depth, scope, safe);
   const safeCounts = countEach(safe);
@@ -232,10 +305,11 @@ function simpleCommands(
   redirects: string[],
   dialect: Dialect,
   depth: number,
-  scope: ArithmeticScope | null,
+  scope: BashScope | null,
   safe: string[],
 ): ShellCommand[] {
   let words = source;
+  const oneWord: string[] = [];
   const assigns: string[] = [];
   const unsets: string[] = [];
   if (dialect === 'cmd' && words.length > 0) {
@@ -250,15 +324,20 @@ function simpleCommands(
     while (words.length > 0) {
       const match = NAME_ASSIGNMENT.exec(words[0].raw);
       if (!match) break;
-      assigns.push(match[1]);
+      assigns.push(settingName(words[0].text, match[1]));
       readSubscript(words[0].text, scope, assigns, safe);
-      const text = words[0].text;
-      if (INTEGER_VALUE.test(text.slice(text.indexOf('=') + 1))) safe.push(match[1]);
+      const value = words[0].text.slice(words[0].text.indexOf('=') + 1);
+      if (INTEGER_VALUE.test(value)) safe.push(match[1]);
+      if (match[0] === `${match[1]}=` && isOneWord(words[0], value)) oneWord.push(match[1]);
       words = words.slice(1);
     }
   }
+  const unwrapped = words;
   words = stripWrappers(words, dialect, assigns, unsets);
-  if (words.length === 0) return onlyEnvironment(assigns, unsets, redirects);
+  if (words.length === 0) {
+    scope?.oneWord.push(...oneWord); // in front of a command, they are only that command's
+    return onlyEnvironment(assigns, unsets, redirects);
+  }
   const head = words[0];
   if (head.dynamic) unreadable();
   if (dialect === 'powershell' && head.raw.startsWith('[')) unreadable();
@@ -268,6 +347,11 @@ function simpleCommands(
   if (name === 'hash' && args.some((arg) => /^-[a-z]*p/.test(arg.text))) unreadable(); // hash -p path ls: ls runs path
   if (name === 'find' && args.some((arg) => /^-(exec|execdir|ok|okdir)$/.test(arg.text))) unreadable(); // runs a command per file
   environmentChanges(name, args, dialect, assigns, unsets, scope, safe);
+  // Bash splits a declaration's values like any argument's unless both it and the name are written plain (export X=$E).
+  if (dialect === 'bash' && BASH_DECLARATIONS.has(name)) {
+    const plain = !head.quoted && words === unwrapped;
+    if (args.some((arg) => arg.splits !== null && !(plain && NAME_ASSIGNMENT.test(arg.raw)))) assigns.push('*');
+  }
   const invocation = innerLine(name, args);
   if (invocation) {
     if (depth >= 1) unreadable();
@@ -278,6 +362,8 @@ function simpleCommands(
     if (inner.length === 0) return onlyEnvironment(assigns, unsets, redirects);
     return inner.map((command) => ({
       ...command,
+      splits: command.splits.map((splits, index) => (index === 0 ? splits ?? head.splits : splits)),
+      parts: command.parts.map((parts, index) => (index === 0 ? [...head.parts, ...parts] : parts)),
       assigns: [...assigns, ...command.assigns],
       unsets: [...unsets, ...command.unsets],
       redirects: [...command.redirects, ...redirects],
@@ -286,6 +372,8 @@ function simpleCommands(
   return [{
     argv: [name, ...args.map((word) => word.text)],
     dynamic: words.map((word) => word.dynamic),
+    splits: words.map((word) => word.splits),
+    parts: words.map((word) => word.parts),
     assigns,
     unsets,
     redirects,
@@ -306,16 +394,20 @@ const POWERSHELL_ITEM_CHANGES = new Set([...POWERSHELL_ENV_UNSETS, ...POWERSHELL
 /** New-PSDrive and its aliases. */
 const POWERSHELL_DRIVES = new Set(['new-psdrive', 'ndr', 'mount']);
 /** The Env: drive, or the Environment provider by name (`Environment::GH_TOKEN`, `Microsoft.PowerShell.Core\Environment::`). */
-const POWERSHELL_ENV_PATH = /^(?:env:|(?:[\w.]+[\\/])?environment::)[\\/]?(.*)$/is;
+const POWERSHELL_ENV_PATH = /^(?:[-\u2013\u2014\u2015][a-z]+:)?(?:env:|(?:[\w.]+[\\/])?environment::)[\\/]*(.*)$/is;
 /** Alias:, Function: and Variable: items: setting one renames a command or sets a variable unseen (Set-Item function:git). */
-const POWERSHELL_CODE_PATH = /^(?:(?:alias|function|variable):|(?:[\w.]+[\\/])?(?:alias|function|variable)::)/i;
-/** read, mapfile, printf -v and wait -p store values in variables: [options taking a value, the option naming the target, positional targets, default target]. */
+const POWERSHELL_CODE_PATH = /^(?:[-\u2013\u2014\u2015][a-z]+:)?(?:(?:alias|function|variable):|(?:[\w.]+[\\/])?(?:alias|function|variable)::)/i;
+/**
+ * read, mapfile, printf -v, wait -p and compgen -V store values in variables: [options taking a value, the option
+ * naming the target, positional targets, default target].
+ */
 const BASH_READERS: Record<string, [string, string, boolean, string]> = {
   read: ['adinNptu', 'a', true, 'REPLY'],
   mapfile: ['dnOsuCc', '', true, 'MAPFILE'],
   readarray: ['dnOsuCc', '', true, 'MAPFILE'],
   printf: ['v', 'v', false, ''],
   wait: ['p', 'p', false, ''],
+  compgen: ['oAGWFCXPSV', 'V', false, ''],
 };
 
 /** export/unset (bash), set (cmd) and Env: items (PowerShell) change the environment as commands. */
@@ -325,7 +417,7 @@ function environmentChanges(
   dialect: Dialect,
   assigns: string[],
   unsets: string[],
-  scope: ArithmeticScope | null,
+  scope: BashScope | null,
   safe: string[],
 ): void {
   if (dialect === 'bash') {
@@ -344,7 +436,7 @@ function environmentChanges(
         readSubscript(arg.text, scope, assigns, safe);
         const variable = variableName(arg);
         if (variable === null || printOnly) continue;
-        target.push(variable);
+        target.push(settingName(arg.text, variable));
         const value = /^[^=[]*(?:\[[^\]]*\])?\+?=(.*)$/s.exec(arg.text)?.[1] ?? '';
         if (reference) {
           assigns.push(!arg.dynamic && /^[A-Za-z_][A-Za-z0-9_]*$/.test(value) ? value : '*');
@@ -360,6 +452,7 @@ function environmentChanges(
           safe.push(...targets, variable);
         }
         if (target === assigns && INTEGER_VALUE.test(value)) safe.push(variable);
+        if (target === assigns && !reference && !integer && arg.text === `${variable}=${value}` && isOneWord(arg, value)) scope?.oneWord.push(variable);
       }
     } else if (name === 'unset' && !args.some((arg) => /^-[a-z]*f/.test(arg.text))) {
       for (const arg of args) {
@@ -401,7 +494,9 @@ function environmentChanges(
     const variable = values[0].slice(0, equals).trim();
     const value = [values[0].slice(equals + 1), ...values.slice(1)].join(' ').trim();
     // set !X!=1 under delayed expansion names the variable X holds.
-    (value === '' && !switchWord ? unsets : assigns).push(words[0].dynamic && /[%!]/.test(variable) ? '*' : variable);
+    // Only quotes show where the value ends: `set X=0 && ...` sets "0 ".
+    const setting = words[0].raw.startsWith('"') ? settingName(`${variable}=${value}`, variable) : variable;
+    (value === '' && !switchWord ? unsets : assigns).push(words[0].dynamic && /[%!]/.test(variable) ? '*' : setting);
     return;
   }
   if (POWERSHELL_DRIVES.has(name)) unreadable(); // a drive of its own on the Environment provider
@@ -463,6 +558,8 @@ function readerTargets(args: Word[], [valued, targetOption, positional, fallback
   if (positional) {
     const rest = args.slice(index).map((arg) => arg.text);
     targets.push(...(rest.length > 0 ? rest : [fallback]));
+  } else if (targetOption === 'v' && args[index]?.splits) {
+    unreadable(); // printf $O NAME: O may be -v
   }
   if (targets.some((target) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(target))) unreadable();
   return targets;
@@ -555,7 +652,7 @@ function unwrap(name: string, args: Word[], dialect: Dialect, assigns: string[],
       for (; index < args.length; index += 1) {
         const match = /^([^=]+)=/.exec(args[index].text);
         if (!match) break;
-        assigns.push(computedName(args[index].dynamic, match[1]) ? '*' : match[1]);
+        assigns.push(computedName(args[index].dynamic, match[1]) ? '*' : settingName(args[index].text, match[1]));
       }
       return args.slice(index);
     }
@@ -610,7 +707,7 @@ function unwrap(name: string, args: Word[], dialect: Dialect, assigns: string[],
       if (markers.length > 0) {
         return rest.map((word) => (markers.some((marker) => word.text.includes(marker)) ? { ...word, dynamic: true } : word));
       }
-      return [...rest, { text: '', raw: '', dynamic: true, quoted: true }];
+      return [...rest, { text: '', raw: '', dynamic: true, splits: 'several', parts: [], quoted: true }];
     }
     case 'winpty': {
       let index = 0;
@@ -667,7 +764,10 @@ function stripWrappers(source: Word[], dialect: Dialect, assigns: string[], unse
     const inner = unwrap(commandName(words[0].text), words.slice(1), dialect, assigns, unsets);
     // A wrapper with nothing to run (`env`, `exec >log`) is the command itself.
     if (inner === null || inner.length === 0) return words;
-    words = inner;
+    // A value that splits among the wrapper's own words (or an outer wrapper's) is kept on the command's name.
+    const before = words.slice(0, words.indexOf(inner[0]));
+    const splits = before.find((word) => word.splits !== null)?.splits ?? null;
+    words = splits === null ? inner : [{ ...inner[0], splits, parts: before.flatMap((word) => word.parts) }, ...inner.slice(1)];
   }
 }
 
@@ -828,12 +928,26 @@ function decodeEncodedCommand(value: string): string {
 // ---------- bash ----------
 
 const BASH_SEPARATOR_WORDS = new Set(['if', 'then', 'else', 'elif', 'fi', 'do', 'done', 'while', 'until', '{', '}', '!']);
+/** After bash's time keyword: -p and --. Any other option means a program named time. */
+const TIME_OPTIONS = /(?:[ \t]+-p)?(?:[ \t]+--)?(?=[\s;&|()<>]|$)(?![ \t]+-)/y;
 const BASH_UNREADABLE_WORDS = new Set(['case', 'esac', 'function', 'select', 'coproc']);
 const BASH_REDIRECTS = ['<<<', '<<-', '<<', '<>', '<&', '>>', '>|', '>&', '<', '>'];
 const ANSI_C_ESCAPES: Record<string, string> = {
   a: '\x07', b: '\b', e: '\x1b', E: '\x1b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v',
   '\\': '\\', "'": "'", '"': '"', '?': '?',
 };
+
+/** {a,b} and {1..3} turn one word into several, `{git,push}` and nested ones (`{git,push,{}}`) included. */
+function expandsBraces(shape: string): boolean {
+  const close = shape.lastIndexOf('}');
+  let level = 0;
+  for (let index = 0; index < close; index += 1) {
+    if (shape[index] === '{') level += 1;
+    else if (shape[index] === '}') level = Math.max(0, level - 1);
+    else if (level > 0 && (shape[index] === ',' || shape.startsWith('..', index))) return true;
+  }
+  return false;
+}
 
 interface PendingHeredoc {
   delimiter: string;
@@ -852,7 +966,7 @@ class BashParser {
   constructor(
     private readonly text: string,
     private depth: number,
-    private readonly scope: ArithmeticScope,
+    private readonly scope: BashScope,
     private readonly owner: boolean,
   ) {}
 
@@ -932,6 +1046,14 @@ class BashParser {
           this.forHeader();
           continue;
         }
+        if (word.text === 'time') {
+          // The keyword and its options: what follows is a command of its own (`time CI=1 git push`, `time { ...; }`).
+          TIME_OPTIONS.lastIndex = this.pos;
+          if (TIME_OPTIONS.test(this.text)) {
+            this.pos = TIME_OPTIONS.lastIndex;
+            continue;
+          }
+        }
         if (word.text === '[[') {
           words = this.testWords(word);
           continue;
@@ -967,7 +1089,7 @@ class BashParser {
     const name = this.next();
     if (name.kind !== 'word' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name.word.raw)) unreadable();
     if (BASH_CODE_VARIABLES.test(name.word.raw)) unreadable();
-    this.found.push({ argv: [], dynamic: [], assigns: [name.word.raw], unsets: [], redirects: [] });
+    this.found.push(...onlyEnvironment([name.word.raw], [], []));
     this.scope.loops.add(name.word.raw);
     let token = this.next();
     if (token.kind === 'word' && token.word.raw === 'do') {
@@ -975,11 +1097,14 @@ class BashParser {
       return;
     }
     if (token.kind === 'word' && token.word.raw === 'in') {
+      const values: Word[] = [];
       for (;;) {
         token = this.next();
         if (token.kind !== 'word') break;
-        if (token.word.dynamic || !/^-?\d+$/.test(token.word.text)) this.scope.bound.add(name.word.raw);
+        values.push(token.word);
       }
+      if (values.some((value) => value.dynamic || !/^-?\d+$/.test(value.text))) this.scope.bound.add(name.word.raw);
+      if (values.length > 0 && values.every((value) => isOneWord(value, value.text))) this.scope.oneWord.push(name.word.raw);
     }
     if (token.kind !== 'op' || (token.op !== ';' && token.op !== '\n')) unreadable();
   }
@@ -1005,7 +1130,7 @@ class BashParser {
       }
       const op = token.kind === 'op' ? token.op : token.fd + token.op;
       if (op === '\n') unreadable();
-      words.push({ text: op, raw: op, dynamic: false, quoted: false });
+      words.push({ text: op, raw: op, dynamic: false, splits: null, parts: [], quoted: false });
     }
   }
 
@@ -1073,6 +1198,8 @@ class BashParser {
     const start = this.pos;
     let value = '';
     let dynamic = false;
+    let splits: WordSplit | null = null;
+    const parts: string[] = [];
     let quoted = false;
     // The word's unquoted characters, every other part as one \0: what brace expansion and globbing see.
     let shape = '';
@@ -1122,6 +1249,7 @@ class BashParser {
         const part = this.readDoubleQuoted();
         value += part.text;
         dynamic ||= part.dynamic;
+        splits = part.splits ?? splits;
         quoted = true;
         continue;
       }
@@ -1131,32 +1259,39 @@ class BashParser {
         continue;
       }
       if (char === '`') {
-        value += this.backtick();
+        const substitution = this.backtick();
+        value += substitution;
         dynamic = true;
+        if (!this.scope.settled || !ONE_WORD_OUTPUT.test(substitution)) {
+          splits ??= 'unquoted';
+          parts.push(substitution);
+        }
         continue;
       }
       const part = this.dollar();
       value += part.text;
       dynamic ||= part.dynamic;
+      if (splits !== 'several') splits = part.splits ?? splits;
+      if (part.splits === 'unquoted') parts.push(part.text);
     }
-    // {a,b} and {1..3} turn one word into several, `{git,push}` included.
-    if (/\{[^{}]*(?:,|\.\.)[^{}]*\}/.test(shape)) unreadable();
+    if (expandsBraces(shape)) unreadable();
     // A glob's value depends on the files there: /usr/bin/g?t is git.
     if (/[*?]|\[[^\]]+\]/.test(shape)) dynamic = true;
-    return { text: value, raw: text.slice(start, this.pos), dynamic, quoted };
+    return { text: value, raw: text.slice(start, this.pos), dynamic, splits, parts, quoted };
   }
 
-  private readDoubleQuoted(): { text: string; dynamic: boolean } {
+  private readDoubleQuoted(): { text: string; dynamic: boolean; splits: WordSplit | null } {
     const text = this.text;
     let value = '';
     let dynamic = false;
+    let splits: WordSplit | null = null;
     this.pos += 1;
     for (;;) {
       if (this.pos >= text.length) unreadable();
       const char = text[this.pos];
       if (char === '"') {
         this.pos += 1;
-        return { text: value, dynamic };
+        return { text: value, dynamic, splits };
       }
       if (char === '\\') {
         const escaped = text[this.pos + 1];
@@ -1180,6 +1315,7 @@ class BashParser {
         const part = this.dollar();
         value += part.text;
         dynamic ||= part.dynamic;
+        if (part.splits === 'several') splits = 'several';
         continue;
       }
       value += char;
@@ -1210,34 +1346,50 @@ class BashParser {
     return value;
   }
 
-  /** A `$` expansion; its text stays in the word as written. */
-  private dollar(): { text: string; dynamic: boolean } {
+  /** A `$` expansion; its text stays in the word as written. splits: outside quotes; in them, only 'several' holds. */
+  private dollar(): { text: string; dynamic: boolean; splits: WordSplit | null } {
     const text = this.text;
     const begin = this.pos;
     const after = text[this.pos + 1] ?? '';
+    let splits: WordSplit | null = 'unquoted';
     if (text.startsWith('$((', this.pos)) {
       this.arithmetic();
+      splits = null; // a number
     } else if (after === '(') {
       this.pos += 2;
       this.found.push(...this.nested());
+      if (this.scope.settled && ONE_WORD_OUTPUT.test(text.slice(begin, this.pos))) splits = null;
     } else if (after === '[') {
       const close = text.indexOf(']', this.pos + 2);
       if (close < 0 || /\$\(|`/.test(text.slice(this.pos, close))) unreadable();
       arithmeticReads(text.slice(this.pos + 2, close), this.scope);
       this.assigned(text.slice(this.pos + 2, close));
       this.pos = close + 1;
+      splits = null;
     } else if (after === '{') {
       this.braced();
+      const body = text.slice(begin + 2, this.pos - 1);
+      if (/^#[\w@*[\]]*$/.test(body)) splits = null; // a length
+      else if (/^[@!]|\$@|\$\{[@!]|\[@\]/.test(body)) splits = 'several'; // ${!R} too: R may hold A[@]
+      else if (this.isSettled(body)) splits = null;
     } else if (/[A-Za-z_]/.test(after)) {
       this.pos += 2;
       while (/[A-Za-z0-9_]/.test(text[this.pos] ?? '')) this.pos += 1;
+      if (this.isSettled(text.slice(begin + 1, this.pos))) splits = null;
     } else if (/[0-9@*#?$!-]/.test(after)) {
       this.pos += 2;
+      if (after === '@') splits = 'several';
+      else if (/[#?$!-]/.test(after)) splits = null; // a number, or the shell's flags
     } else {
       this.pos += 1;
-      return { text: '$', dynamic: false };
+      return { text: '$', dynamic: false, splits: null };
     }
-    return { text: text.slice(begin, this.pos), dynamic: true };
+    return { text: text.slice(begin, this.pos), dynamic: true, splits };
+  }
+
+  /** Whether a variable holds one word here: it was set to one before, and the line sets it to nothing else. */
+  private isSettled(name: string): boolean {
+    return Boolean(this.scope.settled?.has(name)) && this.scope.oneWord.includes(name);
   }
 
   /** $((...)): not a command, and a substitution inside it isn't read. */
@@ -1268,6 +1420,7 @@ class BashParser {
   /** ${...}: a variable; a substitution inside it isn't read. */
   private braced(): void {
     const text = this.text;
+    if (/[\s|]/.test(text[this.pos + 2] ?? '')) unreadable(); // bash 5.3 runs ${ command; } and ${| command; }
     let level = 0;
     for (let index = this.pos + 2; index < text.length; index += 1) {
       const char = text[index];
@@ -1320,14 +1473,13 @@ class BashParser {
       const name = match[1] === '!' ? '*' : match[2];
       if (CODE_VARIABLES.test(name)) unreadable();
       this.scope.bound.add(match[2]);
-      this.found.push({ argv: [], dynamic: [], assigns: [name], unsets: [], redirects: [] });
+      this.found.push(...onlyEnvironment([name], [], []));
     }
   }
 
   /** What an arithmetic expression assigns, as a command of its own. */
   private assigned(expression: string): void {
-    const assigns = arithmeticAssigns(expression);
-    if (assigns.length > 0) this.found.push({ argv: [], dynamic: [], assigns, unsets: [], redirects: [] });
+    this.found.push(...onlyEnvironment(arithmeticAssigns(expression), [], []));
   }
 
   /** `...`: its commands are read as one nesting level. */
@@ -1375,6 +1527,7 @@ class BashParser {
         this.pos = Math.min(end + 1, text.length);
         const bare = (heredoc.stripTabs ? line.replace(/^\t+/, '') : line).replace(/\r$/, '');
         if (bare === heredoc.delimiter) break;
+        if (bare.startsWith(`${heredoc.delimiter})`)) unreadable(); // bash ends both the heredoc and its $( here
         if (heredoc.expand) this.found.push(...new BashParser(line, this.depth, this.scope, false).scanExpansions());
       }
     }
@@ -1398,7 +1551,7 @@ const POWERSHELL_ESCAPES: Record<string, string> = {
 // What can start a statement before its pipeline, read by PowerShellParser.statementHead.
 const POWERSHELL_ASSIGNMENT = /(?:\$\{([^}`]*)\}|\$((?:[A-Za-z_]\w*:)?\w+))[^\S\r\n]*(?:[-+*/%]|\?\?)?=(?!=)/y;
 const POWERSHELL_CONDITION = /(?:if|elseif|while|until)[^\S\r\n]*\(/iy;
-const POWERSHELL_FOREACH = /foreach[^\S\r\n]*\([^\S\r\n]*\$\w+\s+in(?=[\s(@$'"])/iy;
+const POWERSHELL_FOREACH = /foreach[^\S\r\n]*\([^\S\r\n]*\$(\w+)\s+in(?=[\s(@$'"])/iy;
 const POWERSHELL_BLOCK_WORDS = /(?:else|try|finally|do|catch(?:\s*(?:,\s*)?\[[\w.]+\])*)(?=[\s{]|$)/iy;
 /** return, throw and exit run the pipeline after them (`return git push`). */
 const POWERSHELL_FLOW_WORDS = /(?:return|throw|exit)(?=[\s;(){},|&]|$)/iy;
@@ -1424,6 +1577,29 @@ function powerShellTarget(target: string): string | null {
   return null;
 }
 
+/**
+ * A word (as Word.bare gives it) whose value can be an array passed as several words: a variable or group on its own,
+ * with members and indexes, or after `-Name:`. Text around it makes it one string, and $env: values are strings.
+ */
+const POWERSHELL_ARRAY = /^(?:-[A-Za-z_?][^\s:]*:)?(?!\$\{?env:)(?:\$?\(\)|\$(?:\{[^}]*\}|[\w:?^$]+))(?:$|[.[])/i;
+
+/** Variables that may hold several values though no line sets them; PowerShellParser.lists starts with them. */
+const POWERSHELL_LISTS = ['_', 'psitem', 'args', 'input', 'error', 'foreach', 'switch', 'psboundparameters'];
+/** A string or number, one word: not one starting as an option does, or holding a " Windows PowerShell won't escape. */
+const POWERSHELL_ITEM = String.raw`(?:'(?!-)[^'"]*'|"(?!-)[^"]*"|\d[\d.]*)`;
+const POWERSHELL_ONE_WORD = new RegExp(`^${POWERSHELL_ITEM}$`);
+/** What foreach goes over when each value is one word: `'a', 'b'` or `@('a', 'b')`. */
+const POWERSHELL_ONE_WORD_LIST = new RegExp(String.raw`^\s*(?:@\(\s*)?${POWERSHELL_ITEM}(?:\s*,\s*${POWERSHELL_ITEM})*(?:\s*\))?\s*$`);
+/** A list written out: strings, numbers and variables between commas, or in @(...), empty too. */
+const POWERSHELL_LIST_ITEM = String.raw`(?:'[^']*'|"[^"]*"|\$[\w:]+|\d[\d.]*)`;
+const POWERSHELL_LIST_ITEMS = String.raw`${POWERSHELL_LIST_ITEM}(?:\s*,\s*${POWERSHELL_LIST_ITEM})`;
+const POWERSHELL_LITERAL_LIST = new RegExp(String.raw`^\s*(?:@\(\s*(?:${POWERSHELL_LIST_ITEMS}*)?\s*\)|\(?\s*${POWERSHELL_LIST_ITEMS}+(?:\s*\))?)\s*$`);
+/** An argument glued to a member or an index (`$pwd.Path--no-verify`): PowerShell starts a new one there. */
+const POWERSHELL_GLUED = /^(?:'[^']*'|"[^"]*"|[@$]?\(\)|\$(?:\{[^}]*\}|[\w:?^$]+))(?:\.\w+|\[[^\]]*\])+(?=--?[A-Za-z]|["'$@])/;
+const POWERSHELL_LIST_GOES_ON = /[^\S\r\n]*,/y;
+/** What sets a variable by name, to any value: Set-Variable, Tee-Object, -OutVariable and the like, shortened too. */
+const POWERSHELL_VARIABLE_SETTER = /^(?:(?:set|new)-variable|[sn]v|tee(?:-object)?|[-\u2013\u2014\u2015](?:[oewip]v|[a-z]{3,}v(?:a(?:r[a-z]*)?)?|pi[a-z]*)(?::.*)?)$/i;
+
 /** What starts an expression: a variable or subexpression, a string, a number, a unary operator. */
 const POWERSHELL_VALUE = /^(?:[$@(!,+'"\-\u2013\u2014\u2015]|(?:\d[\d.]*|0x[0-9a-f]+)(?:[kmgtp]b)?$)/i;
 const POWERSHELL_STRING = /^(?:'(?:[^']|'')*'|"(?:[^"`]|`[\s\S]|"")*"|@'[\s\S]*'@|@"[\s\S]*"@)$/;
@@ -1445,6 +1621,10 @@ function powerShellExpression(words: Word[]): boolean {
   return true;
 }
 
+/** A variable that gets values of two kinds may be an option in one run and a list in the next. */
+const eitherSplit = (one: WordSplit | undefined, other: WordSplit | undefined): WordSplit | null =>
+  one && other && one !== other ? 'several' : one ?? other ?? null;
+
 class PowerShellParser {
   private pos = 0;
   private found: ShellCommand[] = [];
@@ -1455,7 +1635,17 @@ class PowerShellParser {
   /** A location was set to a computed path: Set-Location $p. */
   private unknownLocation = false;
 
-  constructor(private readonly text: string, private depth: number) {}
+  /**
+   * lists: gathers the variables (lowercased) that may hold several values, '*' for any of them: 'several' for a list
+   * the line writes out, else 'array'. settled: the same from the line's first reading, null while that is under way.
+   * A variable the line never sets holds no list: a call's shell starts fresh.
+   */
+  constructor(
+    private readonly text: string,
+    private depth: number,
+    private readonly lists: Map<string, WordSplit>,
+    private readonly settled: ReadonlyMap<string, WordSplit> | null,
+  ) {}
 
   parseAll(): ShellCommand[] {
     // PowerShell also reads typographic quotes as quotes.
@@ -1488,12 +1678,26 @@ class PowerShellParser {
     // & before the first word: a command, even when its name is a value.
     let called = false;
     let assigned: string[] = [];
+    let targets: string[] = [];
+    let begin = this.pos; // of the statement's pipeline
     const finish = (startsStatement: boolean, op = ''): void => {
+      // The variables get what the whole pipeline gives: one word only when that is a string or a number alone.
+      const alone = !called && ['', '\n', ';', ')', '}'].includes(op);
+      const oneWord = alone && words.length === 1 && POWERSHELL_ONE_WORD.test(words[0].raw);
+      if (!oneWord && targets.length > 0) {
+        const listed = alone && POWERSHELL_LITERAL_LIST.test(this.text.slice(begin, this.pos - op.length));
+        const option = alone && words.length === 1 && /^['"]--?[A-Za-z]/.test(words[0].raw);
+        for (const target of targets) this.hold(target, listed ? 'several' : option ? 'option' : 'array');
+      }
+      if (oneWord) assigned = assigned.map((name) => settingName(`${name}=${words[0].text}`, name));
+      targets = [];
       const expression = statementStart && !called && powerShellExpression(words);
+      if (!expression && words.some((word) => word.mixed)) unreadable();
       const built = expression ? onlyEnvironment([], [], redirects) : buildCommands(words, redirects, 'powershell', this.depth);
       if (envPipeline) {
         for (const command of built) if (POWERSHELL_ITEM_CHANGES.has(command.argv[0])) command.unsets.push('*');
       }
+      if (built.some((command) => command.argv.some((arg) => POWERSHELL_VARIABLE_SETTER.test(arg)))) this.hold('*', 'array');
       const changesItems = built.some((command) => POWERSHELL_ITEM_CHANGES.has(command.argv[0]));
       if ((unknownPipeline || this.unknownLocation) && changesItems) unreadable();
       if (unknownPipeline && built.some((command) => POWERSHELL_LOCATIONS.has(command.argv[0]))) unreadable();
@@ -1516,7 +1720,10 @@ class PowerShellParser {
       assigned = [];
     };
     for (;;) {
-      if (words.length === 0 && statementStart && !called) this.statementHead(assigned);
+      if (words.length === 0 && statementStart && !called) {
+        this.statementHead(assigned, targets);
+        begin = this.pos;
+      }
       const token = this.next();
       if (token.kind === 'end') {
         if (inSubstitution) unreadable();
@@ -1554,27 +1761,41 @@ class PowerShellParser {
   }
 
   /**
-   * What starts a statement before its pipeline: assignments ($x = ...; targets in Env: go to assigned), $i++ and the
-   * like, return, throw and exit, and control flow (if (...), foreach ($x in ...), else, try, ...), whose conditions'
-   * commands go to found.
+   * What starts a statement before its pipeline: assignments ($x = ...; targets in Env: go to assigned, the shell's own
+   * variables to targets), $i++ and the like, return, throw and exit, and control flow (if (...), foreach ($x in ...),
+   * else, try, ...), whose conditions' commands go to found.
    */
-  private statementHead(assigned: string[]): void {
+  private statementHead(assigned: string[], targets: string[]): void {
     for (;;) {
       this.skipBlanks();
       const assignment = this.sticky(POWERSHELL_ASSIGNMENT) ?? this.sticky(POWERSHELL_STEP);
       if (assignment) {
-        const target = powerShellTarget(assignment.slice(1).find((group) => group !== undefined) ?? '');
+        const written = assignment.slice(1).find((group) => group !== undefined) ?? '';
+        const target = powerShellTarget(written);
+        const name = written.slice(written.indexOf(':') + 1).toLowerCase();
         if (target !== null) assigned.push(target);
-      } else if (this.sticky(POWERSHELL_CONDITION) || this.sticky(POWERSHELL_FOREACH)) {
+        else if (/[\w}\s]=$/.test(assignment[0])) targets.push(name);
+        else this.hold(name, 'array'); // += and the like, ++ and --
+        continue;
+      }
+      const condition = this.sticky(POWERSHELL_CONDITION) ?? this.sticky(POWERSHELL_FOREACH);
+      if (condition) {
         // A condition holding another could nest without end.
         if (this.inCondition) unreadable();
         this.inCondition = true;
+        const begin = this.pos;
         this.found.push(...this.parseList(true));
         this.inCondition = false;
+        const [, loopName] = condition;
+        if (loopName && !POWERSHELL_ONE_WORD_LIST.test(this.text.slice(begin, this.pos - 1))) this.hold(loopName.toLowerCase(), 'array');
       } else if (!this.sticky(POWERSHELL_BLOCK_WORDS) && !this.sticky(POWERSHELL_FLOW_WORDS)) {
         return;
       }
     }
+  }
+
+  private hold(name: string, splits: WordSplit): void {
+    this.lists.set(name, eitherSplit(this.lists.get(name), splits) ?? splits);
   }
 
   private sticky(pattern: RegExp): RegExpExecArray | null {
@@ -1591,7 +1812,7 @@ class PowerShellParser {
       // PowerShell's whitespace includes Unicode spaces (git\u00a0push is git push).
       if (/[^\S\r\n]/.test(char)) {
         this.pos += 1;
-      } else if (char === '`' && text[this.pos + 1] === '\n') {
+      } else if (char === '`' && /[^\S\r]/.test(text[this.pos + 1] ?? '')) {
         this.pos += 2;
       } else if (char === '`' && text[this.pos + 1] === '\r' && text[this.pos + 2] === '\n') {
         this.pos += 3;
@@ -1610,6 +1831,12 @@ class PowerShellParser {
   private next(): Token {
     const text = this.text;
     this.skipBlanks();
+    // A list with a blank at a comma passes its elements as words, over line ends too (`main, feature`).
+    const listed = text[this.pos] === ',';
+    while (listed && /[,\s]/.test(text[this.pos] ?? '')) {
+      this.pos += 1;
+      this.skipBlanks();
+    }
     if (this.pos >= text.length) return { kind: 'end' };
     if (text[this.pos] === '\r') {
       // A lone carriage return ends a statement too.
@@ -1624,7 +1851,7 @@ class PowerShellParser {
     if (text[this.pos] === '>') return this.redirectOperator('');
     if (text[this.pos] === '<') unreadable(); // reserved in PowerShell
     if (text.startsWith('--%', this.pos)) unreadable(); // stop-parsing: the rest goes through unread
-    const word = this.readWord();
+    const word = this.readWord(listed);
     if (word.raw === '') unreadable();
     if (/^(\d|\*)$/.test(word.raw) && text[this.pos] === '>') return this.redirectOperator(word.raw);
     return { kind: 'word', word };
@@ -1640,7 +1867,8 @@ class PowerShellParser {
     return { kind: 'redirect', op, fd };
   }
 
-  private readWord(): Word {
+  /** listed: a comma with a blank stood before the word. */
+  private readWord(listed: boolean): Word {
     const text = this.text;
     const start = this.pos;
     let value = '';
@@ -1648,9 +1876,23 @@ class PowerShellParser {
     let quoted = false;
     let shape = ''; // unquoted characters, as in BashParser.readWord
     const groupsBefore = this.groups.length;
+    // Where the word or, after a comma, its list's next element starts; whole: that element is a string or a group.
+    let element = start;
+    let whole = false;
     while (this.pos < text.length) {
       const char = text[this.pos];
+      if (char === '<' && text[this.pos + 1] === '#') unreadable(); // text here, not a comment
       if (/\s/.test(char) || ';|&{})<>'.includes(char)) break;
+      if (char === ',' && /^,(?:`?\s|$)/.test(text.slice(this.pos, this.pos + 3))) break;
+      // A string or group ends its word, unless a member, an index or a comma follows: "git"push is git push.
+      if (whole && !'.[,'.includes(char)) break;
+      whole = this.pos === element && /^(?:['"(]|[$@]\(|@['"])/.test(text.slice(this.pos, this.pos + 2));
+      if (char === ',') element = this.pos + 1;
+      if (char === '.' && this.pos === element && /['"$]/.test(text[this.pos + 1] ?? '')) {
+        value += char; // .$x is a dot, then $x
+        this.pos += 1;
+        break;
+      }
       const after = text[this.pos + 1] ?? '';
       // A hashtable runs each entry's value as a statement (@{ a = git push }).
       if (char === '@' && after === '{') unreadable();
@@ -1718,6 +1960,8 @@ class PowerShellParser {
     }
     // PowerShell resolves wildcards in command paths, and pwsh expands them for native commands off Windows.
     if (/[*?]|\[[^\]]+\]/.test(shape)) dynamic = true;
+    POWERSHELL_LIST_GOES_ON.lastIndex = this.pos;
+    const mixed = shape.includes(',') && (listed || POWERSHELL_LIST_GOES_ON.test(text));
     let bare = '';
     let from = start;
     for (const [begin, end] of this.groups.slice(groupsBefore)) {
@@ -1725,7 +1969,17 @@ class PowerShellParser {
       from = end;
     }
     bare += text.slice(from, this.pos);
-    return { text: value, raw: text.slice(start, this.pos), dynamic, quoted, bare };
+    if (POWERSHELL_GLUED.test(bare)) unreadable();
+    if (/^(?:'[^']*'|"[^"]*")[.[]/.test(bare)) return { text: value, raw: text.slice(start, this.pos), dynamic: true, splits: 'array', parts: [value], quoted, bare, mixed };
+    const splits = /^@[A-Za-z_(]/.test(bare) ? 'several' : POWERSHELL_ARRAY.test(bare) ? this.variableSplit(bare) : null;
+    return { text: value, raw: text.slice(start, this.pos), dynamic, splits, parts: splits === 'array' ? [value] : [], quoted, bare, mixed };
+  }
+
+  /** How a value that is a whole word may split: not at all for a variable alone that the line gives no list. */
+  private variableSplit(bare: string): WordSplit | null {
+    const [, scope, name] = /^\$\{?(?:(\w+):)?(\w+)\}?$/.exec(bare) ?? [];
+    if (!this.settled || !name || (scope && !POWERSHELL_SCOPES.has(scope.toLowerCase()))) return 'array';
+    return eitherSplit(this.settled.get(name.toLowerCase()), this.settled.get('*'));
   }
 
   private singleQuoted(): string {
@@ -1806,7 +2060,7 @@ class PowerShellParser {
     const body = text.slice(index + 1, Math.max(index + 1, match.index));
     this.pos = match.index + match[0].length;
     if (quote === "'") return { text: body, dynamic: false };
-    const scanned = new PowerShellParser(body, this.depth).scanExpansions();
+    const scanned = new PowerShellParser(body, this.depth, this.lists, this.settled).scanExpansions();
     this.found.push(...scanned.found);
     return { text: body, dynamic: scanned.dynamic };
   }
@@ -1851,6 +2105,8 @@ const CMD_IF_TESTS = new Set(['exist', 'defined', 'errorlevel', 'cmdextversion']
 
 class CmdParser {
   private pos = 0;
+  /** A for loop was read: %i is its variable, not text. */
+  private looped = false;
 
   constructor(private readonly text: string, private readonly depth: number) {}
 
@@ -1934,6 +2190,7 @@ class CmdParser {
 
   /** `for [options] %%v in (set) do`: what follows is the command. A /f set that is a command isn't read. */
   private forHeader(): void {
+    this.looped = true;
     let overOutput = false;
     for (;;) {
       const current = this.word().text.toLowerCase();
@@ -1959,7 +2216,7 @@ class CmdParser {
     for (;;) {
       const char = text[this.pos];
       if (char === ' ' || char === '\t' || char === '\r') this.pos += 1;
-      else if (char === '^' && text[this.pos + 1] === '\n') this.pos += 2;
+      else if (char === '^' && /[ \t\n]/.test(text[this.pos + 1] ?? '')) this.pos += 2;
       else break;
     }
     if (this.pos >= text.length) return { kind: 'end' };
@@ -1998,6 +2255,7 @@ class CmdParser {
       if (char === '^') {
         const escaped = text[this.pos + 1];
         if (escaped === undefined) unreadable();
+        if (escaped === ' ' || escaped === '\t') break; // cmd drops the caret, and the program splits at the blank
         if (escaped !== '\n') value += escaped;
         quoted = true;
         this.pos += 2;
@@ -2006,6 +2264,8 @@ class CmdParser {
       if (char === '"') {
         const close = text.indexOf('"', this.pos + 1);
         if (close < 0) unreadable();
+        // \" is a quote character to the program, whose words then start and end elsewhere than cmd's.
+        if (text[this.pos - 1] === '\\' || text[close - 1] === '\\') unreadable();
         const part = text.slice(this.pos + 1, close);
         // %VAR% expands inside quotes too.
         for (let index = this.pos + 1; index < close; index += 1) if (text[index] === '%') this.percent(index);
@@ -2020,7 +2280,8 @@ class CmdParser {
       value += char;
       this.pos += 1;
     }
-    return { text: value, raw: text.slice(start, this.pos), dynamic, quoted };
+    const pasted = (this.looped && /%~?[A-Za-z$]/.test(value)) || /![^!\s:]+(?::[^!]*)?!/.test(value);
+    return { text: value, raw: text.slice(start, this.pos), dynamic, splits: pasted ? 'several' : null, parts: [], quoted };
   }
 
   /**
@@ -2029,7 +2290,7 @@ class CmdParser {
    * expands after the split and stays a value.)
    */
   private percent(index: number): void {
-    if (/^%%?(~[A-Za-z$:]*)?[A-Za-z](?![A-Za-z0-9_%])/.test(this.text.slice(index))) return;
+    if (/^%%?(~[A-Za-z$:]*)?[A-Za-z](?![A-Za-z0-9_%]|:[^%]*%)/.test(this.text.slice(index))) return; // %D:~0,9% is part of D
     if (this.text.includes('%', index + 1)) unreadable();
   }
 }

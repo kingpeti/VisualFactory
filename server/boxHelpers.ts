@@ -1,7 +1,9 @@
 // The small programs the office puts in each cloud agent's Box (docs/cloud.md), in <BOX_BIN>. A Box can't reach the
 // office's own address, so where a local CLI's hooks POST to the office, these append one JSON line per event to the
 // session's events file, which the office reads (server/boxCli.ts). Each line is ASCII-only JSON, written in one
-// append, so a reader that counts bytes never splits a line or a character.
+// append, so a reader that counts bytes never splits a line or a character. git-guard.cjs is the one git runs.
+
+import { GIT_GUARD_SOURCE } from './gitGuard.ts';
 
 /** Shared by the scripts below: one event, one line. */
 const PUT = String.raw`
@@ -155,6 +157,11 @@ for (const [pid, p] of procs) {
     }
   } catch {}
 }
+// What those started goes too: npm's own command line names no folder.
+for (let before = -1; before < doomed.size; ) {
+  before = doomed.size;
+  for (const [pid, p] of procs) if (doomed.has(p.ppid) && !spare.has(pid)) doomed.add(pid);
+}
 for (const pid of doomed) { try { process.kill(pid, 'SIGKILL'); } catch {} }
 process.stdout.write(String(doomed.size));
 `;
@@ -182,4 +189,5 @@ export const BOX_HELPERS: Record<string, string> = {
   'codex-hook.cjs': BOX_CODEX_HOOK_SOURCE,
   'release.cjs': BOX_RELEASE_SOURCE,
   'seed-claude.cjs': BOX_SEED_CLAUDE_SOURCE,
+  'git-guard.cjs': GIT_GUARD_SOURCE,
 };

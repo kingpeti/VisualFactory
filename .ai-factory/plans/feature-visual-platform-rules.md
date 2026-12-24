@@ -1354,7 +1354,7 @@ origin` reports not logged in and 'terminal prompts disabled'; one PR still goes
 update-branch and auto-merge. Versions (git, claude, codex) and results in the PR body. Optional: `scripts/box-smoke.ts`
 prints the Box's `git --version`.
 
-- [ ] Task 47: Amend #18 and check what PR 10 and PR 11 left. (depends on PR 11) (#18)
+- [x] Task 47: Amend #18 and check what PR 10 and PR 11 left. (depends on PR 11) (#18)
   Files: none in the repo.
   `gh issue edit 18 -R kingpeti/VisualFactory --body-file <scratch file>` (D30): env-only git config hook
   (`hook.cubefarm-guard` via `GIT_CONFIG_COUNT` pairs, git >= 2.54, visible warning below), nothing written into clones
@@ -1368,7 +1368,7 @@ prints the Box's `git --version`.
   ruleset" issue for Task 56's comment.
   Tests: none (no code). Logging: none.
 
-- [ ] Task 48: Shared version helper. (#18)
+- [x] Task 48: Shared version helper. (#18)
   Files: `server/versions.ts` (new), `server/versions.test.ts` (new), `server/clis.test.ts` (edit).
   D4's one semver helper (PR 13 and PR 15 reuse it). Export both `parseVersion` and `versionAtLeast`.
   `parseVersion(text: string): [number, number, number] | null`: first `\d+\.\d+(\.\d+)?` (missing patch = 0).
@@ -1379,7 +1379,7 @@ prints the Box's `git --version`.
   0.166.0', 'opencode v2.4.4', 'opencode v2.5.1 (demo)' parse; 'demo' passes any floor; '' and 'git version' give null/false; null is false.
   Logging: none (pure).
 
-- [ ] Task 49: The guard script and its messages. (depends on 48) (#18)
+- [x] Task 49: The guard script and its messages. (depends on 48) (#18)
   Files: `server/gitGuard.ts` (new), `server/gitGuard.test.ts` (new).
   Header comment: env-only (no files in clones, husky/LFS hooks keep running, every CLI covered), not a security
   boundary. `GuardReason = 'no-github' | 'default-branch' | 'tag' | 'delete' | 'force' | 'ssh' | 'failed'`;
@@ -1400,7 +1400,7 @@ prints the Box's `git --version`.
   (exit 0, empty stderr); tester, ceo and an unknown kind refuse; stderr equals guardMessage(); CRLF stdin; ssh mode;
   guardCommand with spaces and a single quote. Logging: none (the agent reads stderr).
 
-- [ ] Task 50: The session environment. (depends on 49, PR 10) (#18)
+- [x] Task 50: The session environment. (depends on 49, PR 10) (#18)
   Files: `server/gitGuard.ts` (edit), `server/gitGuard.test.ts` (edit), `server/officeRules.ts` (edit),
   `server/officeRules.test.ts` (edit).
   `gitGuardEnv(base: Readonly<Record<string, string | undefined>>, options: { kind: RulesKind; defaultBranch: string;
@@ -1422,7 +1422,7 @@ prints the Box's `git --version`.
   `unset`, `Remove-Item Env:VAR`) are denied. officeRules.test.ts: one table row per variable and per form, plus an
   unrelated variable (`FOO=1 git push origin HEAD`) still allowed. Logging: none (pure).
 
-- [ ] Task 51: Writing the guard and checking git. (depends on 50) (#18)
+- [x] Task 51: Writing the guard and checking git. (depends on 50) (#18)
   Files: `server/gitGuard.ts` (edit), `server/gitGuard.test.ts` (edit), `bin/cubefarm.js` (edit).
   `GIT_GUARD_FILE = path.join(HOME_DIR, 'bin', 'git-guard.cjs')`, `GH_NONE_DIR = path.join(HOME_DIR, 'gh-none')`.
   `writeGitGuardFiles(binDir, ghNoneDir)`: writes the script, empties the gh folder (fs.rmSync recursive, force,
@@ -1437,7 +1437,7 @@ prints the Box's `git --version`.
   Logging: debugLog('gitguard', 'prepared', { version, configHooks, written }); console.warn once when configHooks is
   false; console.error once on a write failure (path, message).
 
-- [ ] Task 52: Real-git tests. (depends on 51) (#18)
+- [x] Task 52: Real-git tests. (depends on 51) (#18)
   Files: `server/gitGuard.test.ts` (edit).
   Temp ROOT with a space, bare origin (main, develop), a clone, GIT_CONFIG_GLOBAL temp identity (workspace.test.ts:27-34)
   and GIT_CONFIG_NOSYSTEM=1 (no GCM is ever asked), the script in a folder with a space, env from gitGuardEnv(process.env).
@@ -1452,7 +1452,7 @@ prints the Box's `git --version`.
   ssh://git@example.invalid/x.git` fails with the ssh text (no network). On windows-latest these also prove an empty
   GIT_ASKPASS survives Node's spawn. Logging: none (tests).
 
-- [ ] Task 53: Wire both runtimes and Boxes. (depends on 51, PR 11) (#18)
+- [x] Task 53: Wire both runtimes and Boxes. (depends on 51, PR 11) (#18)
   Files: `server/cliRunner.ts` (edit), `server/agentRunner.ts` (edit), `server/boxHelpers.ts` (edit),
   `server/boxHelpers.test.ts` (edit).
   cliRunner startCliSession: prepareGitGuard() next to writeHelpers() (:837-840, local only); rename the env block's object
@@ -1465,7 +1465,7 @@ prints the Box's `git --version`.
   Tests: boxHelpers.test.ts: the Box copy refuses a tester push. Call sites: no SDK/pty mocking (CLAUDE.md); manager gate.
   Logging: debugLog('gitguard', 'session env', { agent, kind, defaultBranch, host, withheld, configHooks }), no values.
 
-- [ ] Task 54: QA prompts without GitHub reads. (#18)
+- [x] Task 54: QA prompts without GitHub reads. (#18)
   Files: `server/prompts.ts`, `server/qaPrompt.ts`, `server/prompts.test.ts`, `server/qaPrompt.test.ts` (edit).
   prompts.ts:121 becomes a template: "(on a throwaway merge with origin/${repo.defaultBranch}, which the office already
   fetched, if you need newer work)". qaPrompt.ts:65: "confirm GitHub's checks are green on the new head" becomes "check the
@@ -1473,14 +1473,14 @@ prints the Box's `git --version`.
   Tests: update prompts.test.ts:90, :107 and qaPrompt.test.ts:113; add: no QA prompt or retest contains 'gh ' or
   'confirm GitHub'. Logging: none (prompt text).
 
-- [ ] Task 55: Demo fake. (depends on 49, PR 11) (#18)
+- [x] Task 55: Demo fake. (depends on 49, PR 11) (#18)
   Files: `server/demo.ts` (edit), `server/demo.test.ts` (edit).
   Extend PR 11's `demoDeniedPush(rules, issueNumber, cli)` (D33): claude keeps the ⛔ line; the non-claude branch changes
   from [] to the git guard's text (guardMessage('default-branch', { branch }), then "error: failed to push some refs to
   'origin'", then the own-branch recovery). No second builder. The demo never calls prepareGitGuard.
   Tests: claude gets the ⛔ reason; codex and opencode the guard text and the failed-push line. Logging: none.
 
-- [ ] Task 56: Docs and follow-up issues. (#18)
+- [x] Task 56: Docs and follow-up issues. (#18)
   Files: `CLAUDE.md` (SAFETY: one sentence; code map: `gitGuard.ts`, `versions.ts` after machines.ts :91),
   `docs/how-it-works.md` (one sentence after PR 11's Safety model paragraph), `README.md` (:153 one sentence),
   `docs/agents.md` (Signing in :70-81: QA, the CEO and read-only sessions get no gh login, GCM, askpass, GH_TOKEN or SSH),
@@ -1494,7 +1494,7 @@ prints the Box's `git --version`.
   branch with a GitHub ruleset" issue that the git guard is client-side only and a ruleset is the only server-side
   control (no new ruleset issue). No R3 follow-up (Task 50 extends the table). Tests: none (docs). Logging: none.
 
-- [ ] Task 57: Verify and open the PR. (depends on 47-56) (#18)
+- [x] Task 57: Verify and open the PR. (depends on 47-56) (#18)
   Gates: `npm run typecheck`; `npx vitest run server/versions.test.ts server/gitGuard.test.ts server/boxHelpers.test.ts
   server/prompts.test.ts server/qaPrompt.test.ts server/demo.test.ts`; full `npm test` (real-git describe ran on git
   2.56.1, not skipped); `npm run build`. No smoke-package (no package.json change).
@@ -1511,6 +1511,31 @@ prints the Box's `git --version`.
   unverified facts (CI and Box git, Claude settings env precedence, OpenCode env, _netrc); manager gate results;
   follow-ups filed (each with `gh issue create -R kingpeti/VisualFactory --label swarm:skip`) and the comment on the
   ruleset issue; CI skips. No AI attribution (D37). Tick Phase 12's boxes in this plan file.
+
+As built (2026-12-22), where it differs from the tasks above:
+- Task 47 also closed the computed-word gap left from PR 10: `splitCommands` says per word how it may become several
+  (`splits`), and the rules refuse such a word where an added option matters. It wasn't in the plan.
+- GH_CONFIG_DIR alone doesn't withhold gh's login: with an empty folder `gh auth token` still reads the system keyring
+  (measured, gh 2.103.3 on Windows). Sessions without GitHub also get GH_HOST set to a host that doesn't exist, and a
+  GH_TOKEN that isn't one: a command that names github.com itself (`gh pr view <address>`) would take the keyring's.
+- With an unknown default branch the guard protects both main and master, as the office rules do.
+- Pushes to a folder on this computer pass, whoever makes them: every git a session starts inherits the hook, and a
+  project's own tests push to throwaway repositories (this one's do). The real-git tests reach theirs through `ext::`.
+- The guard refuses every ref outside refs/heads/, not only tags: git doesn't tell a pre-push hook which branches
+  `git push --mirror` deletes.
+- Sessions without GitHub also send no Authorization header (a login in http.extraHeader, in an address or in .netrc)
+  and sign no commits (a key in the SSH agent is out of reach). Everyone gets push.followTags=false, or the manager's
+  own setting makes the hook refuse a plain push.
+- Task 54 said no new rule text. The real gate showed it is needed: QA failed good PRs because it couldn't look at
+  GitHub. The QA prompt now says that the PR's title, description, issue and checks are in the task, and that it has no
+  login on purpose.
+- A failed write of the script, or a git that didn't answer, is tried again at the next session.
+- The demo shows the guard's line only for Codex and OpenCode on this computer, one line as the real log does.
+- `localGitGuardEnv` and `boxGitGuardEnv` keep the call sites to one line; `sessionGuard` was not needed, since PR 11's
+  `sessionRulesOf` already gives every session its rules.
+- Codex 0.166.0 passes GIT_CONFIG_KEY_* on to its shell (measured): no `shell_environment_policy` problem by default.
+- Claude Code's settings files win over the environment (measured, 2.1.345), so a repository's `env` can undo the guard:
+  the follow-up issue carries the measurements.
 
 ### Phase 13: OpenCode 2 version floor (M2, PR 13)
 PR: `feat(clis): require OpenCode 2 and say how to install it`. Refs #19. Branch `feature/visual-opencode2-floor`. Depends on PR 12.

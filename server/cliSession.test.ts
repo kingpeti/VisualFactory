@@ -1,10 +1,15 @@
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { WebSocket } from 'ws';
 import type { SessionCallbacks, SessionOptions } from './agentRunner.ts';
 import { claudeRuleSettings } from './cliRules.ts';
-import { handleHook, reconnectClis, setOfficeUrl, startCliSession } from './cliRunner.ts';
+import type { BoxApi, BoxSessionOptions } from './box.ts';
+import { boxHooksReady, type BoxCliRecord } from './boxCli.ts';
+import { gitGuardMark } from './gitGuard.ts';
+import { handleHook, reconnectBoxClis, reconnectClis, setOfficeUrl, startBoxSignIn, startCliSession } from './cliRunner.ts';
 import { bundledClaude } from './clis.ts';
 import { sessionRules } from './officeRules.ts';
 import type { Pty } from './ptyClient.ts';
@@ -13,7 +18,7 @@ import { AgentTerminal } from './terminal.ts';
 // The office rules in a running terminal session: settings, the hook's answers, the log, and a CLI kept over a restart.
 
 const keeper = vi.hoisted(() => ({
-  started: [] as { args: string[]; meta: { token: string; rules?: unknown } }[],
+  started: [] as { args: string[]; env: Record<string, string>; meta: { token: string; rules?: unknown } }[],
   kept: [] as unknown[],
   typed: [] as string[],
   killed: 0,
@@ -37,8 +42,8 @@ vi.mock('./ptyClient.ts', () => {
     discardPty: () => undefined,
     startKeeper: async () => keeper.kept,
     adoptPty: () => pty((meta) => { keeper.adoptedMeta = meta as { rules?: unknown }; }),
-    spawnPty: (_file: string, args: string[], _options: unknown, meta: { token: string; rules?: unknown }) => {
-      const cli = { args, meta };
+    spawnPty: (_file: string, args: string[], options: { env: Record<string, string> }, meta: { token: string; rules?: unknown }) => {
+      const cli = { args, env: options.env, meta };
       keeper.started.push(cli);
       return pty((next) => { cli.meta = next as { token: string; rules?: unknown }; });
     },
@@ -54,7 +59,15 @@ const keptCli = (meta: object) => ({
   id: 1, pid: 1, exit: null,
   meta: { agentId: 'agent-1', cli: 'claude', token: 'kept', dir: fs.mkdtempSync(path.join(os.tmpdir(), 'kept-cli-')), resumeId: 'session-1', busy: false, ...meta },
 });
+/** What a kept CLI of this office has saved: its last rules, and what its environment was made for. */
+const kept = (task: 'issue' | 'qa') => ({ rules: rulesFor(task), guard: gitGuardMark(rulesFor(task)) });
 const callbacks = () => ({ log: vi.fn(), tool: vi.fn(), sessionId: vi.fn(), browserUrl: vi.fn(), screenshot: vi.fn(), finished: vi.fn() });
+/** Types in the terminal, as a tab that shows it does. */
+const typist = (terminal: AgentTerminal) => {
+  const tab = Object.assign(new EventEmitter(), { readyState: 1, OPEN: 1, send: () => undefined, close: () => undefined });
+  terminal.attach(tab as unknown as WebSocket);
+  return (data: string) => void tab.emit('message', JSON.stringify({ t: 'input', data }));
+};
 const start = (terminal: AgentTerminal, cb: ReturnType<typeof callbacks>, patch: Partial<SessionOptions> = {}) =>
   startCliSession({
     cwd: process.cwd(), prompt: 'go', systemAppend: '', model: '', effort: 'high', browserTesting: false, additionalDirectories: [],
@@ -70,7 +83,10 @@ beforeEach(() => {
   setOfficeUrl('http://localhost:1');
 });
 
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+});
 
 describe('a Claude Code session in a terminal', () => {
   it('answers its calls by its rules, from its settings to the log', () => {
@@ -88,13 +104,29 @@ describe('a Claude Code session in a terminal', () => {
     expect(decisionOn(meta.token, 'git push origin main')).toBe('deny');
     expect(cb.tool).toHaveBeenLastCalledWith(null);
     expect(decisionOn(meta.token, 'gh pr merge 5', 'PreSkillShellCommand')).toBe('deny');
-    const refusals = cb.log.mock.calls.flat(2).filter((entry) => entry.kind === 'error');
+    const refusals = cb.log.mock.calls.flat(2).filter((entry) => entry.kind === 'error' && !entry.text.startsWith('⚠')); // not an old git's warning
     expect(refusals.map((entry) => entry.text)).toEqual([expect.stringContaining('Office rule: '), expect.stringContaining('Office rule: ')]);
 
     cb.log.mockImplementation(() => { throw new Error('boom'); });
     expect(decisionOn(meta.token, 'git push origin topic')).toBe('deny'); // an office that fails refuses
     cb.log.mockImplementation(() => undefined);
     handle.stop();
+  });
+
+  it("has git's guard in its environment, and GitHub only in a builder's", () => {
+    vi.stubEnv('GH_TOKEN', 'the-managers');
+    // The last one: an agent running this test has a guard of its own in the environment.
+    const guardOf = (env: Record<string, string>) => Object.values(env).findLast((value) => value.includes("'pre-push'"));
+    const builder = start(new AgentTerminal(), callbacks());
+    const tester = start(new AgentTerminal(), callbacks(), { task: 'qa', rules: rulesFor('qa') });
+    const [builderEnv, testerEnv] = keeper.started.map((started) => started.env);
+    expect(guardOf(builderEnv)).toMatch(/'pre-push' 'builder' 'main'$/);
+    expect(builderEnv.GH_TOKEN).toBe('the-managers');
+    expect(guardOf(testerEnv)).toMatch(/'pre-push' 'tester' 'main'$/);
+    expect(testerEnv.GH_TOKEN).toBe('no-github-in-this-session');
+    expect(testerEnv.GIT_TERMINAL_PROMPT).toBe('0');
+    builder.stop();
+    tester.stop();
   });
 
   it("is started with the machine's temp folder, and its question about it is answered", async () => {
@@ -116,25 +148,40 @@ describe('a Claude Code session in a terminal', () => {
     const terminal = new AgentTerminal();
     const refusals: string[] = [];
     terminal.onIdleRefusal = (reason) => refusals.push(reason);
-    keeper.kept = [keptCli({ rules: rulesFor('issue') })];
+    keeper.kept = [keptCli(kept('issue'))];
     expect(await reconnectClis(() => terminal)).toMatchObject([{ agentId: 'agent-1', busy: false }]);
     expect(decisionOn('kept', 'git push origin topic')).toBe('allow');
     expect(decisionOn('kept', 'git push origin main')).toBe('deny');
     expect(decisionOn('kept', 'git push origin main', 'PreSkillShellCommand')).toBe('deny');
     expect(refusals).toEqual([expect.stringContaining("agents don't push to main"), expect.stringContaining("agents don't push to main")]);
 
-    const handle = start(terminal, callbacks(), { rules: rulesFor('qa'), task: 'qa', resumeSessionId: 'session-1' });
+    const nextRules = { ...rulesFor('issue'), readOnlyDirs: [os.tmpdir()] };
+    typist(terminal)('x');
+    expect(keeper.typed).toEqual(['x']);
+    const handle = start(terminal, callbacks(), { rules: nextRules, resumeSessionId: 'session-1' });
     expect(keeper.started).toEqual([]); // the kept CLI, not a new one
-    expect(decisionOn('kept', 'git push origin topic')).toBe('deny');
-    expect(keeper.adoptedMeta.rules).toEqual(rulesFor('qa'));
+    expect(keeper.adoptedMeta).toMatchObject({ rules: nextRules, guard: gitGuardMark(nextRules) });
+    handle.stop();
+  });
+
+  it('gives way to a fresh one for a task of another kind, whose environment it lacks', async () => {
+    const terminal = new AgentTerminal();
+    keeper.kept = [keptCli(kept('issue'))];
+    await reconnectClis(() => terminal);
+    const handle = start(terminal, callbacks(), { rules: rulesFor('qa'), task: 'qa', resumeSessionId: 'session-1' });
+    expect(keeper.killed).toBe(1);
+    expect(keeper.started).toHaveLength(1);
+    expect(keeper.started[0].env.GH_TOKEN).toBe('no-github-in-this-session');
     handle.stop();
   });
 
   it.each([
     { name: 'waiting at its prompt', meta: {} },
     { name: 'at work', meta: { busy: true } },
-    { name: "whose saved rules can't be read", meta: { rules: { kind: 'janitor' } } },
-  ])('started without the rules is closed at the restart, $name, and its conversation goes on in a fresh one', async ({ meta }) => {
+    { name: "whose saved rules can't be read", meta: { ...kept('issue'), rules: { kind: 'janitor' } } },
+    { name: "with the rules but not git's guard", meta: { rules: rulesFor('issue') } },
+    { name: "with another version of git's guard", meta: { ...kept('issue'), guard: '0 builder main' } },
+  ])('started without the rules or the guard is closed at the restart, $name, and its conversation goes on in a fresh one', async ({ meta }) => {
     const terminal = new AgentTerminal();
     keeper.kept = [keptCli(meta)];
     expect(await reconnectClis(() => terminal)).toEqual([]);
@@ -147,11 +194,142 @@ describe('a Claude Code session in a terminal', () => {
     handle.stop();
   });
 
-  it('of another kind is taken back without rules: its calls are not checked yet', async () => {
+  it("at work without git's guard finishes its turn, and is closed then", async () => {
     const terminal = new AgentTerminal();
-    keeper.kept = [keptCli({ cli: 'opencode', busy: true })];
+    keeper.kept = [keptCli({ rules: rulesFor('issue'), busy: true })];
+    expect(await reconnectClis(() => terminal)).toMatchObject([{ agentId: 'agent-1', busy: true }]);
+    expect(keeper.adoptedMeta).toMatchObject({ busy: true }); // or an office that stops again right now would close it
+    vi.useFakeTimers();
+    const cb = callbacks();
+    const type = typist(terminal);
+    type('before its session is followed\r');
+    const handle = start(terminal, cb, { reattach: true, keepAlive: true, resumeSessionId: 'session-1' });
+    expect(cb.log).toHaveBeenCalledWith([{ kind: 'system', text: expect.stringContaining('take no message or typing') }]);
+    type('during its turn\r');
+    expect(keeper.killed).toBe(0);
+    // A prompt it already had, or an earlier turn's end the keeper held through the restart: it goes on.
+    handleHook('kept', { hook_event_name: 'Stop', last_assistant_message: 'the turn before' });
+    type('after its turn\r');
+    expect(() => handle.send('and another')).toThrow('takes no new message');
+    handleHook('kept', { hook_event_name: 'UserPromptSubmit', prompt: 'one more thing' });
+    type('during the prompt it already had\r');
+    expect(() => handle.send('and another')).toThrow('takes no new message');
+    expect(keeper.typed).toEqual([]); // no other prompt reached it, typed or sent
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(keeper.killed).toBe(0);
+
+    handleHook('kept', { hook_event_name: 'Stop', last_assistant_message: 'done' });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(keeper.killed).toBe(1);
+    expect(cb.finished).toHaveBeenCalledOnce();
+    expect(cb.finished).toHaveBeenCalledWith(expect.objectContaining({ ok: true, text: 'done' }));
+  });
+
+  it('of another kind is taken back at work, its conversation known or not', async () => {
+    const terminal = new AgentTerminal();
+    keeper.kept = [keptCli({ cli: 'opencode', busy: false })];
+    expect(await reconnectClis(() => new AgentTerminal())).toEqual([]); // waiting, without the guard
+    expect(keeper.killed).toBe(1);
+
+    keeper.killed = 0;
+    keeper.kept = [keptCli({ cli: 'opencode', busy: true, resumeId: null })];
     expect(await reconnectClis(() => terminal)).toMatchObject([{ agentId: 'agent-1', cli: 'opencode', busy: true }]);
     expect(keeper.killed).toBe(0);
     void terminal.releaseIdle?.();
+  });
+});
+
+describe("a cloud agent's CLI from before the git guard", () => {
+  const cloudCli = (patch: Partial<BoxCliRecord>, events = '') => {
+    const scripts: string[] = [];
+    const typed: string[] = [];
+    const record = vi.fn<(rec: BoxCliRecord | null) => void>();
+    const api = {
+      get: async () => ({ id: 'box-1', status: 'running' }),
+      run: async (_id: string, script: string) => {
+        scripts.push(script);
+        return { code: 0, output: 'ALIVE' };
+      },
+      read: async () => null,
+      write: async () => undefined,
+      session: async (_id: string, { cmd, onData }: BoxSessionOptions) => {
+        if (cmd.includes('tail -c +1 ')) onData(events); // its events file, from the start
+        return { write: (data: string) => void typed.push(data), resize: () => undefined, close: () => undefined, done: new Promise(() => undefined) };
+      },
+    } as unknown as BoxApi;
+    const rec: BoxCliRecord = { boxId: 'box-1', token: 'cloud', cli: 'claude', dir: '/tmp/session', offset: 0, resumeId: 'session-1', busy: false, ...patch };
+    const killed = () => scripts.some((script) => script.includes('kill-server'));
+    return { kept: { agentId: 'agent-1', rec, api, record }, record, killed, typed };
+  };
+
+  it('is stopped at the restart when it waits at its prompt, unless it has the guard', async () => {
+    const old = cloudCli({});
+    expect(await reconnectBoxClis([old.kept], () => new AgentTerminal())).toEqual([]);
+    expect(old.record).toHaveBeenLastCalledWith(null);
+    expect(old.killed()).toBe(true);
+
+    const guarded = cloudCli({ guard: gitGuardMark(rulesFor('issue')) });
+    const terminal = new AgentTerminal();
+    expect(await reconnectBoxClis([guarded.kept], () => terminal)).toMatchObject([{ agentId: 'agent-1', busy: false }]);
+    expect(guarded.killed()).toBe(false);
+    void terminal.releaseIdle?.();
+  });
+
+  it.each([
+    { name: 'without the guard is stopped', guard: undefined, stopped: true },
+    { name: 'with it waits at its prompt', guard: gitGuardMark(rulesFor('issue')), stopped: false },
+  ])('at work finishes its turn, and one $name before the next prompt', async ({ guard, stopped }) => {
+    const cloud = cloudCli({ busy: true, guard });
+    const terminal = new AgentTerminal();
+    expect(await reconnectBoxClis([cloud.kept], () => terminal)).toMatchObject([{ agentId: 'agent-1', busy: true }]);
+    expect(cloud.record).toHaveBeenLastCalledWith(expect.objectContaining({ busy: true }));
+    vi.useFakeTimers();
+    const cb = callbacks();
+    start(terminal, cb, { reattach: true, keepAlive: true, resumeSessionId: 'session-1' });
+    expect(cloud.killed()).toBe(false);
+    await vi.advanceTimersByTimeAsync(1000); // connected
+    typist(terminal)('x');
+    expect(cloud.typed).toEqual(stopped ? [] : ['x']);
+    handleHook('cloud', { hook_event_name: 'Stop', last_assistant_message: 'done' });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(cb.finished).toHaveBeenCalledWith(expect.objectContaining({ ok: true }));
+    expect(cloud.killed()).toBe(stopped);
+    void terminal.releaseIdle?.();
+  });
+
+  it("goes on when an earlier turn's end is read again, and takes no other prompt meanwhile", async () => {
+    const events = [{ hook_event_name: 'Stop', last_assistant_message: 'the turn before' }, { hook_event_name: 'UserPromptSubmit', prompt: 'QA sent this back' }].map((event) => `${JSON.stringify(event)}\n`).join('');
+    const cloud = cloudCli({ busy: true, offset: events.length, turnAt: 0 }, events); // both handled before the restart
+    const terminal = new AgentTerminal();
+    const type = typist(terminal);
+    await reconnectBoxClis([cloud.kept], () => terminal);
+    vi.useFakeTimers();
+    const cb = callbacks();
+    const handle = start(terminal, cb, { reattach: true, keepAlive: true, resumeSessionId: 'session-1' });
+    boxHooksReady();
+    await vi.advanceTimersByTimeAsync(60_000);
+    type('during the prompt it already had\r');
+    expect(() => handle.send('and another')).toThrow('takes no new message');
+    expect(cb.finished).not.toHaveBeenCalled();
+    expect(cloud.killed()).toBe(false);
+
+    handleHook('cloud', { hook_event_name: 'Stop', last_assistant_message: 'done' });
+    type('after its turn\r');
+    expect(() => handle.send('and another')).toThrow('takes no new message');
+    expect(cloud.typed).toEqual([]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(cb.finished).toHaveBeenCalledWith(expect.objectContaining({ ok: true, text: 'done' }));
+    expect(cloud.killed()).toBe(true);
+  });
+
+  it('takes keys while it signs in: that CLI has no guard and needs none', async () => {
+    const cloud = cloudCli({});
+    const terminal = new AgentTerminal();
+    const signIn = startBoxSignIn({ api: cloud.kept.api, boxId: 'box-1', cli: 'claude', term: terminal, agentId: 'agent-1' }, () => undefined);
+    await vi.waitFor(() => {
+      typist(terminal)('the code');
+      expect(cloud.typed).toContain('the code');
+    });
+    signIn.stop();
   });
 });

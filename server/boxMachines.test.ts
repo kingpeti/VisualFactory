@@ -117,9 +117,29 @@ describe('BoxMachines', () => {
     expect(setup.env).toBeUndefined();
   });
 
+  it('reads the commit on the desk, or says why it can\'t', async () => {
+    const { api, calls } = fakeAccount([], (script) => (script.includes('rev-parse HEAD') ? { code: 0, output: '4b825dc\n' } : { code: 0, output: '' }));
+    expect(await machines(api).head('a1b2c3d4', 'acme/web')).toBe('4b825dc');
+    expect(calls.at(-1)).toMatchObject({ script: "git -C '/workspace/home/work/acme__web' rev-parse HEAD", env: undefined });
+    const broken = fakeAccount([], (script) => (script.includes('rev-parse HEAD') ? { code: 128, output: 'fatal: not a git repository' } : { code: 0, output: '' }));
+    await expect(machines(broken.api).head('a1b2c3d4', 'acme/web')).rejects.toThrow("Couldn't read the commit");
+  });
+
   it("says why a desk couldn't be set up, with secrets scrubbed", async () => {
     const { api } = fakeAccount([], (s) => (s.includes('git worktree add') ? { code: 128, output: 'fatal: could not read from https://x:gho_token@github.com' } : { code: 0, output: '' }));
     await expect(machines(api).prepareDesk('a1b2c3d4', 'acme/web', { defaultBranch: 'main' }, 'b')).rejects.toThrow(/Couldn't set up the desk.*x:•••@github/);
+  });
+
+  it('starts no install for a task that was let go while it looked, and says nothing', async () => {
+    const stop = new AbortController();
+    const { api, calls } = fakeAccount([], (script) => {
+      if (script.includes('DEPS_')) stop.abort();
+      return { code: 0, output: 'DEPS_STALE' };
+    });
+    const log = vi.fn();
+    expect(await machines(api).installDeps('a1b2c3d4', 'acme/web', { log, installing: () => undefined, signal: stop.signal })).toBe('failed');
+    expect(calls.some(({ script }) => script?.includes('npm ci'))).toBe(false);
+    expect(log).not.toHaveBeenCalled();
   });
 
   it('installs dependencies only when the lockfile changed, with no credentials', async () => {

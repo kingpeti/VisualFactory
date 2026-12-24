@@ -28,6 +28,8 @@ export interface BoxCliRecord {
   resumeId: string | null;
   /** An office session was driving it (not waiting at its prompt). */
   busy: boolean;
+  /** gitGuardMark of its environment; absent for one from before the git guard. */
+  guard?: string;
 }
 
 /** Where a session's CLI runs when it's a cloud agent's (SessionOptions.box). */

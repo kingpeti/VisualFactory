@@ -10,6 +10,7 @@ import { browserProblem, playwrightMcp } from './browser.ts';
 import { claudeAddDirs, claudeCanUseTool, claudeSdkOptions, sessionRulesOf } from './cliRules.ts';
 import { CROSS_TURN_TOOLS } from './clis.ts';
 import { VERSION } from './config.ts';
+import { gitGuardProblem, localGitGuardEnv, prepareGitGuard } from './gitGuard.ts';
 import { debugLog } from './log.ts';
 import { denialLine, type OfficeRules } from './officeRules.ts';
 
@@ -89,6 +90,7 @@ export interface SessionCallbacks {
 }
 
 export interface SessionHandle {
+  /** Throws an HttpError in a CLI at work without the git guard, which takes no new message (cliRunner.ts). */
   send(text: string): void;
   stop(): void;
 }
@@ -328,13 +330,13 @@ export function startSession(opts: SessionOptions, callbacks: SessionCallbacks):
   // Each agent must be a clean Claude Code instance on the subscription Claude Code is logged into.
   // Drop API keys (they would switch billing to the API) and any CLAUDE_* / ANTHROPIC_* variables
   // inherited from a parent Claude Code session (base URL proxies, session sockets, effort overrides…).
-  const env: Record<string, string | undefined> = {};
-  for (const [k, v] of Object.entries(process.env)) {
-    if (/^(ANTHROPIC_|CLAUDE)/i.test(k) && k !== 'CLAUDE_CONFIG_DIR') continue;
-    env[k] = v;
+  const baseEnv: Record<string, string | undefined> = {};
+  for (const [name, value] of Object.entries(process.env)) {
+    if (/^(ANTHROPIC_|CLAUDE)/i.test(name) && name !== 'CLAUDE_CONFIG_DIR') continue;
+    baseEnv[name] = value;
   }
-  Object.assign(env, opts.env);
-  env.CLAUDE_AGENT_SDK_CLIENT_APP = `cubefarm/${VERSION}`;
+  Object.assign(baseEnv, opts.env);
+  baseEnv.CLAUDE_AGENT_SDK_CLIENT_APP = `cubefarm/${VERSION}`;
 
   const mcpServers: Options['mcpServers'] = {};
   if (opts.browserTesting) {
@@ -351,6 +353,10 @@ export function startSession(opts: SessionOptions, callbacks: SessionCallbacks):
   // Agents work like the manager's own CLI, but nobody may be watching to answer a permission question: the hook allows
   // every tool call an office rule doesn't refuse. canUseTool answers only where Claude Code would still ask.
   const rules = sessionRulesOf(opts);
+  const guardIssue = gitGuardProblem(prepareGitGuard(), rules.kind);
+  if (guardIssue) cb.log([{ kind: 'error', text: guardIssue }]);
+  const env = localGitGuardEnv(baseEnv, rules, opts.role === 'ceo' ? [opts.cwd] : [opts.cwd, ...opts.additionalDirectories]); // git's own guard
+  debugLog('gitguard', 'session env', { agentId: opts.agentId, cli: 'claude', kind: rules.kind, defaultBranch: rules.defaultBranch, box: false });
   const refused = new Set<string>(); // tool calls the rules refused: said once, not again as the tool's error
 
   const options: Options = {

@@ -17,7 +17,8 @@ describe('branchIssue', () => {
 describe('issuesResolvedBy', () => {
   it('adds the swarm branch issue to the linked ones', () => {
     expect(issuesResolvedBy({ headRefName: 'swarm/issue-12-x', closesIssues: [] })).toEqual([12]);
-    expect(issuesResolvedBy({ headRefName: 'swarm/issue-12-x', closesIssues: [12, 14] })).toEqual([12, 14]);
+    expect(issuesResolvedBy({ headRefName: 'swarm/issue-12-x', closesIssues: [14], isCrossRepository: true })).toEqual([14]);
+    expect(issuesResolvedBy({ headRefName: 'swarm/issue-12-x', closesIssues: [14, 12] })).toEqual([12, 14]);
   });
 
   it("only closes what a person's PR formally links", () => {

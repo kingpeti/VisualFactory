@@ -317,6 +317,130 @@ describe('R3 bypass coverage (D34)', () => {
   });
 });
 
+describe('variables the git guard sets or removes (D34)', () => {
+  const variables = [
+    'GIT_SSH_COMMAND', 'GIT_SSH', 'GIT_SSH_VARIANT', 'SSH_AUTH_SOCK', 'SSH_ASKPASS', 'GIT_TERMINAL_PROMPT', 'GCM_INTERACTIVE',
+    'GH_PROMPT_DISABLED', 'GH_HOST', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN', 'VSCODE_GIT_ASKPASS_NODE',
+    'VSCODE_GIT_ASKPASS_MAIN', 'VSCODE_GIT_IPC_HANDLE', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM',
+  ];
+  const changes = (name: string) => [
+    { command: `${name}=x git push origin HEAD`, shell: 'bash' },
+    { command: `export ${name}=x`, shell: 'bash' },
+    { command: `env -u ${name} git fetch`, shell: 'bash' },
+    { command: `unset ${name}`, shell: 'bash' },
+    { command: `$env:${name} = 'x'`, shell: 'powershell' },
+    { command: `Remove-Item Env:${name}`, shell: 'powershell' },
+  ] as const;
+
+  it.each(variables.flatMap(changes))('refuses $shell: $command', (row) => {
+    for (const kind of ['builder', 'tester', 'read-only'] as const) {
+      expect(shell(row.command, kind, row.shell)).toMatchObject({ allow: false, rule: 'R3' });
+    }
+  });
+
+  it.each(variables)('refuses to set %s in a line it cannot read', (name) => {
+    expect(shell(`eval "${name}=x git fetch"`, 'builder')).toMatchObject({ allow: false, rule: 'R3' });
+    expect(shell(`iex "$x"; $env:${name.toLowerCase()} = 'x'`, 'tester', 'powershell')).toMatchObject({ allow: false, rule: 'tester' });
+  });
+
+  it.each(variables)('lets %s be read', (name) => {
+    expect(shell(`test -n "$${name}" && echo "\${${name}:-none}"`, 'builder')).toEqual({ allow: true });
+    expect(shell(`Write-Output $env:${name}; Get-Item Env:${name}`, 'tester', 'powershell')).toEqual({ allow: true });
+  });
+
+  it.each(['FOO', 'MY_GH_HOST', 'GIT_SSHX', 'SSH_AUTH_SOCKET', 'VSCODE_GIT_ASK'].flatMap(changes))('allows $shell: $command', (row) => {
+    expect(shell(row.command, 'builder', row.shell)).toEqual({ allow: true });
+  });
+
+  it('allows an unrelated variable in a line it cannot read', () => {
+    expect(shell('eval "MY_GH_HOST=x npm test"', 'builder')).toEqual({ allow: true });
+  });
+
+  it.each([
+    ['export GIT_TERMINAL_PROMPT=0; for i in {1..3}; do git fetch origin && break; done', 'bash'], ['export GIT_TERMINAL_PROMPT=0; git fetch; files=(a b)', 'bash'],
+    ['export GH_PROMPT_DISABLED="1"; prs=(1 2); gh pr list', 'bash'], ["files=(a b); git fetch; export GCM_INTERACTIVE='never'", 'bash'],
+    ["$env:GIT_TERMINAL_PROMPT = '0'; for ($i = 0; $i -lt 3; $i++) { git fetch origin }", 'powershell'], ['files=(a); GIT_TERMINAL_PROMPT=0', 'bash'],
+    ['switch ($x) { 1 {$env:GH_PROMPT_DISABLED=1} }; gh pr list', 'powershell'],
+  ] as const)("allows the office's own settings in a line it cannot read: %s", (command, shellName) => {
+    for (const kind of ['builder', 'tester'] as const) expect(shell(command, kind, shellName)).toEqual({ allow: true });
+  });
+
+  it.each([
+    'files=(a); GIT_TERMINAL_PROMPT=1 git fetch', 'files=(a); GIT_TERMINAL_PROMPT=01 git fetch', 'files=(a); GCM_INTERACTIVE=always git fetch',
+    'files=(a); GH_PROMPT_DISABLED= gh pr list', 'files=(a); unset GIT_TERMINAL_PROMPT; git fetch', 'files=(a); GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=x git fetch',
+  ])('refuses other values there: %s', (command) => {
+    expect(shell(command, 'builder')).toMatchObject({ allow: false, rule: 'R3' });
+  });
+});
+
+describe('words that become several', () => {
+  const reasonOf = (command: string, kind: RulesKind, shellName: 'bash' | 'powershell' = 'bash'): string => {
+    const verdict = shell(command, kind, shellName);
+    return verdict.allow ? 'allowed' : verdict.reason;
+  };
+
+  it('says which value to quote', () => {
+    expect(reasonOf('git -C $D status', 'builder')).toContain('$D isn\'t quoted, so it can become several words');
+    expect(reasonOf('git -C $D status', 'builder')).toContain('Put double quotes around it ("$D") instead.');
+    expect(reasonOf('gh api repos/$OWNER/$REPO/pulls', 'tester')).toContain('Put double quotes around each ("$OWNER", "$REPO") instead.');
+    expect(reasonOf('git commit -m $MSG', 'builder')).toContain('Put double quotes around it ("$MSG") instead, or put file and ref names after --.');
+  });
+
+  // Each value the denial names, replaced by the form it gives.
+  it.each([
+    ['git -C $D status', 'bash'], ['git --git-dir=$D/.git --work-tree=$D status', 'bash'], ['gh api repos/$OWNER/$REPO/pulls --jq $FILTER', 'bash'],
+    ['gh api repos/o/r/pulls/88/reviews --jq \'.[] | select(.user.login=="\'$ME\'")\'', 'bash'],
+    ['gh api repos/o/r/pulls --jq \'.[] as $x | select($x.head.ref=="\'$BRANCH\'")\'', 'bash'],
+    ['gh api x --jq \'.check_runs[] | select(.conclusion=="failure" and .head_sha=="\'$SHA\'") | .name\'', 'bash'],
+    ['gh api repos/kingpeti/VisualFactory/commits/$HEAD_SHA/check-runs?per_page=100&filter=latest'.replace('&', '%26'), 'bash'],
+    ['git commit -m \'fix: "\'$NAME\'" is kept\'', 'bash'], ['git clone $URL $DIR', 'bash'], ['gh api repos/o/r/commits/$(git rev-parse HEAD)', 'bash'],
+    ['git push origin \x60git rev-parse HEAD\x60:refs/heads/x', 'bash'], ['timeout $T git status', 'bash'], ['env A=$X B=$Y gh pr view 7', 'bash'],
+    ['gh pr -R $R view 7', 'bash'], ['$dir = Get-Location; git -C $dir status', 'powershell'], ['git -C (Get-Location) status', 'powershell'],
+    ['git -C $repo.Path status', 'powershell'], ['$n = ls; gh api $n', 'powershell'],
+  ] as const)('allows what its denial suggests: %s', (command, shellName) => {
+    const [, names, forms] = /^Office rule: (.*?) (?:isn't|aren't) quoted.*\((".*")\) instead/s.exec(reasonOf(command, 'builder', shellName)) ?? [];
+    expect(names).toBeDefined();
+    const quoted = forms.split(', ');
+    const start = command.search(/\b(?:git|gh|timeout|env) /);
+    const followed = names.split(', ').reduce((line, name, index) => line.replaceAll(name, () => quoted[index]), command.slice(start));
+    expect(shell(command.slice(0, start) + followed, 'builder', shellName), followed).toEqual({ allow: true });
+  });
+
+  it('gives a way out that works where quotes do not', () => {
+    for (const [command, shellName] of [
+      ['git -C "$@" status', 'bash'], ['git -C @dirs status', 'powershell'], ['cmd /c "for %i in (a b) do git -C %i status"', 'powershell'],
+      ['ls | xargs git commit -m x', 'bash'], ['git push origin HEAD "--no-$X"', 'bash'], ['git "--$X" status', 'bash'],
+    ] as const) {
+      expect(reasonOf(command, 'builder', shellName)).toMatch(/Write the (?:words|option) out instead/);
+      expect(reasonOf(command, 'builder', shellName)).not.toContain('Quote it');
+    }
+  });
+
+  it('allows what its denials suggest', () => {
+    for (const command of [
+      'git -C "$D" status', 'git --git-dir="$D" status', 'gh api "repos/o/r/pulls/$N"', 'git commit -m "$MSG"',
+      'git commit -m x -- $FILES', 'git push origin -- $BRANCH', 'ls | xargs git commit -m x --', 'gh pr -R "$R" view 7',
+      'env "A=$X" git commit -m x', 'timeout "$T" git status',
+    ]) expect(shell(command, 'builder'), command).toEqual({ allow: true });
+    for (const command of ['git -C "$dir" status', 'git -C "$(Get-Location)" status', 'git -C "$($repo.Path)" status']) {
+      expect(shell(command, 'builder', 'powershell'), command).toEqual({ allow: true });
+    }
+  });
+
+  it('names a long value by its start', () => {
+    const reason = reasonOf(`git commit -m $(printf '%s' '${'x'.repeat(500)}')`, 'builder');
+    expect(reason).toContain("$(printf '%s' 'xxx");
+    expect(reason.length).toBeLessThan(400);
+  });
+
+  it('keeps the rule a command is refused by anyway', () => {
+    expect(shell('git push origin $B', 'tester')).toMatchObject({ rule: 'tester' });
+    expect(shell('git -C $D push origin main', 'builder')).toMatchObject({ rule: 'R1' });
+    expect(shell('git -C $D status', 'read-only')).toMatchObject({ rule: 'read-only' });
+    expect(shell('gh $GROUP merge 7', 'builder')).toMatchObject({ rule: 'R5' });
+  });
+});
+
 describe('tester', () => {
   it('merges but does not commit or push', () => {
     expect(shell('git merge origin/main', 'tester').allow).toBe(true);
@@ -482,6 +606,10 @@ describe('GUARDED_COMMAND_SOURCE', () => {
     'Set-Item -Path "Env:$($kv.Key)" -Value $kv.Value; git p', "Start-Process git -Environment @{ PORT = '1'; HOME = 'C:\\x' }",
     "Start-Process git -Environment @{\n  PORT = '1'\n  HOME = 'C:\\x'\n}", "$p = @{ FilePath = 'git'; Environment = @{ HOME = 'x' } }",
     "$env:HOME, $a[0] = 'C:\\x', 0", "$env:HOME, [string[]]$a = 'C:\\x', 0", '$p = start git -Environment $vars -PassThru',
+    // A value cmd pastes into git's options, subcommand or config key.
+    'git config --file %V% x', 'git config --% --file %V% x', 'cmd /c "git config --global %K% x"', 'git config set --file=%V% x',
+    'git config core.%K% x', 'git -C %D% status', 'git --git-dir=%D% log', 'git --no-pager -C x %ARGS%', 'C:\\git\\bin\\git.exe --% %ARGS%',
+    'git -C a config -f b --type path %K:~0,4% x', 'cd x && "git" -C %D:a=b% status',
     "New-Item -Path Env: `\n  -Name HOME -Value C:\\x", 'set/aHOME=5& git p',
   ])('matches %s', (line) => {
     expect(guarded.test(line)).toBe(true);
@@ -531,6 +659,10 @@ describe('GUARDED_COMMAND_SOURCE', () => {
     "Get-ChildItem $env:APPDATA, $env:LOCALAPPDATA -Include *.json | Select-Object FullName, @{n='KB';e={1}}",
     'source .env && npm start & echo -en $BANNER', 'source .env && $CURL -c /tmp/cj -b /tmp/cj -s -S -f -L -X POST -o /tmp/o http://localhost:4399/a',
     'source .env && read -r line < home.md', "bash <<< 'npm test'",
+    // A pasted value elsewhere, and % that names no variable.
+    'cd %DIR% && git status', 'git add %F%', 'git checkout %B%', 'git config user.name %N%', 'git config --global --type path user.name %N%',
+    'source .env && git log --format=%h%x09%s', 'git --no-pager log --% --format=%h%x09%s', 'git config --get format.pretty; echo %h%x09%s',
+    'source .env && git -C "$dir" status; date +%Y%m%d', 'digit -C %D% x', 'legit.sh --dir %D%', '%GIT% -C x status',
   ])('passes %s', (line) => {
     expect(guarded.test(line)).toBe(false);
   });
@@ -549,6 +681,7 @@ describe('GUARDED_COMMAND_SOURCE', () => {
       'unset "a ', 'env -C "x ', '-en @', '.Environment[', '{a,', ')a=1 ', '$(id) ', '-u x ', '2>&1 ', 'a=1\\;', 'a=1\\\\;', '\\',
       'read x\\ ', ";A='\"\\'\"", '\\\n', ' \\\n', '((', 'let ', 'bash -x ', 'env -S', 'start -en ', 'ni env: ', '${ ', "$'",
       '/c /c +sh ', ',`ni', ' env\\\n', 'let a ', ' -Environment @{ a; ', 'env 2>a ', 'read <a b ', '$env:A, $b', '\\set/a', '$set/a',
+      'git ', 'git -C ', ' -C', 'git -C x ', 'git config -f ', 'git config -f x ', 'git -x%', 'git %a', '% git -C %', 'git config --file=% ', 'GIT_TERMINAL_PROMPT ', 'GIT_TERMINAL_PROMPT= ', 'GCM_INTERACTIVE="never', 'git\\\n -a ',
     ]) {
       guarded.test(`eval : ; echo${unit.repeat(UNREADABLE_LINE_LIMIT)}`.slice(0, UNREADABLE_LINE_LIMIT - 1));
     }

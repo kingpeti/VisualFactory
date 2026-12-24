@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { checkRunOf, jsonLines, readTwice } from './github.ts';
+import { checkRunOf, jsonLines, ownIssues, readTwice } from './github.ts';
 
 describe('jsonLines', () => {
   it('keeps a path with a newline in it whole', () => {
@@ -33,6 +33,14 @@ describe('readTwice', () => {
     };
     await expect(readTwice(read, 0)).rejects.toThrow('failure 2');
     expect(calls).toBe(2);
+  });
+});
+
+describe('ownIssues', () => {
+  it("leaves out issues of other repositories, whose numbers are other issues' here", () => {
+    const issue = (repository: string, number: number) => ({ number, url: `https://github.com/${repository}/issues/${number}` });
+    expect(ownIssues('https://github.com/acme/app/pull/7', [issue('acme/app', 12), issue('acme/lib', 5), issue('acme/app-two', 6)])).toEqual([12]);
+    expect(ownIssues('https://github.com/acme/app/pull/7', null)).toEqual([]);
   });
 });
 

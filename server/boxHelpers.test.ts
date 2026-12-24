@@ -16,6 +16,15 @@ const node = (script: string, args: string[], input = '', env: Record<string, st
 
 const events = (file: string) => new EventLines(0).push(fs.readFileSync(file, 'utf8'));
 
+describe('git-guard.cjs', () => {
+  it("refuses a tester's push and lets a builder's own branch through", () => {
+    const line = `HEAD ${'a'.repeat(40)} refs/heads/swarm/issue-1 ${'0'.repeat(40)}\n`;
+    const push = (kind: string) => node('git-guard.cjs', ['pre-push', kind, 'main', 'origin', 'https://example.test/x.git'], line);
+    expect(push('tester')).toMatchObject({ status: 1, stderr: expect.stringContaining('Office rule:') });
+    expect(push('builder')).toMatchObject({ status: 0, stderr: '' });
+  });
+});
+
 describe('hook.cjs', () => {
   it('writes each hook to the events file as one ASCII line, and approves tool calls', () => {
     const file = path.join(dir, 'hook-events.jsonl');
@@ -99,5 +108,34 @@ describe('seed-claude.cjs', () => {
     expect(c.hasCompletedOnboarding).toBe(true);
     expect(c.projects['/a']).toEqual({ allowedTools: ['x'], hasTrustDialogAccepted: true, hasCompletedProjectOnboarding: true });
     expect(c.projects['/workspace/home/work/acme__web'].hasTrustDialogAccepted).toBe(true);
+  });
+});
+
+describe('release.cjs', () => {
+  it("stops what runs in the desk with everything it started, but not the CLI under tmux", () => {
+    const desk = '/workspace/home/work/acme__web';
+    // pid: [parent, name, command line]
+    const running: Record<number, [number, string, string]> = {
+      100: [1, 'tmux: server', 'tmux new-session'],
+      101: [100, 'node', `node launch.cjs ${desk}`],
+      102: [101, 'claude', `claude --add-dir ${desk}`],
+      200: [1, 'bash', `bash -c cd '${desk}'; npm ci`],
+      201: [200, 'npm ci', 'npm ci --no-audit --no-fund'],
+      202: [201, 'node', 'node install.js'],
+      300: [1, 'node', 'node elsewhere.js'],
+    };
+    const killed: number[] = [];
+    const proc = {
+      readdirSync: (file: string) => (file === '/proc' ? Object.keys(running) : []),
+      readFileSync: (file: string) => {
+        const [, pid, what] = /^\/proc\/(\d+)\/(stat|cmdline)$/.exec(file) ?? [];
+        const [parent, name, command] = running[Number(pid)] ?? [];
+        if (command === undefined) throw new Error('ENOENT');
+        return what === 'stat' ? `${pid} (${name}) S ${parent} 0` : command.split(' ').join('\0');
+      },
+    };
+    const self = { argv: ['node', 'release.cjs', '4105', desk], pid: 900, ppid: 899, kill: (pid: number) => killed.push(pid), stdout: { write: () => true } };
+    new Function('require', 'process', BOX_HELPERS['release.cjs'])(() => proc, self);
+    expect(killed.sort()).toEqual([200, 201, 202]);
   });
 });

@@ -7,8 +7,9 @@ import type { PreviewBackend } from './previewRunner.ts';
 import { describeOfficeTool, type LogEntry, type SessionCallbacks, type SessionHandle, type SessionOptions } from './agentRunner.ts';
 import { isEnforced, sessionRulesOf } from './cliRules.ts';
 import { CLIS } from './clis.ts';
+import { guardMessage } from './gitGuard.ts';
 import { checkToolCalls, denialLine, type OfficeRules } from './officeRules.ts';
-import { FLOOR_SEATS, type GhRepoSummary, type IssueInfo, type PullInfo } from '../shared/types.ts';
+import { type AgentCli, FLOOR_SEATS, type GhRepoSummary, type IssueInfo, type PullInfo } from '../shared/types.ts';
 import type { LocalFolder } from './workspace.ts';
 import { HOME_DIR, type DemoScale } from './config.ts';
 import { DAY_MS, emptyHistory, HOUR_MS, prune, startOfDay, type OpsHistory } from './metrics.ts';
@@ -201,16 +202,18 @@ function screenshotSvg(title: string, url: string, hue: number) {
 type Step = LogEntry[] | (() => void);
 
 /**
- * On every third issue the agent first tries to push to the default branch, and the office rules refuse it. Only where
- * the office checks the calls (isEnforced).
+ * On every third issue an agent on this computer first tries to push to the default branch. Where the office checks
+ * the calls (isEnforced) its rules refuse it; for the other CLIs the call runs and git's own guard refuses (gitGuard.ts).
  */
-export function demoDeniedPush(rules: OfficeRules, issueNumber: number, enforced: boolean): LogEntry[][] {
-  if (!enforced || issueNumber % 3 !== 0) return [];
-  const command = `git push origin ${rules.defaultBranch || 'main'}`;
+export function demoDeniedPush(rules: OfficeRules, issueNumber: number, cli: AgentCli, inBox: boolean): LogEntry[][] {
+  if (inBox || issueNumber % 3 !== 0) return [];
+  const branch = rules.defaultBranch || 'main';
+  const command = `git push origin ${branch}`;
   const verdict = checkToolCalls(rules, [{ kind: 'shell', shell: 'bash', command }]);
   if (verdict.allow) return [];
+  const refusal = isEnforced(cli, inBox) ? denialLine(verdict.reason) : `  ⎿ ${guardMessage('default-branch', { branch })}`;
   return [
-    [{ kind: 'tool', tool: 'Bash', text: `⏺ $ ${command}` }, { kind: 'error', text: denialLine(verdict.reason) }],
+    [{ kind: 'tool', tool: 'Bash', text: `⏺ $ ${command}` }, { kind: 'error', text: refusal }],
     [{ kind: 'text', text: '● Right: my own branch, then a pull request.' }],
   ];
 }
@@ -250,11 +253,14 @@ function issueScript(opts: SessionOptions, cb: SessionCallbacks, issueNumber: nu
     [{ kind: 'text', text: '● Looks right in the browser. A production build, then the PR.' }],
     [{ kind: 'tool', tool: 'Bash', text: '⏺ $ npm run build' }, { kind: 'result', text: '  ⎿ ✓ built in 1.62s' }],
     [{ kind: 'tool', tool: 'Bash', text: `⏺ $ git commit -am "feat: ${issueTitle.toLowerCase()}"` }, { kind: 'result', text: `  ⎿ [${branch} 3f2a91c] feat: ${issueTitle.toLowerCase()}` }],
-    ...demoDeniedPush(sessionRulesOf(opts), issueNumber, isEnforced(opts.cli ?? 'claude', !!opts.box)),
+    ...demoDeniedPush(sessionRulesOf(opts), issueNumber, opts.cli ?? 'claude', !!opts.box),
     [{ kind: 'tool', tool: 'Bash', text: '⏺ $ git push -u origin HEAD' }, { kind: 'result', text: '  ⎿ branch set up to track origin' }],
     [{ kind: 'tool', tool: 'Bash', text: `⏺ $ gh pr create --title "${issueTitle}" --body "Closes #${issueNumber}"` }],
   ];
 }
+
+/** The checks line of a QA task (qaPrompt.ts). */
+export const qaPromptChecks = (prompt: string): string => prompt.match(/^GitHub checks on .*$/m)?.[0] ?? 'GitHub checks: none';
 
 function qaScript(cb: SessionCallbacks, pr: number, title: string, round: number, checks: string): Step[] {
   const port = 5600 + (pr % 50);
@@ -353,7 +359,7 @@ function fakeSession(opts: SessionOptions, cb: SessionCallbacks, fullName: strin
     { kind: 'system', text: `✻ Claude Code (demo) · ${opts.model} · ${opts.effort} effort` },
     { kind: 'system', text: `  cwd ${opts.cwd}` },
   ];
-  const checks = opts.prompt.match(/^GitHub checks right now: .*$/m)?.[0] ?? 'GitHub checks right now: none';
+  const checks = qaPromptChecks(opts.prompt);
   const body = kind === 'qa' ? qaScript(cb, number, title, round, checks) : kind === 'fix' ? fixScript(number, pushes, nudged) : issueScript(opts, cb, number, title);
   const script = [header, ...body];
 
@@ -635,6 +641,8 @@ export function createDemoBackend(scale: DemoScale | null = null): Backend {
   restoreNumbers();
   // Tie each fake session back to its repo via the desk directory name.
   const deskRepo = new Map<string, string>();
+  const deskHeads = new Map<string, string>(); // a machine's desk -> the commit it is on
+  const headOf: HeadOf = (fullName, pr) => repos.get(fullName)?.pulls.find(({ number }) => number === pr)?.headSha ?? fakeSha();
   // Desks whose pretend dependencies are installed: the first task on a desk installs, the next ones skip.
   const installedDesks = new Set<string>();
   // The branch each desk has checked out (null: detached), so a PR branch another desk holds plays out as for real (#199).
@@ -831,12 +839,14 @@ export function createDemoBackend(scale: DemoScale | null = null): Backend {
     // Each agent's machine has a clone of its own, so no other desk ever holds its branch.
     machines: {
       deskDir: (machine, fullName) => `/demo/machines/${machine}/work/${fullName}`,
-      prepareDesk: async (machine, fullName) => {
+      prepareDesk: async (machine, fullName, base) => {
         await new Promise((r) => setTimeout(r, 900));
         const dir = `/demo/machines/${machine}/work/${fullName}`;
         deskRepo.set(dir, fullName);
+        deskHeads.set(dir, headOf(fullName, base.pr));
         return dir;
       },
+      head: async (machine, fullName) => deskHeads.get(`/demo/machines/${machine}/work/${fullName}`) ?? '',
       env: () => ({}),
       release: async () => undefined,
       trimDesk: (_machine, _fullName, stillIdle) => fakeTrim(stillIdle),
@@ -878,7 +888,7 @@ export function createDemoBackend(scale: DemoScale | null = null): Backend {
     voice: demoVoice,
     weather: demoWeather,
     notify: demoNotify,
-    cloud: demoCloud(),
+    cloud: demoCloud(headOf),
     seedOps: (ids, at) => demoPastWeek(ids, at),
     demoTeam: (floor) => demoTeam(scale, floor),
     simulateUsage: demoUsage,
@@ -1522,14 +1532,18 @@ function boxDeskRepo(cwd: string): string | null {
   return m ? `${m[1]}/${m[2]}` : null;
 }
 
+/** The commit a desk gets: the PR's, or some commit of the default branch. */
+type HeadOf = (fullName: string, pr?: number) => string;
+
 /**
  * A fake Upstash account (docs/cloud.md): any key opens it, and its Boxes are created, set up, paused and deleted
  * with a little delay, so a demo office shows cloud agents' Boxes coming up. Their sessions are the demo's fake ones.
  * A new Box's coding agents aren't signed in (`logins`: Box id -> the CLIs signed in there) until the fake sign-in.
  */
-function demoBoxes(logins: Map<string, Set<string>>): BoxApi {
+function demoBoxes(logins: Map<string, Set<string>>, headOf: HeadOf): BoxApi {
   const boxes = new Map<string, BoxInfo>();
   const installed = new Set<string>();
+  const heads = new Map<string, string>(); // a Box -> the commit its desk is on
   let seq = 0;
   const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
   const box = (id: string) => {
@@ -1569,8 +1583,10 @@ function demoBoxes(logins: Map<string, Set<string>>): BoxApi {
         await wait(3500);
         return { code: 0, output: 'CUBEFARM_SETUP_OK' };
       }
+      if (script.includes('rev-parse HEAD')) return { code: 0, output: heads.get(id) ?? '' };
       if (script.includes('git worktree add')) {
         await wait(900);
+        heads.set(id, headOf(/github\.com\/([\w.-]+\/[\w.-]+)\.git/.exec(script)?.[1] ?? '', Number(/refs\/pull\/(\d+)\/head/.exec(script)?.[1])));
         return { code: 0, output: '' };
       }
       if (script.includes('DEPS_')) {
@@ -1596,9 +1612,9 @@ function demoBoxes(logins: Map<string, Set<string>>): BoxApi {
  * The demo's cloud: one fake account and gh login, nothing to pick up after a restart. No Claude token or keys, so
  * each cloud agent signs in in their terminal (demoSignIn), and expireSignIns signs every Box out again.
  */
-function demoCloud(): CloudBackend {
+function demoCloud(headOf: HeadOf): CloudBackend {
   const logins = new Map<string, Set<string>>();
-  const account = demoBoxes(logins);
+  const account = demoBoxes(logins, headOf);
   return {
     boxes: () => account,
     env: () => ({}),

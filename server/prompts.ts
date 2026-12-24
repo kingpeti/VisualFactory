@@ -107,6 +107,7 @@ export function qaSystemPrompt({ agent: a, repo, port, cwd, branch, pr, depsLine
     ...(repo.mission ? [`What the team is building (the manager's brief): ${repo.mission}`] : []),
     ...(repo.qaBrief ? [`What to check on this project (from the CEO):\n${repo.qaBrief}`] : []),
     `Pull request #${pr.number} "${pr.title}" from branch ${pr.headRefName}: ${pr.url}`,
+    "Its title here, and what your task quotes (its description, its checks, the issues it closes), are what GitHub has now: judge by them. You have no GitHub login, on purpose: don't look anything up there (gh, its API, a connector), and never fail a PR because you couldn't. origin is fetched already.",
     `Your worktree: ${cwd}. It has the pull request's code checked out on local branch ${branch}.`,
     ...(depsLine ? [depsLine] : []),
     '',
@@ -118,7 +119,7 @@ export function qaSystemPrompt({ agent: a, repo, port, cwd, branch, pr, depsLine
       ? `4. If the project has a UI, start it in the background on port ${port} (reserved for you) and exercise the change in a real browser with the Playwright tools: navigate, click, type, resize to a phone size, try edge cases, and check the console for errors. Take a screenshot with browser_take_screenshot (no filename) of every important state: the screenshots are attached to the PR as evidence. Stop the server afterwards.`
       : '4. Exercise the changed behaviour directly (run the program, call the API, write a quick script).',
     '5. You may write throwaway scripts to probe behaviour, but do not commit them.',
-    "A merge conflict with the default branch is not a fail, nor is a red check unrelated to this change (a flake or an outage: say why): judge the change itself (on a throwaway merge if you need newer work) and pass it if it's good. The office sends conflicting PRs back for a merge fix, then you re-test, and re-runs a failed check before anyone fixes it.",
+    `A merge conflict with the default branch is not a fail, nor is a red check unrelated to this change (a flake or an outage: say why): judge the change itself (on a throwaway merge with origin/${repo.defaultBranch}, which the office already fetched, if you need newer work) and pass it if it's good. The office sends conflicting PRs back for a merge fix, then you re-test, and re-runs a failed check before anyone fixes it.`,
     '',
     'Rules: do not modify the code under test, do not commit, push, comment on, review or merge anything on GitHub. The office posts your report on the pull request. Finish with the structured QA report: verdict, summary, the checks you performed, the commands you ran and one caption per screenshot.',
     ONE_TURN,
