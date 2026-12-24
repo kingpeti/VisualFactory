@@ -34,7 +34,7 @@ import { boxGitGuardEnv, gitGuardMark, gitGuardProblem, hasGitGuard, localGitGua
 import { debugLog } from './log.ts';
 import { denialLine, officeRulesSchema, type OfficeRules } from './officeRules.ts';
 import type { AgentTerminal } from './terminal.ts';
-import type { AgentCli } from '../shared/types.ts';
+import type { AgentCli, AgentRole } from '../shared/types.ts';
 
 // One agent session as the real CLI in a pseudo-terminal: the same contract as the Agent SDK runner (log lines, the
 // current tool, the final text, finished), so the rest of the office doesn't care which runtime an agent uses.
@@ -522,6 +522,14 @@ export function resumableSession(b: Record<string, unknown>, exists: (file: stri
 /** Claude Code was told to resume a conversation that isn't on disk (it says so and exits 1). */
 export const lostConversation = (screen: string) => /No conversation found with session ID/i.test(screen);
 
+/**
+ * Where a prompt too long for the command line goes. The CEO's is in their own folder, which their read_file tool can
+ * reach, under a name of its own: the session folder's holds the token of the office's endpoints.
+ */
+export function promptFile(role: AgentRole, cwd: string, sessionDir: string, pathApi: Pick<typeof path, 'join'>): string {
+  return role === 'ceo' ? pathApi.join(cwd, `task-${crypto.randomUUID()}.md`) : pathApi.join(sessionDir, 'task.md');
+}
+
 export function startCliSession(opts: SessionOptions, callbacks: SessionCallbacks): SessionHandle {
   const term = opts.terminal!;
   // A follow-up to the session a CLI is still waiting in picks that CLI up again, and so does an office that restarted
@@ -567,6 +575,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
   const nudged = new Set<string>();
   let trustKeys = 0; // keys pressed on a folder-trust question (a few at most)
   let trustedAt = 0;
+  let ceoTask: string | null = null; // their long prompt's file (promptFile)
 
   const cb: SessionCallbacks = { ...callbacks };
   const log = (entries: LogEntry[]) => entries.length && cb.log(entries);
@@ -616,6 +625,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
     clearInterval(shotTimer);
     collectShots(true);
     if (term.onInput === watchKeys) term.onInput = null;
+    if (ceoTask) fs.rm(ceoTask, { force: true, maxRetries: 3 }, () => undefined);
     const ending = live;
     const close = () => {
       if (ending && lives.get(term) === ending) {
@@ -896,7 +906,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
   const keeper = box ? null : keeperHookUrl();
   const events = `${dir}/events.jsonl`;
   const hookUrl = box ? events : `${keeper ?? officeUrl}/api/hooks/${token}`;
-  const p = box ? path.posix : path;
+  const pathApi = box ? path.posix : path;
   // The browser for a session. Its snapshots and unnamed screenshots go to the session's folder, not the worktree. In a
   // Box, Playwright attaches to the Box's own Chromium.
   const browser = !opts.browserTesting ? null : box ? (box.browser ? { command: `${BOX_CLI_BIN}/playwright-mcp`, args: ['--cdp-endpoint', BOX_CDP, '--output-dir', `${dir}/browser`] } : null) : playwrightMcp(path.join(dir, 'browser'));
@@ -908,6 +918,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
   if (opts.outputSchema) {
     prompt += `\n\nWhen you are done, end your final message with your report as one JSON object in a \`\`\`json block, matching this JSON schema:\n${JSON.stringify(opts.outputSchema)}`;
   }
+  const office = opts.office && !box ? { url: `${officeUrl}/api/mcp/${token}` } : null;
   let files: { settings: string; mcp: string | null; system: string };
   const boxFiles: [string, string][] = []; // written into the Box when the CLI starts
   const put = (file: string, text: string) => (box ? boxFiles.push([file, text]) : fs.writeFileSync(file, text));
@@ -930,13 +941,17 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
     };
     const servers: Record<string, unknown> = {};
     if (browser) servers.playwright = browser;
-    if (opts.office && !box) servers.office = { type: 'http', url: `${officeUrl}/api/mcp/${token}` };
-    files = { settings: p.join(dir, 'settings.json'), mcp: Object.keys(servers).length ? p.join(dir, 'mcp.json') : null, system: p.join(dir, 'instructions.md') };
+    if (office) servers.office = { type: 'http', ...office };
+    files = { settings: pathApi.join(dir, 'settings.json'), mcp: Object.keys(servers).length ? pathApi.join(dir, 'mcp.json') : null, system: pathApi.join(dir, 'instructions.md') };
     put(files.settings, JSON.stringify(settings, null, 2));
     if (files.mcp) put(files.mcp, JSON.stringify({ mcpServers: servers }, null, 2));
     put(files.system, opts.systemAppend);
     if (prompt.length > INLINE_PROMPT_MAX) {
-      const file = p.join(dir, 'task.md');
+      const file = promptFile(opts.role, opts.cwd, dir, pathApi);
+      if (opts.role === 'ceo') {
+        ceoTask = file;
+        debugLog('ceo', 'long prompt in the CEO folder', { chars: prompt.length });
+      }
       put(file, prompt);
       prompt = `Your task is in ${file}. Read all of it first, then do what it says.`;
     }
@@ -962,6 +977,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
     codexHook: box ? `${BOX_BIN}/codex-hook.cjs` : path.join(BIN_DIR, 'codex-hook.cjs'),
     plugin: box ? '' : pathToFileURL(path.join(BIN_DIR, 'opencode-plugin.mjs')).href,
     browser,
+    office,
     ...(box ? { node: 'node', posix: true } : {}),
     rules,
   });
@@ -1023,7 +1039,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
         // A cloud agent's CLI is signed in through the office's own sign-in, which then starts the task again.
         if (box) return finish({ ok: false, text: '', errors: [`${label} isn't signed in in their cloud machine.`], signedOut: true });
         log([{ kind: 'error', text: `⚠ ${label} needs you to sign in: open the terminal and sign in there, or run "${cli}" in a terminal of your own.` }]);
-      } else if (!nudged.has('setup') && !trustKey(screen) && Date.now() - trustedAt > 5000 && /Choose the text style|Press Enter to continue|Bypass Permissions mode|Settings Error/i.test(screen)) {
+      } else if (!nudged.has('setup') && !trustKey(screen) && Date.now() - trustedAt > 5000 && /Choose the text style|Press Enter to continue|Bypass Permissions mode|Settings Error|Codex agent sandbox|Use existing model/i.test(screen)) {
         // First-run screens only the manager should answer: the CLI waits for them in the terminal.
         nudged.add('setup');
         log([{ kind: 'error', text: `⚠ ${label} is waiting on a setup screen: open the terminal to answer it.` }]);

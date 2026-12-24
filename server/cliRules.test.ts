@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { HookCallback } from '@anthropic-ai/claude-agent-sdk';
 import { describe, expect, it, vi } from 'vitest';
-import { CLAUDE_ALLOW, claudeAddDirs, claudeCanUseTool, claudeDenyRules, claudeHooks, claudeGuard, claudeRuleSettings, claudeSdkOptions, claudeToolCalls, noDecisionAnswer, sessionRulesOf, staticShellDenials } from './cliRules.ts';
+import { CLAUDE_ALLOW, CLAUDE_CEO_DENIED_TOOLS, claudeAddDirs, claudeCanUseTool, claudeDenyRules, claudeHooks, claudeGuard, claudeRuleSettings, claudeSdkOptions, claudeToolCalls, codexCeoArgs, noDecisionAnswer, sessionRulesOf, staticShellDenials } from './cliRules.ts';
 import { checkToolCalls, officeRulesSchema, sessionRules, type OfficeRules, type RulesKind } from './officeRules.ts';
 import { OFFICE_RULE_SAMPLES } from './officeRules.samples.ts';
 
@@ -13,7 +13,6 @@ const rulesOf = (kind: RulesKind, overrides: Partial<OfficeRules> = {}): OfficeR
   workDir: '/work/app',
   writable: kind === 'builder' || kind === 'tester' ? ['/tmp/machine'] : [],
   readOnlyDirs: ['/srv/linked'],
-  notesFile: kind === 'ceo' ? '/work/app/NOTES.md' : null,
   ...overrides,
 });
 
@@ -46,6 +45,25 @@ describe('claudeToolCalls', () => {
     for (const input of [{}, { command: 7, file_path: ['a.ts'], notebook_path: null }]) {
       expect(checkToolCalls(rulesOf('builder'), claudeToolCalls(tool, input), 'linux')).toMatchObject({ allow: false, rule: 'unreadable' });
     }
+  });
+});
+
+describe('the read-only CEO', () => {
+  it("goes without Claude Code's tools the rules would refuse whatever they are given", () => {
+    expect(CLAUDE_CEO_DENIED_TOOLS).toEqual(['Bash', 'PowerShell', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
+    for (const tool of CLAUDE_CEO_DENIED_TOOLS) {
+      const input = { command: 'ls', file_path: '/work/app/NOTES.md', notebook_path: '/work/app/a.ipynb' };
+      expect(claudeGuard(rulesOf('ceo'), preToolUse(tool, input), 'linux').denied).toMatchObject({ rule: 'ceo' });
+    }
+    for (const tool of ['Read', 'Glob', 'Grep', 'mcp__office__save_notes']) expect(claudeGuard(rulesOf('ceo'), preToolUse(tool, {}), 'linux').denied).toBeNull();
+  });
+
+  it('has no shell, no subagents, nothing to write and nobody to ask on Codex', () => {
+    const args = codexCeoArgs(false).join(' ');
+    for (const flag of ['features.shell_tool=false', 'agents.enabled=false', 'features.multi_agent=false', 'features.apps=false']) expect(args).toContain(`-c ${flag}`);
+    expect(args).toContain('--sandbox read-only --ask-for-approval never');
+    expect(args).not.toContain('windows.sandbox');
+    expect(codexCeoArgs(true).join(' ')).toContain('-c windows.sandbox="unelevated" --sandbox read-only');
   });
 });
 

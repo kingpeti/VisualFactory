@@ -181,7 +181,8 @@ describe('an office with OpenCode 1', () => {
     close = async () => {
       let closed = false;
       void office.shutdown().finally(() => (closed = true));
-      for (const deadline = performance.now() + 5_000; !closed && performance.now() < deadline; ) await vi.advanceTimersByTimeAsync(100);
+      for (const deadline = performance.now() + 15_000; !closed && performance.now() < deadline; ) await vi.advanceTimersByTimeAsync(100);
+      if (!closed) throw new Error('the office before is still writing its state'); // which the next one would start from
       vi.clearAllTimers();
     };
   };
@@ -228,12 +229,13 @@ describe('an office with OpenCode 1', () => {
   });
 
   it("begins a new session where the last one was OpenCode's", () => {
-    const office = swarm as unknown as { sessionRuntime(agent: object, resume: string): { cli: AgentCli; resumeSessionId?: string }; state: { agents: { id: string }[] }; clis: CliView[] };
+    const office = swarm as unknown as { sessionRuntime(agent: object, resume: string, mode: 'carry-on' | null): { how: { cli: AgentCli; resumeSessionId?: string } }; state: { agents: { id: string }[] }; clis: CliView[] };
     const { sessionRuntime, state, clis } = office;
     const agent = state.agents.find(({ id }) => id === floor().agent.id);
-    const resumed = (sessionCli: AgentCli) => sessionRuntime.call(swarm, { ...agent, cli: 'claude', sessionCli }, 'ses_1');
+    const resumed = (sessionCli: AgentCli, mode: 'carry-on' | null = 'carry-on') => sessionRuntime.call(swarm, { ...agent, cli: 'claude', sessionCli }, 'ses_1', mode).how;
     expect(resumed('opencode')).toMatchObject({ cli: 'claude', resumeSessionId: undefined });
     expect(resumed('codex')).toMatchObject({ cli: 'codex', resumeSessionId: 'ses_1' }); // it can still go on
+    expect(resumed('codex', null)).toMatchObject({ cli: 'claude', resumeSessionId: undefined }); // but a new task begins with their own
     office.clis = []; // right after a restart, when its version isn't read yet
     expect(resumed('opencode')).toMatchObject({ cli: 'claude', resumeSessionId: undefined });
     office.clis = clis;

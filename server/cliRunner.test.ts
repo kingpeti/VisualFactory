@@ -1,5 +1,6 @@
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { handleHook, idleGuard, lostConversation, resumableSession } from './cliRunner.ts';
+import { handleHook, idleGuard, lostConversation, promptFile, resumableSession } from './cliRunner.ts';
 import { sessionRules } from './officeRules.ts';
 
 describe('resumableSession', () => {
@@ -27,6 +28,24 @@ describe('lostConversation', () => {
 
   it('ignores other screens', () => {
     expect(lostConversation('Claude Code v2.1.280\n❯ ')).toBe(false);
+  });
+});
+
+describe('promptFile', () => {
+  const token = '5a1c0b52-1f7e-4f0a-9f5e-0d2f8f6c1b11';
+
+  it("puts an agent's long prompt with the session's other files", () => {
+    expect(promptFile('agent', 'C:\\desk', `C:\\home\\sessions\\${token}`, path.win32)).toBe(`C:\\home\\sessions\\${token}\\task.md`);
+    expect(promptFile('agent', '/desk', `/home/sessions/${token}`, path.posix)).toBe(`/home/sessions/${token}/task.md`);
+  });
+
+  it("puts the CEO's in their own folder, without the session's token in its name", () => {
+    for (const [cwd, pathApi] of [['C:\\home\\ceo', path.win32], ['/home/ceo', path.posix]] as const) {
+      const file = promptFile('ceo', cwd, pathApi.join(cwd, '..', 'sessions', token), pathApi);
+      expect(pathApi.dirname(file)).toBe(cwd);
+      expect(pathApi.basename(file)).toMatch(/^task-[0-9a-f-]{36}\.md$/);
+      expect(file).not.toContain(token);
+    }
   });
 });
 

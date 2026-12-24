@@ -20,8 +20,6 @@ export interface OfficeRules {
   writable: string[];
   /** Folders nobody writes in, even inside workDir or writable. */
   readOnlyDirs: string[];
-  /** The one file the CEO may write (NOTES.md) until PR 14's save_notes tool replaces it (D2). */
-  notesFile: string | null;
 }
 
 export type ToolCall =
@@ -50,7 +48,7 @@ export function rulesFor(role: AgentRole, task?: AgentTask | null): RulesKind {
   return task === 'qa' ? 'tester' : 'builder';
 }
 
-/** A session's rules: builders and testers may also write in the machine's temp folder; only the CEO keeps notesFile. */
+/** A session's rules: builders and testers may also write in the machine's temp folder. */
 export function sessionRules(options: {
   role: AgentRole;
   task?: AgentTask | null;
@@ -58,7 +56,6 @@ export function sessionRules(options: {
   workDir: string;
   temp: string | null;
   readOnlyDirs: string[];
-  notesFile?: string | null;
 }): OfficeRules {
   const kind = rulesFor(options.role, options.task);
   const writes = kind === 'builder' || kind === 'tester';
@@ -68,7 +65,6 @@ export function sessionRules(options: {
     workDir: options.workDir,
     writable: writes && options.temp ? [options.temp] : [],
     readOnlyDirs: [...options.readOnlyDirs],
-    notesFile: kind === 'ceo' ? options.notesFile ?? null : null,
   };
 }
 
@@ -79,7 +75,6 @@ export const officeRulesSchema = z.object({
   workDir: z.string(),
   writable: z.array(z.string()),
   readOnlyDirs: z.array(z.string()),
-  notesFile: z.string().nullable(),
 }) satisfies z.ZodType<OfficeRules>;
 
 /** The line a denial shows in the agent's terminal, shaped like cliRunner.ts's error lines. */
@@ -374,7 +369,7 @@ export function isInside(target: string, root: string, platform: NodeJS.Platform
 }
 
 /** isInside for paths resolveTarget already made, so a literal `\\?\` name (`cache.`) isn't trimmed a second time. */
-function contains(base: string | null, full: string | null, platform: NodeJS.Platform): boolean {
+export function contains(base: string | null, full: string | null, platform: NodeJS.Platform): boolean {
   if (base === null || full === null) return false;
   const api = pathApi(platform);
   const relative = api.relative(base, full);
@@ -385,14 +380,11 @@ function checkWrite(rules: OfficeRules, target: string, platform: NodeJS.Platfor
   if (rules.kind === 'read-only') {
     return denial('read-only', `read-only sessions change no files (${target}). Describe the change in your reply instead.`);
   }
+  if (rules.kind === 'ceo') {
+    return denial('ceo', `the CEO writes no files (${target}). Use the office tools instead; mcp__office__save_notes keeps your notes.`);
+  }
   if (!target.trim()) return denial('unreadable', 'this call names no file. Say which file to write.');
   const resolved = resolveTarget(target, rules.workDir, platform);
-  if (rules.kind === 'ceo') {
-    const notes = rules.notesFile === null ? null : resolveTarget(rules.notesFile, rules.workDir, platform);
-    if (resolved !== null && resolved === notes) return ALLOW;
-    const only = rules.notesFile === null ? '' : ` except ${rules.notesFile}`;
-    return denial('ceo', `the CEO writes no files${only} (${target}). Use the office tools instead.`);
-  }
   if (resolved === null) {
     return denial('write', `${target} is a home or network path. Write inside your checkout (${rules.workDir}) instead.`);
   }

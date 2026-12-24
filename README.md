@@ -17,7 +17,7 @@ That's it. cubefarm checks your machine, starts the office and opens it in your 
 - **Node.js 22 or newer**: [nodejs.org](https://nodejs.org)
 - **git** (with 2.54 or later, git itself also keeps the agents on this computer from pushing to your default branch on GitHub; an older one works without that)
 - **The GitHub CLI**, signed in: install it from [cli.github.com](https://cli.github.com), then run `gh auth login`
-- **Claude Code, signed in**: it comes with cubefarm, so there's nothing to install. Run `npx cubefarm login` once to sign in with your Claude subscription. It's the default coding agent, and the CEO always runs on it.
+- **Claude Code, signed in**: it comes with cubefarm, so there's nothing to install. Run `npx cubefarm login` once to sign in with your Claude subscription. It's the default coding agent, the CEO's included.
 - **Codex or OpenCode 2** (optional): if you have them installed and signed in, any agent can run them instead (see [Coding agents](#coding-agents)).
 - **Google Chrome**, for agents that test your app in a browser.
 
@@ -46,7 +46,8 @@ Every agent, the CEO included, is the actual coding-agent CLI in a terminal on y
 | --- | --- | --- | --- |
 | Install | comes with cubefarm: `npx cubefarm login` | your own, signed in | your own, signed in: OpenCode 2, 2.4.4 or later (`npm install -g @opencode/cli`) |
 | What the office sees | every step, plus cost and usage | every step, once you trust its hooks | each finished turn |
-| Status | the default; the CEO runs it | experimental | experimental; not working yet (see below) |
+| Status | the default | experimental | experimental; not working yet (see below) |
+| Runs the CEO | yes, the default | yes: pick it on the CEO tab | not yet |
 
 - **OpenCode agents don't work right now.** The office no longer runs OpenCode 1, and can't start OpenCode 2 properly yet: that is the next part of [#19](https://github.com/kingpeti/VisualFactory/issues/19). Until then an OpenCode agent's sessions fail.
 - **OpenCode 1 and 2** are two npm packages with the same command, so remove the first one: `npm uninstall -g opencode-ai`, then `npm install -g @opencode/cli`, and restart the office. It needs `opencode` on its `PATH`: the one inside OpenCode's desktop app isn't, and with a Node version manager such as fnm a global install belongs to one Node version.

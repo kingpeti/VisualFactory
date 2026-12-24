@@ -95,7 +95,7 @@ export function parseRange(q: Record<string, unknown>, now: number): { from: num
 }
 
 /** Writes `data` to `file` through a temp file and a rename; Windows may briefly refuse the rename (EPERM/EBUSY). */
-async function writeAtomic(file: string, data: string) {
+export async function writeAtomic(file: string, data: string) {
   await fs.mkdir(path.dirname(file), { recursive: true });
   const tmp = `${file}.tmp`;
   await fs.writeFile(tmp, data);

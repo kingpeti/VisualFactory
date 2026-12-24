@@ -112,6 +112,30 @@ export function claudeDenyRules(rules: OfficeRules, platform: NodeJS.Platform): 
   ];
 }
 
+// ---------- the CEO, read-only ----------
+
+/** Claude Code's tools the CEO goes without: the shells, and every one that writes a file. */
+export const CLAUDE_CEO_DENIED_TOOLS = ['Bash', 'PowerShell', ...WRITE_TOOLS.keys()];
+
+/**
+ * A Codex CEO's flags: no shell, no subagents, no ChatGPT connectors, and none of Codex's own worktrees, which it makes
+ * whatever the sandbox says. The sandbox refuses the patches its edit tool would still apply, and it can't stop to ask.
+ * On Windows the sandbox is the one that needs no administrator to set it up.
+ */
+export function codexCeoArgs(win: boolean): string[] {
+  return [
+    '-c', 'features.shell_tool=false',
+    '-c', 'agents.enabled=false',
+    '-c', 'features.multi_agent=false', // an older Codex's name for it
+    '-c', 'features.apps=false',
+    '-c', 'mcp_servers.codex_worktrees={command="none",enabled=false}',
+    '-c', 'tool_output_token_limit=25000', // as much as Claude Code takes: it cuts the middle out of a longer answer
+    ...(win ? ['-c', 'windows.sandbox="unelevated"'] : []),
+    '--sandbox', 'read-only',
+    '--ask-for-approval', 'never',
+  ];
+}
+
 // ---------- settings and hooks ----------
 
 /**

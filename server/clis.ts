@@ -2,10 +2,10 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { run } from './exec.ts';
-import { localModel, type LocalProvider } from '../shared/models.ts';
-import type { AgentCli, CliView, EffortLevel } from '../shared/types.ts';
+import { ceoCliOf, localModel, type LocalProvider } from '../shared/models.ts';
+import { CEO_CLIS, type AgentCli, type AgentRole, type CliView, type EffortLevel } from '../shared/types.ts';
 import type { BoxVersions } from './boxScripts.ts';
-import { claudeAddDirs } from './cliRules.ts';
+import { CLAUDE_CEO_DENIED_TOOLS, claudeAddDirs, codexCeoArgs } from './cliRules.ts';
 import type { OfficeRules } from './officeRules.ts';
 import { parseVersion, versionAtLeast } from './versions.ts';
 
@@ -178,6 +178,33 @@ export function cliProblem(clis: CliView[], id: AgentCli): string | null {
   return found?.installed ? (found.problem ?? null) : `${cliLabel(id)} isn't installed on this computer.`;
 }
 
+/**
+ * What an agent's next session runs. Only the CLI that made a conversation can resume it, so after a change of coding
+ * agent they begin a new one with their pick (`dropped`: whose the last one was). `keep` stays with that CLI instead:
+ * it is still running, or the prompt means nothing outside its conversation. Without a terminal it is always Claude Code.
+ */
+export function nextSession(
+  agent: { role: AgentRole; cli: AgentCli | ''; sessionCli: AgentCli | null },
+  defaultCli: AgentCli,
+  inTerminal: boolean,
+  resume: string | undefined,
+  keep: boolean,
+): { cli: AgentCli; resume?: string; dropped: AgentCli | null } {
+  const picked = agent.role === 'ceo' ? ceoCliOf(agent.cli) : agent.cli || defaultCli;
+  const cli = !inTerminal ? 'claude' : keep && agent.sessionCli ? agent.sessionCli : picked;
+  if (resume && agent.sessionCli && agent.sessionCli !== cli) return { cli, dropped: agent.sessionCli };
+  return { cli, resume, dropped: null };
+}
+
+/** The coding agent picked for the CEO ('': the usual one), or why it can't be; `problemOf` says why a CLI can't start here. */
+export function ceoCliChoice(value: string, problemOf: (cli: AgentCli) => string | null): { cli: AgentCli } | { refusal: string } {
+  if (value === 'opencode') return { refusal: 'The CEO can run Claude Code or Codex; OpenCode comes with OpenCode 2 support.' };
+  const cli = CEO_CLIS.find((option) => option === (value || 'claude'));
+  if (!cli) return { refusal: `Unknown coding agent: ${value}.` };
+  const problem = problemOf(cli);
+  return problem ? { refusal: problem } : { cli };
+}
+
 // ---------- starting one on a task ----------
 
 export interface LaunchContext {
@@ -199,6 +226,8 @@ export interface LaunchContext {
   plugin: string; // file URL of the OpenCode plugin
   /** The Playwright MCP server, when the floor tests in a browser. Claude Code gets it through its MCP config file. */
   browser: { command: string; args: string[] } | null;
+  /** The CEO's office tools over MCP. Claude Code gets them through its MCP config file. */
+  office: { url: string } | null;
   /** The node that runs the office's helper scripts where the CLI runs (default: the office's own). */
   node?: string;
   /** The CLI runs on Linux (a cloud agent's Box), whatever this computer is. */
@@ -293,7 +322,7 @@ export function launchArgs(id: AgentCli, ctx: LaunchContext): Launch {
   switch (id) {
     case 'claude': {
       // EnterWorktree and ExitWorktree would move the session off its desk.
-      const disallowed = ['AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode', 'EnterWorktree', 'ExitWorktree', ...CROSS_TURN_TOOLS, ...(ctx.role === 'ceo' ? ['Bash', 'PowerShell', 'NotebookEdit'] : [])];
+      const disallowed = ['AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode', 'EnterWorktree', 'ExitWorktree', ...CROSS_TURN_TOOLS, ...(ctx.role === 'ceo' ? CLAUDE_CEO_DENIED_TOOLS : [])];
       const args = [
         ...(ctx.resumeId ? ['--resume', ctx.resumeId] : ['--session-id', ctx.sessionId]),
         ...(ctx.model ? ['--model', ctx.model] : []),
@@ -310,6 +339,9 @@ export function launchArgs(id: AgentCli, ctx: LaunchContext): Launch {
         '--name',
         ctx.name,
         ...claudeAddDirs(ctx.additionalDirectories, ctx.rules).flatMap((dir) => ['--add-dir', dir]),
+        // The CEO works with the office's tools alone, not the manager's own MCP servers. On macOS and Linux, Claude Code
+        // searches through its shell, which the CEO doesn't have, unless its search tools are named.
+        ...(ctx.role === 'ceo' ? ['--strict-mcp-config', '--allowedTools', 'Glob', 'Grep'] : []),
         '--disallowedTools',
         ...disallowed,
         '--',
@@ -329,9 +361,11 @@ export function launchArgs(id: AgentCli, ctx: LaunchContext): Launch {
         ...(ctx.effort ? ['-c', `model_reasoning_effort=${toml(EFFORT_CODEX[ctx.effort])}`] : []),
         ...(ctx.browser ? ['-c', `mcp_servers.playwright={command=${toml(ctx.browser.command)},args=[${ctx.browser.args.map(toml).join(',')}]}`] : []),
         ...CODEX_HOOK_EVENTS.flatMap((e) => ['-c', `hooks.${e}=[{hooks=[{type="command",command=${toml(codexHookCommand(ctx.node ?? process.execPath, ctx.codexHook, ctx.posix ? false : WIN))},timeout=10}]}]`]),
-        // Like the manager's own Codex, but it can't stop to ask: no approvals and no sandbox (its sandbox can't reach
-        // the credential store, so git and gh fail in it).
-        '--dangerously-bypass-approvals-and-sandbox',
+        // Codex asks before an MCP call, and refuses it where it may not ask, unless the server is approved.
+        ...(ctx.office ? ['-c', `mcp_servers.office={url=${toml(ctx.office.url)},default_tools_approval_mode="approve"}`] : []),
+        // An agent's is like the manager's own Codex, but it can't stop to ask: no approvals and no sandbox (its sandbox
+        // can't reach the credential store, so git and gh fail in it).
+        ...(ctx.role === 'ceo' ? codexCeoArgs(ctx.posix ? false : WIN) : ['--dangerously-bypass-approvals-and-sandbox']),
       ];
       return { args: ctx.resumeId ? ['resume', ...args, ctx.resumeId, ctx.prompt] : [...args, '--', ctx.prompt], env: { CUBEFARM_HOOK_URL: ctx.notify.url } };
     }

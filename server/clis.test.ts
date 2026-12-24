@@ -2,7 +2,8 @@ import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { boxVersions, CLIS, CODEX_HOOK_EVENTS, codexHookCommand, CROSS_TURN_TOOLS, hookReviewKey, interruptions, launchArgs, localUrl, managerQuestion, oneAtATime, screenSince, signedOutScreen, startupKey, trustKey, unwrapCmdShim, type LaunchContext } from './clis.ts';
+import { boxVersions, ceoCliChoice, CLIS, CODEX_HOOK_EVENTS, codexHookCommand, CROSS_TURN_TOOLS, hookReviewKey, interruptions, launchArgs, localUrl, managerQuestion, nextSession, oneAtATime, screenSince, signedOutScreen, startupKey, trustKey, unwrapCmdShim, type LaunchContext } from './clis.ts';
+import { CLAUDE_CEO_DENIED_TOOLS, codexCeoArgs } from './cliRules.ts';
 import { sessionRules } from './officeRules.ts';
 import { LOCAL_PROVIDERS } from '../shared/models.ts';
 import { describeOfficeTool, describeTool, newScreenshots, screenshotFile, summariseResult } from './agentRunner.ts';
@@ -262,6 +263,7 @@ describe('launchArgs', () => {
     codexHook: 'codex-hook.cjs',
     plugin: 'file:///plugin.mjs',
     browser: null,
+    office: null,
     rules: sessionRules({ role: 'agent', task: 'issue', defaultBranch: 'main', workDir: '/work/app', temp: '/tmp/machine', readOnlyDirs: [] }),
     ...patch,
   });
@@ -275,11 +277,13 @@ describe('launchArgs', () => {
     expect(args).not.toContain('--mcp-config');
   });
 
-  it("resumes Claude Code sessions and keeps the CEO's hands off the shell", () => {
+  it("resumes Claude Code sessions, and gives the CEO the office's tools and nothing that runs or writes", () => {
     const { args } = launchArgs('claude', ctx({ resumeId: 'abc', role: 'ceo', files: { settings: 's', mcp: 'mcp.json', system: 'i' } }));
     expect(args.slice(0, 2)).toEqual(['--resume', 'abc']);
     expect(args).toContain('--mcp-config');
-    expect(args.slice(args.indexOf('--disallowedTools'), args.indexOf('--'))).toEqual(['--disallowedTools', 'AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode', 'EnterWorktree', 'ExitWorktree', ...CROSS_TURN_TOOLS, 'Bash', 'PowerShell', 'NotebookEdit']);
+    expect(args.slice(args.indexOf('--disallowedTools'), args.indexOf('--'))).toEqual(['--disallowedTools', 'AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode', 'EnterWorktree', 'ExitWorktree', ...CROSS_TURN_TOOLS, ...CLAUDE_CEO_DENIED_TOOLS]);
+    expect(args).toContain('--strict-mcp-config');
+    expect(args.slice(args.indexOf('--allowedTools'), args.indexOf('--disallowedTools'))).toEqual(['--allowedTools', 'Glob', 'Grep']);
   });
 
   it('keeps tools that wait across turns away from Claude Code, but not background shells', () => {
@@ -303,6 +307,21 @@ describe('launchArgs', () => {
     expect(resumed[0]).toBe('resume');
     expect(resumed.slice(-2)).toEqual(['thread-1', '--looks like a flag']);
     expect(resumed).toContain('--dangerously-bypass-approvals-and-sandbox');
+  });
+
+  it('runs a Codex CEO read-only, on the office tools', () => {
+    const office = { url: 'http://127.0.0.1:1/api/mcp/t' };
+    const readOnly = codexCeoArgs(process.platform === 'win32');
+    for (const patch of [{}, { resumeId: 'thread-1' }, { model: 'ollama/gpt-oss:20b' }]) {
+      const { args } = launchArgs('codex', ctx({ role: 'ceo', office, ...patch }));
+      const at = args.indexOf(readOnly[1]) - 1;
+      expect(args.slice(at, at + readOnly.length)).toEqual(readOnly);
+      expect(args).not.toContain('--dangerously-bypass-approvals-and-sandbox');
+      expect(args).toContain('mcp_servers.office={url="http://127.0.0.1:1/api/mcp/t",default_tools_approval_mode="approve"}');
+    }
+    expect(launchArgs('codex', ctx({ role: 'ceo', office, model: 'ollama/gpt-oss:20b' })).args.join(' ')).toContain('--oss --local-provider ollama -m gpt-oss:20b');
+    expect(launchArgs('codex', ctx({ role: 'ceo', office, posix: true })).args).not.toContain('windows.sandbox="unelevated"');
+    expect(launchArgs('codex', ctx()).args.join(' ')).not.toContain('mcp_servers.office');
   });
 
   it("gives Codex the office's hooks, with the office's address in its environment", () => {
@@ -343,6 +362,57 @@ describe('launchArgs', () => {
       llamacpp: { npm: '@ai-sdk/openai-compatible', name: 'llama.cpp', options: { baseURL: 'http://127.0.0.1:8080/v1' }, models: { 'qwen/coder': { name: 'qwen/coder' } } },
     });
     expect(JSON.parse(launchArgs('opencode', ctx({ model: 'anthropic/claude-opus-5-5' })).env.OPENCODE_CONFIG_CONTENT).provider).toBeUndefined();
+  });
+});
+
+describe('nextSession', () => {
+  const worker = { role: 'agent', cli: '', sessionCli: null } as const;
+  const ceo = { role: 'ceo', cli: 'codex', sessionCli: 'claude' } as const;
+
+  it("runs an agent's own pick or the office's default, and the CEO's own pick only", () => {
+    expect(nextSession(worker, 'codex', true, undefined, false)).toEqual({ cli: 'codex', dropped: null });
+    expect(nextSession({ ...worker, cli: 'opencode' }, 'codex', true, undefined, false).cli).toBe('opencode');
+    expect(nextSession({ ...ceo, cli: '' }, 'codex', true, undefined, false).cli).toBe('claude');
+    expect(nextSession({ ...ceo, cli: 'opencode' }, 'codex', true, undefined, false).cli).toBe('claude');
+  });
+
+  it('goes on with a conversation of the same coding agent, or of one nobody noted', () => {
+    expect(nextSession({ ...ceo, sessionCli: 'codex' }, 'claude', true, 'thread', false)).toEqual({ cli: 'codex', resume: 'thread', dropped: null });
+    expect(nextSession(worker, 'claude', true, 'old', false)).toEqual({ cli: 'claude', resume: 'old', dropped: null });
+  });
+
+  it('begins a new one after a change of coding agent', () => {
+    expect(nextSession(ceo, 'claude', true, 'abc', false)).toEqual({ cli: 'codex', dropped: 'claude' });
+    expect(nextSession({ ...worker, sessionCli: 'claude' }, 'codex', true, 'abc', false)).toEqual({ cli: 'codex', dropped: 'claude' });
+    expect(nextSession(ceo, 'claude', true, undefined, false)).toEqual({ cli: 'codex', dropped: null }); // there was none to go on with
+  });
+
+  it('keeps the coding agent of a conversation that has to go on', () => {
+    expect(nextSession({ ...worker, sessionCli: 'claude' }, 'codex', true, 'abc', true)).toEqual({ cli: 'claude', resume: 'abc', dropped: null });
+    expect(nextSession(worker, 'codex', true, undefined, true).cli).toBe('codex');
+  });
+
+  it('is Claude Code without a terminal, which goes on with its own conversations only', () => {
+    for (const keep of [false, true]) {
+      expect(nextSession({ ...worker, cli: 'codex', sessionCli: 'claude' }, 'codex', false, 'abc', keep)).toEqual({ cli: 'claude', resume: 'abc', dropped: null });
+      expect(nextSession({ ...worker, sessionCli: 'codex' }, 'codex', false, 'thread', keep)).toEqual({ cli: 'claude', dropped: 'codex' });
+    }
+  });
+});
+
+describe('ceoCliChoice', () => {
+  const fine = () => null;
+
+  it('takes Claude Code and Codex', () => {
+    expect(ceoCliChoice('codex', fine)).toEqual({ cli: 'codex' });
+    expect(ceoCliChoice('claude', fine)).toEqual({ cli: 'claude' });
+    expect(ceoCliChoice('', fine)).toEqual({ cli: 'claude' });
+  });
+
+  it('says why another one, or one that cannot start here, is refused', () => {
+    expect(ceoCliChoice('opencode', fine)).toEqual({ refusal: 'The CEO can run Claude Code or Codex; OpenCode comes with OpenCode 2 support.' });
+    expect(ceoCliChoice('gemini', fine)).toEqual({ refusal: 'Unknown coding agent: gemini.' });
+    expect(ceoCliChoice('codex', (cli) => `${cli} isn't here.`)).toEqual({ refusal: "codex isn't here." });
   });
 });
 
@@ -404,6 +474,10 @@ describe("the CEO's office tools in the log", () => {
     expect(describeOfficeTool('set_dependencies', { floor: 1, number: 7, depends_on: [3, 4] })).toBe('🔗 set_dependencies #7 → floor 1 · depends on #3, #4');
     expect(describeOfficeTool('set_dependencies', { floor: 1, number: 7, depends_on: [] })).toBe('🔗 set_dependencies #7 → floor 1 · depends on nothing');
     expect(describeOfficeTool('file_issue', { floor: 1, title: 'Dark mode', body: 'x' })).toBe('📝 file_issue "Dark mode" → floor 1');
+    expect(describeOfficeTool('list_directory', { path: 'C:\\clones\\app' })).toBe('📂 list_directory C:\\clones\\app');
+    expect(describeOfficeTool('read_file', { path: 'NOTES.md' })).toBe('📄 read_file NOTES.md');
+    expect(describeOfficeTool('read_file', { path: 'NOTES.md', offset: 32768 })).toBe('📄 read_file NOTES.md from 32768');
+    expect(describeOfficeTool('save_notes', { content: 'Hired Ada.' })).toBe('🗒️ save_notes (10 characters)');
   });
 });
 

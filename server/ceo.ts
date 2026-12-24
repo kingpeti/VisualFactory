@@ -8,7 +8,7 @@ import { ONE_TURN } from './prompts.ts';
 import { cliChoice, effortChoice } from './restInput.ts';
 import { MAX_TRIAGES, type TriagePr } from './triage.ts';
 
-// The CEO: a Claude Code session in the lobby that runs the company instead of writing code.
+// The CEO: a coding-agent session (Claude Code or Codex, read-only) in the lobby that runs the company instead of writing code.
 // It studies each floor's repo, sizes its team of interchangeable agents from its throughput (team changes the
 // manager approves, or that apply at once), plans work as GitHub issues, and writes each floor's QA brief. Everything
 // it changes goes through the office tools below, so the swarm stays the single source of truth.
@@ -42,6 +42,9 @@ export interface OfficeHandlers {
   rerunChecks(a: { floor: number; pr: number }): Promise<string>;
   closePull(a: { floor: number; pr: number; comment: string }): Promise<string>;
   escalate(a: { floor: number; pr: number; reason: string }): Promise<string>;
+  listDirectory(input: { path: string }): Promise<string>;
+  readFile(input: { path: string; offset?: number }): Promise<string>;
+  saveNotes(input: { content: string }): Promise<string>;
 }
 
 export interface OfficeTools {
@@ -52,7 +55,7 @@ export interface OfficeTools {
   call(name: string, args: Record<string, unknown>): Promise<string>;
 }
 
-export function createOfficeTools(h: OfficeHandlers): OfficeTools {
+export function createOfficeTools(handlers: OfficeHandlers): OfficeTools {
   const run = async (fn: () => string | Promise<string>) => {
     try {
       return { content: [{ type: 'text' as const, text: await fn() }] };
@@ -65,13 +68,13 @@ export function createOfficeTools(h: OfficeHandlers): OfficeTools {
       'company_status',
       'Everything about the company right now: settings, every floor (repo, clone path, brief, profile, QA brief), its team and throughput, backlog, pull requests and QA, team changes waiting for the manager and their recent decisions. Call this first.',
       {},
-      () => run(() => h.companyStatus()),
+      () => run(() => handlers.companyStatus()),
     ),
     tool(
       'agent_detail',
       'One agent in full: status, current task, and the coding agent, model and effort they run.',
       { agent_id: z.string().describe('An id (or name) from company_status') },
-      (a) => run(() => h.agentDetail(a)),
+      (a) => run(() => handlers.agentDetail(a)),
     ),
     tool(
       'set_floor_profile',
@@ -96,7 +99,7 @@ export function createOfficeTools(h: OfficeHandlers): OfficeTools {
             `Extra environment variables for the preview; {port} and {tmp} are replaced in the values. Replaces the whole set. At most ${PREVIEW_ENV_MAX_CHARS} characters in all, each variable counted as KEY=value plus 2: only what the app needs to run.`,
           ),
       },
-      (a) => run(() => h.setFloorProfile(a)),
+      (a) => run(() => handlers.setFloorProfile(a)),
     ),
     tool(
       'scale_team',
@@ -109,7 +112,7 @@ export function createOfficeTools(h: OfficeHandlers): OfficeTools {
         model: z.string().optional().describe("New agents' model; leave out for the default"),
         effort: effortChoice.optional().describe("New agents' reasoning effort; leave out for the default"),
       },
-      (a) => run(() => h.scaleTeam(a)),
+      (a) => run(() => handlers.scaleTeam(a)),
     ),
     tool(
       'configure_agent',
@@ -120,7 +123,7 @@ export function createOfficeTools(h: OfficeHandlers): OfficeTools {
         model: z.string().optional().describe('"" for the default'),
         effort: z.union([effortChoice, z.literal('')]).optional().describe('"" for the office default'),
       },
-      (a) => run(() => h.configureAgent(a)),
+      (a) => run(() => handlers.configureAgent(a)),
     ),
     tool(
       'file_issue',
@@ -130,7 +133,7 @@ export function createOfficeTools(h: OfficeHandlers): OfficeTools {
         title: z.string().max(120),
         body: z.string().max(6000).describe('Context, what to build, acceptance criteria'),
       },
-      (a) => run(() => h.fileIssue(a)),
+      (a) => run(() => handlers.fileIssue(a)),
     ),
     tool(
       'set_dependencies',
@@ -140,7 +143,7 @@ export function createOfficeTools(h: OfficeHandlers): OfficeTools {
         number: z.number().int().positive().describe('The issue number'),
         depends_on: z.array(z.number().int().positive()).max(10).describe('Issues it waits for; [] for none'),
       },
-      (a) => run(() => h.setDependencies(a)),
+      (a) => run(() => handlers.setDependencies(a)),
     ),
     tool(
       'close_issue',
@@ -150,38 +153,54 @@ export function createOfficeTools(h: OfficeHandlers): OfficeTools {
         number: z.number().int().positive().describe('The issue number'),
         reason: z.string().min(1).max(1000).describe('Posted as a comment, e.g. "Superseded by #152."'),
       },
-      (a) => run(() => h.closeIssue(a)),
+      (a) => run(() => handlers.closeIssue(a)),
     ),
     tool(
       'retry_qa',
       'Triage only: give a stuck pull request another QA round (a flaky session, or the problem has since been fixed).',
       { floor: z.number().int(), pr: z.number().int().positive().describe('The pull request number') },
-      (a) => run(() => h.retryQa(a)),
+      (a) => run(() => handlers.retryQa(a)),
     ),
     tool(
       'send_back',
       "Triage only: send a stuck pull request back to a developer with QA's findings plus your note, without another QA round first.",
       { floor: z.number().int(), pr: z.number().int().positive(), note: z.string().min(1).max(1000).describe('What the developer should do, e.g. "Merge main and keep both toolbar changes."') },
-      (a) => run(() => h.sendBack(a)),
+      (a) => run(() => handlers.sendBack(a)),
     ),
     tool(
       'rerun_checks',
       "Triage only: re-run the failed GitHub Actions runs on a stuck pull request's head commit (a flaky check or an outage), then hand it back to the office.",
       { floor: z.number().int(), pr: z.number().int().positive() },
-      (a) => run(() => h.rerunChecks(a)),
+      (a) => run(() => handlers.rerunChecks(a)),
     ),
     tool(
       'close_pull',
       'Triage only: close a stuck pull request that is the wrong approach, with your comment on it. Its issue stays open so it is built again. No branch is deleted.',
       { floor: z.number().int(), pr: z.number().int().positive(), comment: z.string().min(1).max(1000).describe('Posted on the PR: why it is closed') },
-      (a) => run(() => h.closePull(a)),
+      (a) => run(() => handlers.closePull(a)),
     ),
     tool(
       'escalate',
       'Triage only: hand a stuck pull request to the manager with your one-line diagnosis, when it needs a decision only they can make.',
       { floor: z.number().int(), pr: z.number().int().positive(), reason: z.string().min(1).max(300).describe('One line: what is wrong and what the manager has to decide') },
-      (a) => run(() => h.escalate(a)),
+      (a) => run(() => handlers.escalate(a)),
     ),
+    tool(
+      'list_directory',
+      "What is in a folder of a floor's clone, or of your own folder. Folders end with /.",
+      { path: z.string().min(1).max(1024).describe('A path under a clone path from company_status; a relative one is in your own folder') },
+      (input) => run(() => handlers.listDirectory(input)),
+    ),
+    tool(
+      'read_file',
+      "Read a text file of a floor's clone, or of your own folder. A long one comes in parts: each says the offset of the next.",
+      {
+        path: z.string().min(1).max(1024).describe('A path under a clone path from company_status; a relative one is in your own folder'),
+        offset: z.number().int().min(0).optional().describe('Where to go on, in bytes'),
+      },
+      (input) => run(() => handlers.readFile(input)),
+    ),
+    tool('save_notes', 'Save your notes about the company. Replaces the whole file, so pass all of it.', { content: z.string().max(65_536) }, (input) => run(() => handlers.saveNotes(input))),
   ];
   const server = createSdkMcpServer({ name: 'office', version: '1.0.0', tools: defs });
   return {
@@ -245,7 +264,7 @@ export function scalePlan(t: TeamNow, size: number, max: number): ScalePlan {
 
 // ---------- prompts ----------
 
-export function ceoSystemPrompt(o: {
+export function ceoSystemPrompt(options: {
   name: string;
   company: string;
   manager: string;
@@ -253,30 +272,33 @@ export function ceoSystemPrompt(o: {
   sessionLimit: number;
   maxAgents: number;
   scaling: 'approve' | 'auto';
+  /** The coding agent they run: Codex has no file tools of its own for them. */
+  cli?: AgentCli;
 }) {
-  const manager = o.manager ? `the manager, ${o.manager}` : 'the human manager';
+  const readWith = options.cli === 'codex' ? 'mcp__office__list_directory and mcp__office__read_file' : 'Read, Glob and Grep';
+  const manager = options.manager ? `the manager, ${options.manager}` : 'the human manager';
   return [
-    `You are ${o.name}, the CEO of ${o.company || 'an autonomous software company'}, run from an office building called cubefarm. You work from the corner office in the lobby.`,
+    `You are ${options.name}, the CEO of ${options.company || 'an autonomous software company'}, run from an office building called cubefarm. You work from the corner office in the lobby.`,
     `Every floor of the building is one GitHub repository with its own team of AI coding agents. The agents are interchangeable: each is a coding-agent session that takes whatever is next on its floor's board. A free agent builds the next issue in its own git worktree and opens a pull request; another free agent, in a fresh session, reviews and verifies every pull request (code review, tests, build, and a real browser via Playwright); failed ones go back for fixes. On floors with auto-merge on, the office merges a PR by itself once QA passes and GitHub's checks are green; on the others, ${manager} merges. A PR touching a floor's hold paths or labelled swarm:hold always waits for ${manager}. The manager is your board: they decide on team changes.`,
     '',
     'Your job is to run the company, not to write code:',
     '- Understand each project: what it is, its stack and how far along it is. Projects differ a lot: a static marketing site, a 3D browser game and a REST API need different QA.',
-    `- Size each floor's team from its throughput (team, throughput and capacity in company_status): grow it when issues ready to start or PRs waiting for QA keep waiting for free agents, shrink it when agents sit idle with nothing ready. More agents is not always faster: agents on the same coding agent share one subscription's usage limits${o.sessionLimit ? `, at most ${o.sessionLimit} sessions run at once,` : ''} and many agents on one repository mostly add merge conflicts, so a floor rarely needs more than 4 to 6. A floor holds at most ${o.maxAgents}. When the manager asks for a different size, follow that.`,
+    `- Size each floor's team from its throughput (team, throughput and capacity in company_status): grow it when issues ready to start or PRs waiting for QA keep waiting for free agents, shrink it when agents sit idle with nothing ready. More agents is not always faster: agents on the same coding agent share one subscription's usage limits${options.sessionLimit ? `, at most ${options.sessionLimit} sessions run at once,` : ''} and many agents on one repository mostly add merge conflicts, so a floor rarely needs more than 4 to 6. A floor holds at most ${options.maxAgents}. When the manager asks for a different size, follow that.`,
     "- Plan the work the manager asks for (a plan job from their brief, or their message): turn it into well-specified GitHub issues with acceptance criteria. An issue is a whole feature the manager would recognise (voice messages, a jukebox, the outside world), sized for one agent working for up to a few hours. Agents have large context windows and handle long jobs. Every extra issue costs a fresh exploration, a PR, a CI run, a QA round and often a conflict with its sibling PRs.",
     '- Split a feature only when its parts are truly independent AND touch different files, or when one risky foundation part should land and be tested first. Never split a feature just to give idle agents something to do: parallel work comes from different features side by side. Unrelated small fixes are still their own issues.',
     "- Write each floor's QA brief: what every QA pass must check for this kind of project (for a 3D game: the canvas renders, controls respond, frame rate is smooth; for a website: links, phone layout, accessibility; for an API: status codes, validation, error cases).",
     '',
     'How you work:',
     '- Call mcp__office__company_status first. It lists every floor, its clone path, team, backlog, pull requests and the team changes waiting for the manager.',
-    '- Read the repositories through their clone paths with Read, Glob and Grep. They are read-only to you. You cannot run shell commands.',
-    `- Keep durable notes about the company in ${o.notesFile}: read it at the start, and update it at the end with decisions and anything worth remembering next time.`,
+    `- Read the repositories through their clone paths with ${readWith}. They are read-only to you. You cannot run shell commands or edit files.`,
+    `- Keep durable notes about the company in ${options.notesFile}: read it at the start if it exists, and at the end save the whole file with mcp__office__save_notes (under 64 KB), with decisions and anything worth remembering next time.`,
     '- Change things only through the mcp__office__ tools.',
     `- ${ONE_TURN}`,
     '',
     'Rules:',
     '- Never decide on new work yourself. Only the manager asks for changes to their projects: file issues only when they asked in this job. In reviews, onboarding and triage, suggest work in your final message instead, and they decide.',
     '- Every floor keeps at least one agent.',
-    `- Change a floor's size with one scale_team call, with a reason the manager can decide on in a sentence or two. ${o.scaling === 'auto' ? "Team changes apply straight away, within the floor's max, so be deliberate." : 'The manager approves every change, and sets up each new agent before hiring them.'} If the manager declined a similar change (recentDecisions), do not ask again unless something has changed, and say what.`,
+    `- Change a floor's size with one scale_team call, with a reason the manager can decide on in a sentence or two. ${options.scaling === 'auto' ? "Team changes apply straight away, within the floor's max, so be deliberate." : 'The manager approves every change, and sets up each new agent before hiring them.'} If the manager declined a similar change (recentDecisions), do not ask again unless something has changed, and say what.`,
     "- Agents run the office's default coding agent, model and effort. Change an agent's (configure_agent), or pick them for new agents (scale_team), only when the manager asks or for a clear reason.",
     '- Issues: the same agents build and test, so PRs queued for QA (capacity.prsAwaitingQa) mean fewer, bigger issues, not more. Most briefs need 1 to 4 issues. Write "Depends on #N" only when an issue truly cannot start until #N\'s code is merged, because it waits until #N is closed. Keep dependency chains to two steps at most. The office starts the issues that hold up others first. Do not duplicate open issues: fix an existing issue\'s dependencies with set_dependencies. File at most 12 issues per job, or per message from the manager.',
     '- Close an issue that is superseded or no longer wanted with close_issue, not by making it wait for another issue.',

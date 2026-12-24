@@ -6,7 +6,7 @@ import type { Backend } from './backend.ts';
 import type { PreviewBackend } from './previewRunner.ts';
 import { describeOfficeTool, type LogEntry, type SessionCallbacks, type SessionHandle, type SessionOptions } from './agentRunner.ts';
 import { isEnforced, sessionRulesOf } from './cliRules.ts';
-import { CLIS } from './clis.ts';
+import { cliLabel, CLIS } from './clis.ts';
 import { guardMessage } from './gitGuard.ts';
 import { checkToolCalls, denialLine, type OfficeRules } from './officeRules.ts';
 import { type AgentCli, FLOOR_SEATS, type GhRepoSummary, type IssueInfo, type PullInfo } from '../shared/types.ts';
@@ -1204,7 +1204,12 @@ function ceoSession(opts: SessionOptions, cb: SessionCallbacks): SessionHandle {
     cb.log([{ kind: out.startsWith('Refused') ? 'error' : 'result', text: `  ⎿ ${out.split('\n')[0].slice(0, 170)}` }]);
     return out;
   };
-  const read = (file: string, lines: number) => step([{ kind: 'tool', tool: 'Read', text: `⏺ Read ${file}` }, { kind: 'result', text: `  ⎿ Read ${lines} lines` }]);
+  // The demo's clones aren't on disk: what is read is made up, with the tool the CEO's coding agent would use.
+  const codex = opts.cli === 'codex';
+  const read = (file: string, lines: number) =>
+    step([codex ? { kind: 'tool', tool: 'mcp__office__read_file', text: `⏺ ${describeOfficeTool('read_file', { path: file })}` } : { kind: 'tool', tool: 'Read', text: `⏺ Read ${file}` }, { kind: 'result', text: `  ⎿ Read ${lines} lines` }]);
+  const list = (folder: string, files: number) =>
+    step([codex ? { kind: 'tool', tool: 'mcp__office__list_directory', text: `⏺ ${describeOfficeTool('list_directory', { path: folder })}` } : { kind: 'tool', tool: 'Glob', text: `⏺ Glob ${folder}/**/*` }, { kind: 'result', text: `  ⎿ Found ${files} files` }]);
   const think = (text: string) => step([{ kind: 'thinking', text: '✻ Thinking…' }, { kind: 'text', text: `● ${text}` }], 1800);
   const short = (s: string, n = 48) => (s.length > n ? `${s.slice(0, n - 1).trim()}…` : s);
   const refused = (out: string) => out.replace(/^Refused: /, '');
@@ -1220,6 +1225,12 @@ function ceoSession(opts: SessionOptions, cb: SessionCallbacks): SessionHandle {
     return out.startsWith('Refused')
       ? `I wanted floor ${f.floor} at ${plural(call.size, 'agent')}, but the office said no: ${refused(out)}`
       : `Floor ${f.floor} goes from ${f.team.size} to ${plural(call.size, 'agent')}: ${call.reason} ${after(s, call.size - plannedSize(f.team))}`;
+  };
+
+  /** The end of a plan or a review: the real notes file, saved whole. */
+  const keepNotes = (s: DemoStatus, decided: string) => {
+    const floors = s.floors.map((f) => `- Floor ${f.floor}: ${f.repo}, ${plural(f.team.size, 'agent')}`);
+    return use('save_notes', { content: [`# Notes, ${new Date().toISOString().slice(0, 10)}`, '', ...floors, '', decided, ''].join('\n') });
   };
 
   /** Files the brief's first three issues; returns the skeleton's number. */
@@ -1250,7 +1261,7 @@ function ceoSession(opts: SessionOptions, cb: SessionCallbacks): SessionHandle {
       if (!f) return 'That floor has gone, so there was nothing to onboard.';
       const p = PROFILES[fullName.split('/')[1] ?? ''] ?? GENERIC;
       await read(`${f.repo}/README.md`, 48);
-      await step([{ kind: 'tool', tool: 'Glob', text: '⏺ Glob src/**/*' }, { kind: 'result', text: '  ⎿ Found 23 files' }]);
+      await list('src', 23);
       await read('package.json', 36);
       await think(`${p.summary}. Let me size the team for the work in sight.`);
       await use('set_floor_profile', { floor, summary: p.summary, qa_brief: p.qa });
@@ -1269,22 +1280,28 @@ function ceoSession(opts: SessionOptions, cb: SessionCallbacks): SessionHandle {
       const n = await planIssues(floor, mission);
       const grow = demoGrow(f, f.capacity.issuesReadyToStart + (n ? 1 : 0));
       const team = grow ? ` ${await scale(s, f, grow)}` : '';
-      return `I turned the brief into three issues on floor ${floor}. #${n} sets up the skeleton; the other two say "Depends on #${n}", so nobody starts them early.${team}`;
+      const reply = `I turned the brief into three issues on floor ${floor}. #${n} sets up the skeleton; the other two say "Depends on #${n}", so nobody starts them early.${team}`;
+      await keepNotes(s, reply);
+      return reply;
     },
     async review() {
       const s = await status();
       await think('Checking each floor for work waiting on free agents, and agents waiting on work.');
-      for (const f of s.floors) {
-        const call = demoShrink(f) ?? demoGrow(f, f.capacity.issuesReadyToStart);
-        if (call) return scale(s, f, call);
-      }
       const issues = s.floors.reduce((n, f) => n + f.backlog.length, 0);
       const prs = s.floors.reduce((n, f) => n + f.pullRequests.length, 0);
-      return `All ${s.floors.length} floors look healthy: ${issues} open issues and ${prs} pull requests in flight. No changes needed.`;
+      let reply = `All ${s.floors.length} floors look healthy: ${issues} open issues and ${prs} pull requests in flight. No changes needed.`;
+      for (const f of s.floors) {
+        const call = demoShrink(f) ?? demoGrow(f, f.capacity.issuesReadyToStart);
+        if (!call) continue;
+        reply = await scale(s, f, call);
+        break;
+      }
+      await keepNotes(s, reply);
+      return reply;
     },
     // A stuck PR: read what QA and GitHub say, then act through the real triage tools, as the real CEO would.
     async triage(floor: number, pr: number, facts: string) {
-      await step([{ kind: 'tool', tool: 'Read', text: `⏺ Read PR #${pr}'s QA report` }, { kind: 'result', text: '  ⎿ Read 38 lines' }]);
+      await read(`PR #${pr}'s QA report`, 38);
       const conflict = /mergeable: CONFLICTING/.test(facts);
       const red = /GitHub checks: failing/.test(facts);
       const again = !/triage 1 of/.test(facts);
@@ -1380,7 +1397,7 @@ function ceoSession(opts: SessionOptions, cb: SessionCallbacks): SessionHandle {
   timers.push(
     setTimeout(async () => {
       try {
-        cb.log([{ kind: 'system', text: `✻ Claude Code (demo) · ${opts.model} · ${opts.effort} effort · CEO` }]);
+        cb.log([{ kind: 'system', text: `✻ ${cliLabel(opts.cli ?? 'claude')} (demo) · ${opts.model || 'default model'} · ${opts.effort} effort · CEO` }]);
         const reply = await run();
         cb.log([{ kind: 'text', text: `● ${reply}` }]);
         cb.turn?.(reply);

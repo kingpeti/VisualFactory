@@ -7,7 +7,7 @@ import type { OfficeTools } from './ceo.ts';
 import type { UsageWarning } from './pacing.ts';
 import type { AgentTerminal } from './terminal.ts';
 import { browserProblem, playwrightMcp } from './browser.ts';
-import { claudeAddDirs, claudeCanUseTool, claudeSdkOptions, sessionRulesOf } from './cliRules.ts';
+import { CLAUDE_CEO_DENIED_TOOLS, claudeAddDirs, claudeCanUseTool, claudeSdkOptions, sessionRulesOf } from './cliRules.ts';
 import { CROSS_TURN_TOOLS } from './clis.ts';
 import { VERSION } from './config.ts';
 import { gitGuardProblem, localGitGuardEnv, prepareGitGuard } from './gitGuard.ts';
@@ -266,6 +266,12 @@ export function describeOfficeTool(action: string, input: Record<string, unknown
       return `🔄 rerun_checks PR #${String(input.pr ?? '?')}${floor}`;
     case 'close_pull':
       return `🗂️ close_pull PR #${String(input.pr ?? '?')}${floor}`;
+    case 'list_directory':
+      return `📂 list_directory ${String(input.path ?? '')}`;
+    case 'read_file':
+      return `📄 read_file ${String(input.path ?? '')}${input.offset ? ` from ${String(input.offset)}` : ''}`;
+    case 'save_notes':
+      return `🗒️ save_notes (${String(input.content ?? '').length} characters)`;
     case 'escalate':
       return `📣 escalate PR #${String(input.pr ?? '?')}${floor}${input.reason ? `: ${clip(String(input.reason), 90)}` : ''}`;
   }
@@ -348,9 +354,9 @@ export function startSession(opts: SessionOptions, callbacks: SessionCallbacks):
     if (problem) cb.log([{ kind: 'error', text: problem }]);
   }
   if (opts.office) mcpServers.office = opts.office.server;
-  // The CEO reads repositories and acts through the office tools; it never runs commands.
+  // The CEO reads repositories and acts through the office tools; it never runs commands or writes files.
   const disallowedTools = ['AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode', 'EnterWorktree', 'ExitWorktree', ...CROSS_TURN_TOOLS];
-  if (opts.role === 'ceo') disallowedTools.push('Bash', 'PowerShell', 'NotebookEdit');
+  if (opts.role === 'ceo') disallowedTools.push(...CLAUDE_CEO_DENIED_TOOLS);
 
   // Agents work like the manager's own CLI, but nobody may be watching to answer a permission question: the hook allows
   // every tool call an office rule doesn't refuse. canUseTool answers only where Claude Code would still ask.
@@ -373,6 +379,7 @@ export function startSession(opts: SessionOptions, callbacks: SessionCallbacks):
     systemPrompt: { type: 'preset', preset: 'claude_code', append: opts.systemAppend },
     mcpServers,
     disallowedTools,
+    ...(opts.role === 'ceo' ? { strictMcpConfig: true, allowedTools: ['Glob', 'Grep'] } : {}), // as in launchArgs (clis.ts)
     resume: opts.resumeSessionId,
     stderr: (data) => {
       const line = data.trim();

@@ -79,7 +79,7 @@ describe("a session's office rules", () => {
     await internals.runTask(agent, repo, { number: 1, title: 'Add dark mode', body: '', url: '', labels: [], createdAt: '' });
     const opts = await started(agent.id);
     expect(opts.additionalDirectories).toEqual([linkedDir]);
-    expect(opts.rules).toEqual({ kind: 'builder', defaultBranch: 'trunk', workDir: opts.cwd, writable: [TEMP], readOnlyDirs: [linkedDir], notesFile: null });
+    expect(opts.rules).toEqual({ kind: 'builder', defaultBranch: 'trunk', workDir: opts.cwd, writable: [TEMP], readOnlyDirs: [linkedDir] });
   });
 
   it("let a cloud agent write in its Box's /tmp", async () => {
@@ -104,7 +104,7 @@ describe("a session's office rules", () => {
     expect(opts.rules).toMatchObject({ kind: 'tester', defaultBranch: 'trunk', workDir: opts.cwd, readOnlyDirs: [linkedDir] });
   });
 
-  it("are the CEO's for a chat: every floor read-only, and only the notes file to write", async () => {
+  it("are the CEO's for a chat: every floor read-only, and nothing to write", async () => {
     const { swarm, internals, started } = await office();
     internals.ensureCeo([]);
     await swarm.messageCeo('How is it going?');
@@ -112,6 +112,7 @@ describe("a session's office rules", () => {
     const opts = await started(undefined);
     expect(opts.role).toBe('ceo');
     expect(opts.additionalDirectories).toHaveLength(2);
-    expect(opts.rules).toEqual({ kind: 'ceo', defaultBranch: '', workDir: opts.cwd, writable: [], readOnlyDirs: opts.additionalDirectories, notesFile: path.join(opts.cwd, 'NOTES.md') });
+    expect(opts.rules).toEqual({ kind: 'ceo', defaultBranch: '', workDir: opts.cwd, writable: [], readOnlyDirs: opts.additionalDirectories });
+    expect(opts.systemAppend).toContain('mcp__office__save_notes');
   });
 });

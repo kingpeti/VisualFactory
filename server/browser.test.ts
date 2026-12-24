@@ -63,6 +63,7 @@ describe('the Playwright MCP server', () => {
       codexHook: 'h.cjs',
       plugin: 'file:///p.mjs',
       browser,
+      office: null,
       rules: sessionRules({ role: 'agent', task: 'issue', defaultBranch: 'main', workDir: 'C:\\w', temp: null, readOnlyDirs: [] }),
     };
     const codex = launchArgs('codex', ctx).args.find((a) => a.startsWith('mcp_servers.playwright='))!;

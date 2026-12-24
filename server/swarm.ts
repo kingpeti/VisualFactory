@@ -42,10 +42,11 @@ import { drainDecision, lastUpdateMessage, POSTPONE_MS, type DrainInput, type La
 import { clampPacingSessions, DEFAULT_PACING_SESSIONS, mayStart, PACING_MS, pacingMessage, resumeRefusal, usageLabel, usageView, waived, warningView, type UsageWarning, type Waiver, type WorkKind } from './pacing.ts';
 import { emptyHistory, loadHistory, opsView, recordChecks, recordCost, recordMerges, recordQa, type OpsFloorState, type OpsHistory } from './metrics.ts';
 import { clampTrimIdleMin, DEFAULT_TRIM_IDLE_MIN, desksToTrim, formatBytes, freedMessage, idleSince, TRIM_SWEEP_MS } from './deskTrim.ts';
-import { boxVersions, cliLabel, cliProblem, isCli } from './clis.ts';
+import { boxVersions, ceoCliChoice, cliLabel, cliProblem, isCli, nextSession } from './clis.ts';
 import { machineName, type MachineProvider } from './machines.ts';
 import { MACHINES_DIR, type DeskTrim } from './workspace.ts';
-import { envSecrets, Journal } from './journal.ts';
+import { envSecrets, Journal, writeAtomic } from './journal.ts';
+import { officeReader } from './ceoFiles.ts';
 import { sampleDay, seeded } from './journalSample.ts';
 import { addTenure, apply as applyLedger, buy as buyDecor, emptyLedger, grant as grantCoins, loadLedger, place as placeDecor, progressView, type CommandResult, type Effects, type LedgerEvent, type LedgerState } from './ledger.ts';
 import { AgentTerminal } from './terminal.ts';
@@ -65,7 +66,7 @@ import { cleanStyle, HAIR_COLORS, SKIN_TONES, type AgentStyle } from '../shared/
 import { MESSAGE_MAX, messageProblem } from '../shared/message.ts';
 import { achievementDef, type ProgressView } from '../shared/progress.ts';
 import { parsePongResult, PONG_PLAYER, recordGame } from '../shared/pong.ts';
-import { effectiveModel } from '../shared/models.ts';
+import { ceoCliOf, ceoModel, effectiveModel } from '../shared/models.ts';
 import { DEFAULT_WEATHER, DEFAULT_WORLD_EVENTS, weatherSettings, worldEventSettings } from '../shared/outside.ts';
 import { DEFAULT_THEME_SETTINGS, dueGreeting, themeSettings } from '../shared/themes.ts';
 import { CEO_ID, DEFAULT_DOG_NAME, DEFAULT_MAX_AGENTS, FLOOR_SEATS, INSTALL_STEP } from '../shared/types.ts';
@@ -378,6 +379,12 @@ const SIGNED_IN_AGAIN = 'You were signed out in the middle of your task and are 
 /** A cloud agent's CLI that runs in a Box and can sign in there (OpenCode can't run in one). */
 type BoxCliId = 'claude' | 'codex';
 
+/**
+ * What a session starts for: a task (null), a message from the manager, one they typed at the CLI's prompt, the session
+ * of a CLI that is still running (reattach), or the office's few words to go on, which mean nothing in a new conversation.
+ */
+type SessionMode = 'message' | 'typed' | 'reattach' | 'carry-on' | null;
+
 /** A cloud agent's CLI isn't signed in in their Box: their task waits for the manager to sign it in (docs/cloud.md). */
 class SignInNeeded extends Error {
   constructor(readonly cli: BoxCliId) {
@@ -570,6 +577,7 @@ export class Swarm {
    * a shared one left the next session connected but without any tools while an earlier session still held it.
    */
   private officeTools(): OfficeTools {
+    const files = officeReader(() => [CEO_DIR, ...this.ceoReadDirs()]);
     return createOfficeTools({
       companyStatus: () => this.companyStatus(),
       agentDetail: (a) => this.agentDetail(a),
@@ -584,6 +592,13 @@ export class Swarm {
       rerunChecks: (a) => this.triageRerunChecks(a),
       closePull: (a) => this.triageClosePull(a),
       escalate: (a) => this.triageEscalate(a),
+      listDirectory: (input) => files.list(input.path),
+      readFile: (input) => files.read(input.path, input.offset),
+      saveNotes: async ({ content }) => {
+        await writeAtomic(CEO_NOTES, content);
+        debugLog('ceo', 'notes saved', { chars: content.length });
+        return `Saved your notes (${content.length} characters).`;
+      },
     });
   }
   private ceoIssues = new IssueCap(MAX_ISSUES_PER_JOB); // issues filed during the current CEO job
@@ -2740,33 +2755,42 @@ export class Swarm {
   }
 
   updateAgent(id: string, patch: { name?: string; model?: string; effort?: string; cli?: string; host?: string; look?: string; color?: string; hair?: string; style?: unknown }) {
-    const a = this.agent(id);
-    const newHost = a.role !== 'ceo' && (patch.host === 'box' || patch.host === 'local') ? patch.host : null;
-    const cli = a.role === 'ceo' || patch.cli === undefined ? a.cli : isCli(patch.cli) ? patch.cli : '';
-    const changed = cli !== a.cli;
-    const host = newHost ?? a.host ?? 'local';
-    if (changed || host !== (a.host ?? 'local')) {
+    const agent = this.agent(id);
+    const newHost = agent.role !== 'ceo' && (patch.host === 'box' || patch.host === 'local') ? patch.host : null;
+    const cli = patch.cli === undefined ? agent.cli : agent.role === 'ceo' ? this.pickCeoCli(patch.cli) : isCli(patch.cli) ? patch.cli : '';
+    const changed = cli !== agent.cli;
+    const host = newHost ?? agent.host ?? 'local';
+    if (changed || host !== (agent.host ?? 'local')) {
       // All of it before the move, which can't be taken back.
-      if (changed && host === 'box' && (cli || this.state.settings.defaultCli) === 'opencode') throw new HttpError(400, `${a.name} works in the cloud, where OpenCode can't run yet: move them to this computer first.`);
+      if (changed && host === 'box' && (cli || this.state.settings.defaultCli) === 'opencode') throw new HttpError(400, `${agent.name} works in the cloud, where OpenCode can't run yet: move them to this computer first.`);
       const problem = (changed && cli && host !== 'box' && this.namedTrouble(cli)) || this.cannotStart({ host, cli });
       if (problem) throw new HttpError(400, problem);
     }
-    if (newHost) this.moveAgent(a, newHost, cli);
-    a.cli = cli;
+    if (newHost) this.moveAgent(agent, newHost, cli);
+    if (changed && agent.role === 'ceo') debugLog('ceo', 'coding agent changed', { from: agent.cli, to: cli });
+    agent.cli = cli;
     // Another coding agent in their Box has a login of its own (or needs one).
-    if (changed && a.host === 'box') void this.checkSignIn(a, true);
-    if (patch.name?.trim() && patch.name.trim() !== a.name) {
-      a.name = patch.name.trim().slice(0, 24);
-      a.look = lookFor(a.name);
+    if (changed && agent.host === 'box') void this.checkSignIn(agent, true);
+    if (patch.name?.trim() && patch.name.trim() !== agent.name) {
+      agent.name = patch.name.trim().slice(0, 24);
+      agent.look = lookFor(agent.name);
     }
-    if (LOOKS.includes(patch.look as AgentLook)) a.look = patch.look as AgentLook;
-    if (patch.color && /^#[0-9a-f]{6}$/i.test(patch.color)) a.color = patch.color;
-    if (patch.hair && /^#[0-9a-f]{6}$/i.test(patch.hair)) a.hair = patch.hair;
-    if (patch.style !== undefined) a.style = cleanStyle(patch.style); // null: back to the seeded look
-    if (patch.model !== undefined) a.model = String(patch.model).trim();
-    if (patch.effort !== undefined) a.effort = EFFORTS.includes(patch.effort as EffortLevel) ? (patch.effort as EffortLevel) : '';
+    if (LOOKS.includes(patch.look as AgentLook)) agent.look = patch.look as AgentLook;
+    if (patch.color && /^#[0-9a-f]{6}$/i.test(patch.color)) agent.color = patch.color;
+    if (patch.hair && /^#[0-9a-f]{6}$/i.test(patch.hair)) agent.hair = patch.hair;
+    if (patch.style !== undefined) agent.style = cleanStyle(patch.style); // null: back to the seeded look
+    if (patch.model !== undefined) agent.model = String(patch.model).trim();
+    if (patch.effort !== undefined) agent.effort = EFFORTS.includes(patch.effort as EffortLevel) ? (patch.effort as EffortLevel) : '';
     this.save();
-    this.emitAgent(a);
+    this.emitAgent(agent);
+  }
+
+  /** The coding agent the manager picks for the CEO, unless it can't be. */
+  private pickCeoCli(value: string): AgentCli {
+    const choice = ceoCliChoice(value, (cli) => this.namedTrouble(cli));
+    if ('cli' in choice) return choice.cli;
+    debugLog('ceo', 'coding agent refused', { cli: value });
+    throw new HttpError(400, choice.refusal);
   }
 
   fireAgent(id: string, force = false) {
@@ -2907,22 +2931,24 @@ export class Swarm {
 
   /**
    * How an agent's next session runs: the CLI in their terminal (the terminal runtime), or Claude Code through the
-   * SDK. A session can only be resumed by the CLI that made it, so a follow-up stays with that CLI.
+   * SDK; and whose conversation it leaves behind (nextSession's `dropped`).
    */
-  private sessionRuntime(a: PersistedAgent, resume?: string, running = false): { terminal?: AgentTerminal; cli?: AgentCli; label?: string; resumeSessionId?: string } {
+  private sessionRuntime(agent: PersistedAgent, resume?: string, mode: SessionMode = null): { dropped: AgentCli | null; how: { terminal?: AgentTerminal; cli?: AgentCli; label?: string; resumeSessionId?: string } } {
     // A cloud agent's CLI always runs in a terminal: their Box's, which needs nothing from this computer.
-    const inTerminal = a.host === 'box' || (this.state.settings.runtime === 'terminal' && this.backend.terminals);
-    let cli: AgentCli = a.role === 'ceo' ? 'claude' : a.cli || this.state.settings.defaultCli;
-    if (running && inTerminal && a.sessionCli) cli = a.sessionCli;
-    else if (resume && a.sessionCli && a.sessionCli !== cli) {
-      // One that can't start here any more (an OpenCode 1) would refuse every follow-up: they begin again with their own.
-      const starts = a.host === 'box' || !this.cliTrouble(a.sessionCli);
-      if (inTerminal && starts) cli = a.sessionCli;
-      else if (inTerminal || a.sessionCli !== 'claude') resume = undefined;
-    }
-    if (!inTerminal) return { resumeSessionId: resume };
-    const what = a.role === 'ceo' ? a.issueTitle : a.task === 'qa' ? `QA · PR #${a.prNumber}` : a.task === 'fix' ? `fixing PR #${a.prNumber}` : a.issueNumber ? `#${a.issueNumber} ${a.issueTitle ?? ''}` : null;
-    return { terminal: this.terminalFor(a), cli, label: `${a.name}${what ? ` · ${what}` : ''}`.slice(0, 80).trim(), resumeSessionId: resume };
+    const inTerminal = agent.host === 'box' || (this.state.settings.runtime === 'terminal' && this.backend.terminals);
+    // One that can't start here any more (an OpenCode 1) would refuse to carry on: they begin again with their own.
+    const goesOn = mode === 'carry-on' && !!resume && !!agent.sessionCli && (agent.host === 'box' || !this.cliTrouble(agent.sessionCli));
+    const { cli, resume: resumeSessionId, dropped } = nextSession(agent, this.state.settings.defaultCli, inTerminal, resume, goesOn || mode === 'typed' || mode === 'reattach');
+    if (!inTerminal) return { dropped, how: { resumeSessionId } };
+    const what = agent.role === 'ceo' ? agent.issueTitle : agent.task === 'qa' ? `QA · PR #${agent.prNumber}` : agent.task === 'fix' ? `fixing PR #${agent.prNumber}` : agent.issueNumber ? `#${agent.issueNumber} ${agent.issueTitle ?? ''}` : null;
+    return { dropped, how: { terminal: this.terminalFor(agent), cli, label: `${agent.name}${what ? ` · ${what}` : ''}`.slice(0, 80).trim(), resumeSessionId } };
+  }
+
+  /** Says in the agent's log that their last conversation is left behind. */
+  private noteFreshSession(agent: PersistedAgent, dropped: AgentCli | null, cli: AgentCli = 'claude') {
+    if (!dropped) return;
+    this.appendLog(agent, [{ kind: 'system', text: `↺ Their last session was ${cliLabel(dropped)}'s: they start a new one with ${cliLabel(cli)}.` }]);
+    debugLog('clis', 'fresh session after a coding-agent switch', { agentId: agent.id, from: dropped, to: cli });
   }
 
   /** The model to ask for (the Agent SDK runs Claude Code). '' lets another coding agent use its own default. */
@@ -3257,7 +3283,7 @@ export class Swarm {
     resumeSessionId?: string,
     outputSchema?: Record<string, unknown>,
     /** message: the manager's follow-up; typed: one they typed at the CLI; reattach: follow the CLI that kept working through a restart. */
-    mode: 'message' | 'typed' | 'reattach' | null = null,
+    mode: SessionMode = null,
   ) {
     const rt = this.agentRt.get(a.id);
     if (!rt || !this.state.agents.includes(a)) return; // let go meanwhile
@@ -3276,7 +3302,7 @@ export class Swarm {
         if (closeCli && rt.terminal?.releaseIdle === closeCli) void closeCli(); // else it ended, or a newer session is at it
         this.giveUpRun(a, run, prRun);
       };
-      const cli = this.sessionRuntime(a, resumeSessionId).cli ?? 'claude';
+      const cli = this.sessionRuntime(a, resumeSessionId, mode).how.cli ?? 'claude';
       const note = (text: string) => this.appendLog(a, [{ kind: 'system', text }]);
       void Promise.resolve(rt.desk)
         .then(() => {
@@ -3309,7 +3335,7 @@ export class Swarm {
     systemAppend: string,
     resumeSessionId: string | undefined,
     outputSchema: Record<string, unknown> | undefined,
-    mode: 'message' | 'typed' | 'reattach' | null,
+    mode: SessionMode,
     box?: BoxTarget,
     linked?: string[],
   ) {
@@ -3317,7 +3343,7 @@ export class Swarm {
     if (!rt || !this.state.agents.includes(a)) return; // let go meanwhile
     // A session started in a folder that's gone dies at once (Windows exit 267): set the desk up again first. (A Box's
     // desk is taken to be there: looking would wake it.)
-    if (a.host !== 'box' && sessionStart(this.backend.deskExists(cwd), mode === 'message' ? null : mode) === 'prepare') {
+    if (a.host !== 'box' && sessionStart(this.backend.deskExists(cwd), mode === 'typed' || mode === 'reattach' ? mode : null) === 'prepare') {
       const machine = a.machine;
       // An agent who moved to their machine meanwhile can't resume a session from their old desk (machineOf).
       void this.restoreDesk(a, repo).then((dir) => dir && this.startAgentSession(a, repo, dir, prompt, systemAppend, a.machine === machine ? resumeSessionId : undefined, outputSchema, mode));
@@ -3327,8 +3353,8 @@ export class Swarm {
     this.activity.set(a.id, Date.now());
     const { run } = rt;
     const prRun = this.prRunOf(a);
-    const how = this.sessionRuntime(a, resumeSessionId, mode === 'typed' || mode === 'reattach');
-    if (resumeSessionId && !how.resumeSessionId) this.appendLog(a, [{ kind: 'system', text: `Their last session was ${cliLabel(a.sessionCli ?? 'claude')}'s, which can't go on here: they start a new one.` }]);
+    const { how, dropped } = this.sessionRuntime(a, resumeSessionId, mode);
+    this.noteFreshSession(a, dropped, how.cli);
     const linkedDirs = linked ?? (a.host === 'box' ? [] : this.linkedRepos(repo).map((linkedRepo) => this.backend.mainDir(linkedRepo.fullName)));
     const machineEnv = this.machineEnv(a);
     this.emitAgent(a);
@@ -3402,7 +3428,7 @@ export class Swarm {
           }
           if (rt.run !== run) return this.lateResult(a, repo, run, prRun, result);
           // A cloud agent's CLI whose login expired: the task carries on (the same conversation) once it's signed in again.
-          const again = () => this.startAgentSession(a, repo, cwd, a.sessionId ? SIGNED_IN_AGAIN : prompt, systemAppend, a.sessionId ?? undefined, outputSchema, null);
+          const again = () => this.startAgentSession(a, repo, cwd, a.sessionId ? SIGNED_IN_AGAIN : prompt, systemAppend, a.sessionId ?? undefined, outputSchema, 'carry-on');
           if (a.host === 'box' && result.signedOut) void this.signedOutMidTask(a, repo, result, how.cli ?? 'claude', again);
           else void this.onFinished(a, repo, result, mode === 'message');
         },
@@ -3794,7 +3820,7 @@ export class Swarm {
       rt.qaResume = null;
       a.endedAt = null;
       this.appendLog(a, [{ kind: 'system', text: '↻ The session ended without a QA report. Resuming it once to finish.' }]);
-      this.startAgentSession(a, repo, resume.cwd, QA_RESUME_PROMPT, resume.systemAppend, a.sessionId, QA_SCHEMA);
+      this.startAgentSession(a, repo, resume.cwd, QA_RESUME_PROMPT, resume.systemAppend, a.sessionId, QA_SCHEMA, 'carry-on');
       return;
     }
 
@@ -4163,7 +4189,7 @@ export class Swarm {
     a.startedAt = Date.now();
     if (a.task === null) a.task = 'issue';
     const fixing = a.task === 'fix' && a.prNumber ? { pr: a.prNumber, headRef: a.branch } : undefined;
-    this.startAgentSession(a, repo, cwd, text, this.buildSystemAppend(a, repo, cwd, a.branch, fixing), a.sessionId, undefined, typed ? 'typed' : from === 'manager' ? 'message' : null);
+    this.startAgentSession(a, repo, cwd, text, this.buildSystemAppend(a, repo, cwd, a.branch, fixing), a.sessionId, undefined, typed ? 'typed' : from === 'manager' ? 'message' : 'carry-on');
   }
 
   updateSettings(patch: SettingsPatch) {
@@ -4850,9 +4876,19 @@ export class Swarm {
     void this.runCeoJob(a, job);
   }
 
-  private ceoPromptInput(a: PersistedAgent): Parameters<typeof ceoSystemPrompt>[0] {
-    const s = this.state.settings;
-    return { name: a.name, company: s.companyName, manager: s.managerName, notesFile: path.join(CEO_DIR, 'NOTES.md'), sessionLimit: s.sessionLimit, maxAgents: s.maxAgents, scaling: s.scaling };
+  /** The coding agent the CEO's next session runs. */
+  private ceoCli(agent: PersistedAgent): AgentCli {
+    return this.state.settings.runtime === 'terminal' && this.backend.terminals ? ceoCliOf(agent.cli) : 'claude';
+  }
+
+  private ceoPromptInput(agent: PersistedAgent): Parameters<typeof ceoSystemPrompt>[0] {
+    const { settings } = this.state;
+    return { name: agent.name, company: settings.companyName, manager: settings.managerName, notesFile: CEO_NOTES, sessionLimit: settings.sessionLimit, maxAgents: settings.maxAgents, scaling: settings.scaling, cli: this.ceoCli(agent) };
+  }
+
+  /** The floors' clones the CEO reads. */
+  private ceoReadDirs(): string[] {
+    return this.state.repos.filter((floorRepo) => this.repoRt.get(floorRepo.id)?.cloneStatus === 'ready').map((floorRepo) => this.backend.mainDir(floorRepo.fullName));
   }
 
   private async runCeoJob(a: PersistedAgent, job: CeoJob) {
@@ -4885,19 +4921,21 @@ export class Swarm {
       return;
     }
     // A chat carries on from the CEO's last session, so "why did you propose that?" has an answer.
-    const how = this.sessionRuntime(a, job.kind === 'chat' ? (a.sessionId ?? undefined) : undefined);
-    const floorDirs = this.state.repos.filter((floorRepo) => this.repoRt.get(floorRepo.id)?.cloneStatus === 'ready').map((floorRepo) => this.backend.mainDir(floorRepo.fullName));
+    const { how, dropped } = this.sessionRuntime(a, job.kind === 'chat' ? (a.sessionId ?? undefined) : undefined);
+    this.noteFreshSession(a, dropped, how.cli);
+    const cli = how.cli ?? 'claude';
+    const floorDirs = this.ceoReadDirs();
     rt.session = this.backend.startSession(
       {
         cwd: CEO_DIR,
         prompt: ceoJobPrompt(job, floor, triage),
         systemAppend: ceoSystemPrompt(this.ceoPromptInput(a)),
-        model: a.model || CEO_MODEL,
+        model: ceoModel(a.model, cli, this.state.settings, CEO_MODEL),
         effort: a.effort || CEO_EFFORT,
         browserTesting: false,
         additionalDirectories: floorDirs,
         role: 'ceo',
-        rules: sessionRules({ role: 'ceo', defaultBranch: '', workDir: CEO_DIR, temp: null, readOnlyDirs: floorDirs, notesFile: CEO_NOTES }),
+        rules: sessionRules({ role: 'ceo', defaultBranch: '', workDir: CEO_DIR, temp: null, readOnlyDirs: floorDirs }),
         office: this.officeTools(),
         ...how,
       },
@@ -4910,7 +4948,7 @@ export class Swarm {
         },
         sessionId: (id) => {
           a.sessionId = id;
-          a.sessionCli = id ? 'claude' : null;
+          a.sessionCli = id ? cli : null;
         },
         browserUrl: () => undefined,
         screenshot: () => undefined,
@@ -5912,13 +5950,14 @@ export class Swarm {
   }
 
   /** What an agent runs, defaults resolved, for the CEO. */
-  private agentSetup(a: PersistedAgent) {
-    const ceo = a.role === 'ceo';
-    const cli = ceo ? 'claude' : a.cli || this.state.settings.defaultCli;
+  private agentSetup(agent: PersistedAgent) {
+    const { settings } = this.state;
+    const ceo = agent.role === 'ceo';
+    const cli = ceo ? this.ceoCli(agent) : agent.cli || settings.defaultCli;
     return {
       codingAgent: cli,
-      model: ceo ? a.model || CEO_MODEL : this.modelFor(a, cli) || 'the coding agent default',
-      effort: a.effort || (ceo ? CEO_EFFORT : this.state.settings.defaultEffort),
+      model: (ceo ? ceoModel(agent.model, cli, settings, CEO_MODEL) : this.modelFor(agent, cli)) || 'the coding agent default',
+      effort: agent.effort || (ceo ? CEO_EFFORT : settings.defaultEffort),
     };
   }
 
