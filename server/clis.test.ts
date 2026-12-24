@@ -1,8 +1,8 @@
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
-import { describe, expect, it } from 'vitest';
-import { boxVersions, ceoCliChoice, CLIS, CODEX_HOOK_EVENTS, codexHookCommand, CROSS_TURN_TOOLS, hookReviewKey, interruptions, launchArgs, localUrl, managerQuestion, nextSession, oneAtATime, screenSince, signedOutScreen, startupKey, trustKey, unwrapCmdShim, type LaunchContext } from './clis.ts';
+import { describe, expect, it, vi } from 'vitest';
+import { boxVersions, ceoCliChoice, CLIS, CODEX_HOOK_EVENTS, codexHookCommand, codexServersOff, CROSS_TURN_TOOLS, hookReviewKey, interruptions, launchArgs, localUrl, managerQuestion, nextSession, oneAtATime, screenSince, signedOutScreen, startupKey, trustKey, unwrapCmdShim, type LaunchContext } from './clis.ts';
 import { CLAUDE_CEO_DENIED_TOOLS, codexCeoArgs } from './cliRules.ts';
 import { sessionRules } from './officeRules.ts';
 import { LOCAL_PROVIDERS } from '../shared/models.ts';
@@ -362,6 +362,22 @@ describe('launchArgs', () => {
       llamacpp: { npm: '@ai-sdk/openai-compatible', name: 'llama.cpp', options: { baseURL: 'http://127.0.0.1:8080/v1' }, models: { 'qwen/coder': { name: 'qwen/coder' } } },
     });
     expect(JSON.parse(launchArgs('opencode', ctx({ model: 'anthropic/claude-opus-5-5' })).env.OPENCODE_CONFIG_CONTENT).provider).toBeUndefined();
+  });
+});
+
+describe('codexServersOff', () => {
+  const codex = { file: 'node', args: ['codex.js'] };
+
+  it("switches off every MCP server of the manager's own, whatever its name", async () => {
+    const exec = vi.fn(async () => JSON.stringify([{ name: 'context-mode', enabled: true, transport: { type: 'stdio' } }, { name: 'my "own".server', enabled: false }]));
+    expect(await codexServersOff(codex, '/ceo', exec)).toEqual(['-c', 'mcp_servers={"context-mode"={enabled=false},"my \\"own\\".server"={enabled=false}}']);
+    expect(exec).toHaveBeenCalledWith('node', ['codex.js', '-c', 'features.plugins=false', 'mcp', 'list', '--json'], { cwd: '/ceo', timeoutMs: 20_000 });
+    expect(await codexServersOff(codex, '/ceo', async () => '[]\n')).toEqual([]);
+  });
+
+  it('gives up when Codex does not say which there are', async () => {
+    for (const answer of ['No MCP servers configured yet.', '{}', '[{"id":"x"}]']) await expect(codexServersOff(codex, '/ceo', async () => answer)).rejects.toThrow();
+    await expect(codexServersOff(codex, '/ceo', async () => Promise.reject(new Error('exit 2')))).rejects.toThrow('exit 2');
   });
 });
 

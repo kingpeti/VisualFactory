@@ -60,7 +60,7 @@ describe('the read-only CEO', () => {
 
   it('has no shell, no subagents, nothing to write and nobody to ask on Codex', () => {
     const args = codexCeoArgs(false).join(' ');
-    for (const flag of ['features.shell_tool=false', 'agents.enabled=false', 'features.multi_agent=false', 'features.apps=false']) expect(args).toContain(`-c ${flag}`);
+    for (const flag of ['features.shell_tool=false', 'agents.enabled=false', 'features.multi_agent=false', 'features.apps=false', 'features.plugins=false', 'features.view_image=false']) expect(args).toContain(`-c ${flag}`);
     expect(args).toContain('--sandbox read-only --ask-for-approval never');
     expect(args).not.toContain('windows.sandbox');
     expect(codexCeoArgs(true).join(' ')).toContain('-c windows.sandbox="unelevated" --sandbox read-only');

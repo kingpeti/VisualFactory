@@ -78,7 +78,7 @@ export function CeoSettingsCard() {
   if (!ceo) return null;
   return (
     <div className="card ceo-settings">
-      <div className="row">
+      <div className="row wrap">
         <span className="avatar" style={{ background: ceo.color }}>
           {ceo.name[0]}
         </span>
@@ -129,7 +129,7 @@ export function CeoTab({ onOpenPhone }: { onOpenPhone?: () => void }) {
     <div className="tab-grid">
       <div>
         <div className="card">
-          <div className="row">
+          <div className="row wrap">
             <span className="avatar" style={{ background: ceo.color }}>
               {ceo.name[0]}
             </span>

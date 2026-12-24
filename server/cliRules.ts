@@ -117,17 +117,18 @@ export function claudeDenyRules(rules: OfficeRules, platform: NodeJS.Platform): 
 /** Claude Code's tools the CEO goes without: the shells, and every one that writes a file. */
 export const CLAUDE_CEO_DENIED_TOOLS = ['Bash', 'PowerShell', ...WRITE_TOOLS.keys()];
 
+/** What a Codex CEO goes without: subagents (by an older name), ChatGPT's connectors, plugins, and its tools for files. */
+const CODEX_CEO_FEATURES_OFF = ['shell_tool', 'multi_agent', 'apps', 'plugins', 'image_generation', 'view_image'];
+
 /**
- * A Codex CEO's flags: no shell, no subagents, no ChatGPT connectors, and none of Codex's own worktrees, which it makes
- * whatever the sandbox says. The sandbox refuses the patches its edit tool would still apply, and it can't stop to ask.
- * On Windows the sandbox is the one that needs no administrator to set it up.
+ * A Codex CEO's flags. It also gets none of Codex's own worktrees, which it makes whatever the sandbox says. The sandbox
+ * refuses the patches its edit tool would still apply, and it can't stop to ask. On Windows the sandbox is the one that
+ * needs no administrator to set it up. The manager's own MCP servers are codexServersOff's (clis.ts).
  */
 export function codexCeoArgs(win: boolean): string[] {
   return [
-    '-c', 'features.shell_tool=false',
+    ...CODEX_CEO_FEATURES_OFF.flatMap((feature) => ['-c', `features.${feature}=false`]),
     '-c', 'agents.enabled=false',
-    '-c', 'features.multi_agent=false', // an older Codex's name for it
-    '-c', 'features.apps=false',
     '-c', 'mcp_servers.codex_worktrees={command="none",enabled=false}',
     '-c', 'tool_output_token_limit=25000', // as much as Claude Code takes: it cuts the middle out of a longer answer
     ...(win ? ['-c', 'windows.sandbox="unelevated"'] : []),

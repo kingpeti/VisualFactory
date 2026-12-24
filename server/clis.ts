@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
+import { z } from 'zod';
 import { run } from './exec.ts';
 import { ceoCliOf, localModel, type LocalProvider } from '../shared/models.ts';
 import { CEO_CLIS, type AgentCli, type AgentRole, type CliView, type EffortLevel } from '../shared/types.ts';
@@ -203,6 +204,16 @@ export function ceoCliChoice(value: string, problemOf: (cli: AgentCli) => string
   if (!cli) return { refusal: `Unknown coding agent: ${value}.` };
   const problem = problemOf(cli);
   return problem ? { refusal: problem } : { cli };
+}
+
+/**
+ * Flags that switch off the MCP servers in the manager's own Codex config, for the CEO: they run outside Codex's sandbox,
+ * and one the manager approved there may do anything. Throws when Codex doesn't say which there are.
+ */
+export async function codexServersOff({ file, args }: Command, cwd: string, exec = run): Promise<string[]> {
+  const answer = await exec(file, [...args, '-c', 'features.plugins=false', 'mcp', 'list', '--json'], { cwd, timeoutMs: VERSION_MS });
+  const servers = z.array(z.object({ name: z.string() })).parse(JSON.parse(answer));
+  return servers.length ? ['-c', `mcp_servers={${servers.map(({ name }) => `${JSON.stringify(name)}={enabled=false}`).join(',')}}`] : [];
 }
 
 // ---------- starting one on a task ----------

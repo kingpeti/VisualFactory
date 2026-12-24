@@ -9,7 +9,7 @@ import { HOME_DIR } from './config.ts';
 import { BOX_CDP, BoxPty, boxHooksReady, finishedTurn, lookAtBoxCli, readFrom, type BoxCliRecord } from './boxCli.ts';
 import { BOX_BIN, BOX_CLI_BIN, BOX_HOME, boxSessionDir, signInCommand, tmuxKill } from './boxScripts.ts';
 import { BOX_ENV } from './cloud.ts';
-import { ADD_DIR_TITLE, bundledClaude, checkOpenCodeVersion, cliLabel, CLIS, CODEX_HOOK_SOURCE, codexThread, commandFor, hookReviewKey, interruptions, isCli, launchArgs, managerQuestion, NOTIFY_SOURCE, OPENCODE_PLUGIN_SOURCE, screenSince, signedOutScreen, startupKey, STATUSLINE_SOURCE, trustKey } from './clis.ts';
+import { ADD_DIR_TITLE, bundledClaude, checkOpenCodeVersion, cliLabel, CLIS, CODEX_HOOK_SOURCE, codexServersOff, codexThread, commandFor, hookReviewKey, interruptions, isCli, launchArgs, managerQuestion, NOTIFY_SOURCE, OPENCODE_PLUGIN_SOURCE, screenSince, signedOutScreen, startupKey, STATUSLINE_SOURCE, trustKey } from './clis.ts';
 import { adoptPty, discardPty, hooksReady as keeperHooksReady, keeperHookUrl, keeperPid, leaveKeeper, spawnPty, startKeeper, terminalsAvailable, type Pty } from './ptyClient.ts';
 import type { BoxApi } from './box.ts';
 import {
@@ -1059,11 +1059,12 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
   /** No CLI came of this session, so none will remove its folder when it closes. */
   const dropFiles = () => fs.rm(dir, { recursive: true, force: true, maxRetries: 5 }, () => undefined);
 
-  const begin = () => {
+  /** `first`: flags that come before the launch's own. */
+  const begin = (first: string[] = []) => {
     if (done || leaving) return dropFiles(); // stopped while its thread was being unarchived, or its version read
     let pty: Pty;
     try {
-      pty = spawnPty(cmd!.file, [...cmd!.args, ...launch.args], { cols: term.cols, rows: term.rows, cwd: opts.cwd, env }, metaOf(launching));
+      pty = spawnPty(cmd!.file, [...cmd!.args, ...first, ...launch.args], { cols: term.cols, rows: term.rows, cwd: opts.cwd, env }, metaOf(launching));
     } catch (err) {
       setTimeout(() => finish({ ok: false, text: '', errors: [`Could not start ${label}: ${(err as Error).message}`] }), 0);
       dropFiles();
@@ -1096,7 +1097,16 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
 
   if (box) void beginInBox(box);
   // Codex won't resume a thread the office archived (see codexThread): it's unarchived first.
-  else if (cli === 'codex' && opts.resumeSessionId) void codexThread('unarchive', opts.resumeSessionId).then(begin);
+  else if (cli === 'codex' && cmd && (opts.role === 'ceo' || opts.resumeSessionId)) {
+    const unarchived = opts.resumeSessionId ? codexThread('unarchive', opts.resumeSessionId) : undefined;
+    void Promise.all([opts.role === 'ceo' ? codexServersOff(cmd, opts.cwd) : [], unarchived]).then(
+      ([serversOff]) => begin(serversOff),
+      (error: Error) => {
+        finish({ ok: false, text: '', errors: [`Could not read which MCP servers your Codex has, so the office won't start the CEO on it: ${clip(error.message.split('\n')[0], 200)}`] });
+        begin(); // which only tidies up after a session that is over
+      },
+    );
+  }
   // The office looked at its version when it started; another one may be installed since.
   else if (cli === 'opencode' && cmd) {
     void checkOpenCodeVersion(cmd).then((problem) => {
