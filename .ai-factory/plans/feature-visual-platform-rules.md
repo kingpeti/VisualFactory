@@ -1542,7 +1542,7 @@ PR: `feat(clis): require OpenCode 2 and say how to install it`. Refs #19. Branch
 Anchors are main 100d7df; PRs 1-12 move them, so find code by the names given. Rename single-letter bindings on every
 touched line (naming rule). No new Backend method; the demo fake changes in Task 62.
 
-- [ ] Task 58: Version floor and CLI problems as pure helpers. (depends on PR 12) (#19)
+- [x] Task 58: Version floor and CLI problems as pure helpers. (depends on PR 12) (#19)
   Files: `server/clis.ts` (edit), `shared/types.ts` (edit), `server/clis.test.ts` (edit), `server/versions.test.ts` (edit).
   D30: first `gh issue edit 19 -R kingpeti/VisualFactory --body-file <scratch file>`: the floor is 2.4.4 (was 2.0.19).
   - `export const OPENCODE_MIN_VERSION = '2.4.4'` (D14: no upper bound; raise it only after a re-test).
@@ -1564,7 +1564,7 @@ touched line (naming rule). No new Backend method; the demo fake changes in Task
   checkOpenCodeVersion with a fake exec (V1 output, V2 output, rejection); versionAtLeast keeps 'demo' current.
   Logging: none (pure).
 
-- [ ] Task 59: Refuse a CLI with a problem wherever the office picks one. (depends on 58) (#19)
+- [x] Task 59: Refuse a CLI with a problem wherever the office picks one. (depends on 58) (#19)
   Files: `server/swarm.ts` (edit), `server/cliProblem.test.ts` (new).
   Replace `cliReady` (swarm.ts:2697-2699) with `private cliProblem(cli: AgentCli)` delegating to the pure helper, and
   throw its text in: hireAgent (:2334, local host only, HttpError 400); updateAgent (:2707, not for Box agents, 400;
@@ -1577,7 +1577,7 @@ touched line (naming rule). No new Backend method; the demo fake changes in Task
   Logging: after detectClis (:925-931) `console.warn` once per CLI with a problem (label, problem);
   `debugLog('opencode', 'version check', { version, ok })`.
 
-- [ ] Task 60: Re-check OpenCode's version before every spawn. (depends on 58) (#19)
+- [x] Task 60: Re-check OpenCode's version before every spawn. (depends on 58) (#19)
   Files: `server/cliRunner.ts` (edit).
   Where startCliSession starts a new local CLI (:979-982), add an opencode branch beside Codex's unarchive:
   `void checkOpenCodeVersion(command).then((problem) => (problem ? finish({ ok: false, text: '', errors: [problem] }) : begin()))`,
@@ -1586,7 +1586,7 @@ touched line (naming rule). No new Backend method; the demo fake changes in Task
   Tests: Task 58's checkOpenCodeVersion cases (no cliRunner session harness, D28).
   Logging: `debugLog('opencode', 'pre-spawn version', { agentId, ok })`.
 
-- [ ] Task 61: Show why a coding agent can't be picked. (depends on 58) (#19)
+- [x] Task 61: Show why a coding agent can't be picked. (depends on 58) (#19)
   Files: `client/src/ui/cliChoice.ts` (new), `client/src/ui/cliChoice.test.ts` (new), `client/src/ui/AgentSettings.tsx`
   (edit), `client/src/ui/Phone.tsx` (edit).
   Pure `cliChoices(clis: CliView[]): { id: AgentCli; label: string; disabled: boolean; title?: string }[]`: usable ones
@@ -1594,7 +1594,7 @@ touched line (naming rule). No new Backend method; the demo fake changes in Task
   (AgentSettings.tsx:27-38, also used by consoleSections.tsx:555 and :793) and Phone.tsx's own list (:94-102) render it.
   Tests: order, disabled flags, suffixes, title only with a problem. Logging: none (rendering).
 
-- [ ] Task 62: Demo fake and install docs. (depends on 58) (#19)
+- [x] Task 62: Demo fake and install docs. (depends on 58) (#19)
   Files: `server/demo.ts`, `server/cliProblem.test.ts`, `README.md`, `CLAUDE.md` (edit).
   demo detectClis (:856-857): opencode reports 'opencode v2.5.1 (demo)', the others keep 'demo'; no problem, so OpenCode
   stays selectable in --demo. README :21 and the table's OpenCode Install cell: OpenCode 2 (2.4.4 or later) with
@@ -1602,7 +1602,7 @@ touched line (naming rule). No new Backend method; the demo fake changes in Task
   fnm, global installs are per Node version. CLAUDE.md code map, clis.ts line (:84): "and OpenCode's version floor".
   Tests: every CLI from `createDemoBackend().detectClis()` has `cliProblem(...) === null`. Logging: none.
 
-- [ ] Task 63: Verify and open the PR. (depends on 58-62)
+- [x] Task 63: Verify and open the PR. (depends on 58-62)
   Gates: `npm run typecheck`; `npx vitest run server/clis.test.ts server/versions.test.ts server/cliProblem.test.ts
   client/src/ui/cliChoice.test.ts`; full `npm test`; `npm run build` (no package change: no smoke-package).
   Demo (port 4391, isolated SWARM_HOME, banner DEMO MODE): Settings, Real terminals; Default coding agent and an agent's
@@ -1613,6 +1613,18 @@ touched line (naming rule). No new Backend method; the demo fake changes in Task
   run on neither version, accepted because OpenCode is not on the office PC's PATH today (D41); updateSettings'
   defaultCli gets no new refusal); #19's "2.0.19" floor amended to 2.4.4 in Task 58 (D30); no follow-up issues.
   No AI attribution (D37). Tick Tasks 58-63 in the plan file.
+
+  As built: one text for every version below 2 (0.x too). The listed problem ends in "Then restart the office.", because
+  the office lists the CLIs only when it starts (OpenCode's version is read again before each session). Settings shows it under "Default coding agent", since a disabled
+  option's title is easy to miss. The list is a component of its own, `client/src/ui/cliChoice.tsx`, which the Phone uses
+  too. Task 60 was tried with a made-up `opencode` on PATH: too old, new enough, stopped during the check, and the office
+  quitting during it.
+  Added after review: agents whose CLI can't start take no work (each try would count against their issue or PR) and the
+  office says so once at the start; a follow-up to an OpenCode 1 session begins a new one with the agent's own CLI; a
+  message to a session that is still starting gets a 409 instead of being lost; a session that never started leaves no
+  files; `--version` of a .cmd shim that isn't npm's (pnpm) runs through cmd.exe; work, hires and setups the manager gives by
+  hand are checked too, also where they follow the default. README.md and docs/how-it-works.md say that OpenCode agents
+  don't work until PR 16, which takes those sentences out again.
 
 ### Phase 14: The CEO on Claude Code or Codex, read-only (M2, PR 14)
 PR: `feat(ceo): run the CEO read-only on Claude Code or Codex`. Closes #20. Branch `feature/visual-ceo-any-cli`. Depends on PR 9, 10, 11, 12, 13.
@@ -1899,6 +1911,8 @@ Manager gate: real Codex checks (Task 79) on codex-cli 0.166.0 and on the latest
   phase's boxes.
 
 ### Phase 16: OpenCode 2 launch and turn plugin (M2, PR 16)
+Also takes out what README.md (its table's Status row too) and docs/how-it-works.md say about OpenCode agents not
+working yet (PR 13).
 PR: `feat(clis): run OpenCode 2 with a private server and V2 plugin`. Closes #19. Branch
 `feature/visual-opencode2-launch`. Depends on PR 13, 14, 15.
 Manager gate: one real OpenCode 2 run on Windows before merge (#19 acceptance, D15), steps in Task 85.

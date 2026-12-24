@@ -882,7 +882,7 @@ export function createDemoBackend(scale: DemoScale | null = null): Backend {
     hooksReady: () => undefined,
     releaseClis: async () => undefined,
     detectClis: async () =>
-      CLIS.map((c) => ({ id: c.id, label: c.label, installed: true, version: 'demo', integrated: c.integrated })),
+      CLIS.map(({ id, label, integrated }) => ({ id, label, installed: true, version: id === 'opencode' ? 'opencode v2.5.1 (demo)' : 'demo', integrated })),
     previews: demoPreviews,
     office: demoOffice,
     voice: demoVoice,

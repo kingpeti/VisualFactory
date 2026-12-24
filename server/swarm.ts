@@ -42,7 +42,7 @@ import { drainDecision, lastUpdateMessage, POSTPONE_MS, type DrainInput, type La
 import { clampPacingSessions, DEFAULT_PACING_SESSIONS, mayStart, PACING_MS, pacingMessage, resumeRefusal, usageLabel, usageView, waived, warningView, type UsageWarning, type Waiver, type WorkKind } from './pacing.ts';
 import { emptyHistory, loadHistory, opsView, recordChecks, recordCost, recordMerges, recordQa, type OpsFloorState, type OpsHistory } from './metrics.ts';
 import { clampTrimIdleMin, DEFAULT_TRIM_IDLE_MIN, desksToTrim, formatBytes, freedMessage, idleSince, TRIM_SWEEP_MS } from './deskTrim.ts';
-import { boxVersions, cliLabel, isCli } from './clis.ts';
+import { boxVersions, cliLabel, cliProblem, isCli } from './clis.ts';
 import { machineName, type MachineProvider } from './machines.ts';
 import { MACHINES_DIR, type DeskTrim } from './workspace.ts';
 import { envSecrets, Journal } from './journal.ts';
@@ -627,7 +627,9 @@ export class Swarm {
     handedOver: false, // sessions cut off by the hand-over are the restarted office's to recover
   };
   private lastOfficeView = '';
-  private clis: CliView[] = []; // coding-agent CLIs found on this machine (detected at startup)
+  private clis: CliView[] = []; // coding-agent CLIs found on this machine (lookForClis)
+  private cliLooks = 0;
+  private refusedClis = new Map<AgentCli, string>(); // why a session's CLI was refused, until the next look at them is in
   /** Phone messages read aloud. The demo keeps its own key and clips, so it never touches the real ones. */
   readonly voice: Voice;
   /** The real local weather (Settings → Weather), read by the server so it's cached and survives a restart. */
@@ -860,10 +862,14 @@ export class Swarm {
       await Promise.all(this.state.agents.filter((a) => a.host === 'box' && a.machine).map((a) => this.boxMachines.sweepStrays(a.machine!, a.boxCli ? [a.boxCli.token] : []).catch(() => 0)));
     }
     for (const r of this.state.repos) this.repoRt.set(r.id, { issues: [], pulls: [], lastSync: null, syncing: false, cloneStatus: 'pending', lastMergedAt: null, folderSync: null, merging: false, closedIssues: new Map(), closedPulls: new Map(), openAt: new Map() });
-    const restart = await this.reconcileRestart((a) => followKeptCli(a, back.find((c) => c.agentId === a.id)));
+    const keptOf = (agent: PersistedAgent) => back.find(({ agentId }) => agentId === agent.id);
+    const restart = await this.reconcileRestart((agent) => followKeptCli(agent, keptOf(agent)));
     interrupted.push(...restart.interrupted);
     for (const c of back) if (c.busy && !restart.carryOn.some((a) => a.id === c.agentId)) this.agentRt.get(c.agentId)?.terminal?.releaseIdle?.();
-    for (const a of restart.carryOn) this.reattachSession(a);
+    for (const agent of restart.carryOn) {
+      const kept = keptOf(agent);
+      if (kept) this.reattachSession(agent, kept);
+    }
     this.backend.hooksReady();
     // Cloud agents who waited for a sign-in: still signed out (a new sign-in starts in their terminal), or signed in now.
     for (const a of this.state.agents) if (a.host === 'box' && a.needsSignIn) void this.checkSignIn(a);
@@ -934,13 +940,7 @@ export class Swarm {
     setInterval(() => this.emitOps(), OPS_TICK_MS); // the clock moves the numbers too: the last hour, today, errors turning into alarms
     setInterval(() => this.notifyStuck(), 60_000);
     setInterval(() => this.watchdogTick(), WATCHDOG_MS);
-    void this.backend
-      .detectClis()
-      .then((clis) => {
-        this.clis = clis;
-        this.broadcast({ type: 'clis', clis });
-      })
-      .catch((err) => console.warn('could not look for agent CLIs', err));
+    void this.lookForClis();
     await this.journal.start();
     // A fresh demo office has yesterday to replay too.
     if (this.backend.demo) void this.journal.hasPastDays().then((has) => (has ? undefined : this.journalSample())).catch((err) => console.warn('could not write the sample day', err));
@@ -1040,7 +1040,7 @@ export class Swarm {
       }
       if (this.slotsFull()) continue; // stays 'stopped'; the manager can resume it later
       counts.resumed++;
-      void this.message(a.id, resumeNote(a, fix)).catch((err) => console.warn(`could not resume ${a.name}`, err));
+      void this.message(a.id, resumeNote(a, fix), 'office').catch((err) => console.warn(`could not resume ${a.name}`, err));
     }
   }
 
@@ -2068,11 +2068,18 @@ export class Swarm {
   async createIssue(repoId: string, title: string, body: string, assignTo?: string) {
     const repo = this.repo(repoId);
     if (!title.trim()) throw new HttpError(400, 'An issue needs a title');
+    if (assignTo) {
+      // Before it's filed: trying again would file it twice.
+      const assignee = this.agent(assignTo);
+      if (assignee.repoId !== repo.id || assignee.role === 'ceo') throw new HttpError(400, `${assignee.name} doesn't work on ${repo.fullName}`);
+      this.checkCanWork(assignee);
+    }
     const number = await this.backend.createIssue(repo.fullName, title.trim(), body);
     await this.syncRepo(repo.id);
     this.toast('success', `Issue #${number} filed on ${repo.fullName}`);
-    if (assignTo) await this.assign(assignTo, number);
-    else setTimeout(() => this.schedule(), 200);
+    // It is filed now, whoever works on it: someone who got other work meanwhile leaves it on the board.
+    if (assignTo) await this.assign(assignTo, number).catch((error: Error) => this.toast('error', `Issue #${number} stays on the board: ${error.message}`));
+    setTimeout(() => this.schedule(), 200);
     return number;
   }
 
@@ -2361,7 +2368,9 @@ export class Swarm {
     const cli = isCli(opts.cli) ? opts.cli : '';
     const host = this.hostFor(opts.host, cli || this.state.settings.defaultCli, !!opts.strict);
     // A cloud agent's CLI is the one the office installs in their Box, not this computer's.
-    if (cli && host === 'local' && !this.cliReady(cli)) throw new HttpError(400, `${cliLabel(cli)} isn't installed on this computer.`);
+    // On the default, only the manager's own hire is refused: a floor being connected gets its team anyway.
+    const problem = host !== 'local' ? null : cli ? this.namedTrouble(cli) : opts.strict ? this.cannotStart({ host, cli }) : null;
+    if (problem) throw new HttpError(400, problem);
     const id = opts.id && !this.state.agents.some((a) => a.id === opts.id) ? opts.id : crypto.randomUUID();
     const agent: PersistedAgent = {
       id,
@@ -2456,10 +2465,10 @@ export class Swarm {
    * Move an agent between this computer and the cloud, while they have no task. Their old machine goes (unpushed work
    * saved to leftovers); sessions can't move between machines, so their next one starts fresh.
    */
-  private moveAgent(a: PersistedAgent, to: MachineHost) {
+  private moveAgent(a: PersistedAgent, to: MachineHost, cli = a.cli) {
     if ((a.host ?? 'local') === to) return;
     if (a.task || BUSY.includes(a.status)) throw new HttpError(409, `${a.name} is on a task: move them once it's done.`);
-    const host = this.hostFor(to, a.cli || this.state.settings.defaultCli, true, a);
+    const host = this.hostFor(to, cli || this.state.settings.defaultCli, true, a);
     const from = a.host ?? 'local';
     this.agentRt.get(a.id)?.terminal?.releaseIdle?.(); // a CLI still waiting at its prompt stays where it was
     const rt = this.agentRt.get(a.id);
@@ -2730,23 +2739,22 @@ export class Swarm {
     return NAMES.find((n) => !taken.has(n)) || `Agent ${this.state.agents.length + 1}`;
   }
 
-  /** The coding agent is installed here (or the office hasn't looked yet: then the session says so if it isn't). */
-  private cliReady(cli: AgentCli) {
-    return !this.clis.length || this.clis.some((c) => c.id === cli && c.installed);
-  }
-
   updateAgent(id: string, patch: { name?: string; model?: string; effort?: string; cli?: string; host?: string; look?: string; color?: string; hair?: string; style?: unknown }) {
     const a = this.agent(id);
-    if (patch.host !== undefined && a.role !== 'ceo' && (patch.host === 'box' || patch.host === 'local')) this.moveAgent(a, patch.host);
-    if (patch.cli !== undefined && a.role !== 'ceo') {
-      const cli = isCli(patch.cli) ? patch.cli : '';
-      if (a.host === 'box' && (cli || this.state.settings.defaultCli) === 'opencode') throw new HttpError(400, `${a.name} works in the cloud, where OpenCode can't run yet: move them to this computer first.`);
-      if (cli && a.host !== 'box' && !this.cliReady(cli)) throw new HttpError(400, `${cliLabel(cli)} isn't installed on this computer.`);
-      const changed = cli !== a.cli;
-      a.cli = cli;
-      // Another coding agent in their Box has a login of its own (or needs one).
-      if (changed && a.host === 'box') void this.checkSignIn(a, true);
+    const newHost = a.role !== 'ceo' && (patch.host === 'box' || patch.host === 'local') ? patch.host : null;
+    const cli = a.role === 'ceo' || patch.cli === undefined ? a.cli : isCli(patch.cli) ? patch.cli : '';
+    const changed = cli !== a.cli;
+    const host = newHost ?? a.host ?? 'local';
+    if (changed || host !== (a.host ?? 'local')) {
+      // All of it before the move, which can't be taken back.
+      if (changed && host === 'box' && (cli || this.state.settings.defaultCli) === 'opencode') throw new HttpError(400, `${a.name} works in the cloud, where OpenCode can't run yet: move them to this computer first.`);
+      const problem = (changed && cli && host !== 'box' && this.namedTrouble(cli)) || this.cannotStart({ host, cli });
+      if (problem) throw new HttpError(400, problem);
     }
+    if (newHost) this.moveAgent(a, newHost, cli);
+    a.cli = cli;
+    // Another coding agent in their Box has a login of its own (or needs one).
+    if (changed && a.host === 'box') void this.checkSignIn(a, true);
     if (patch.name?.trim() && patch.name.trim() !== a.name) {
       a.name = patch.name.trim().slice(0, 24);
       a.look = lookFor(a.name);
@@ -2819,9 +2827,12 @@ export class Swarm {
   }
 
   /** An agent whose CLI kept working through the office's restart: the office follows its session again. */
-  private reattachSession(a: PersistedAgent) {
-    const repo = this.state.repos.find((r) => r.id === a.repoId);
+  private reattachSession(a: PersistedAgent, kept: ReconnectedCli) {
+    const repo = this.state.repos.find(({ id }) => id === a.repoId);
     if (!repo) return;
+    // The running CLI says whose session it is: the agent's record may still name the one before, or none yet.
+    a.sessionId = kept.resumeId ?? (a.sessionCli === kept.cli ? a.sessionId : null);
+    a.sessionCli = kept.cli;
     this.appendLog(a, [{ kind: 'system', text: '↻ The office restarted; their CLI kept working and the office is following it again.' }]);
     this.startAgentSession(a, repo, this.deskOf(a, repo), '', '', a.sessionId ?? undefined, undefined, 'reattach');
   }
@@ -2868,7 +2879,7 @@ export class Swarm {
     const a = this.agent(agentId);
     const repo = this.repo(a.repoId);
     if (a.role === 'ceo') throw new HttpError(400, `${a.name} runs the company; give issues to the agents on the floors.`);
-    if (BUSY.includes(a.status)) throw new HttpError(409, `${a.name} is busy: ${this.agentDoing(a)}`);
+    this.checkCanWork(a);
     this.ensureSlot();
     const issues = this.repoRt.get(repo.id)?.issues ?? [];
     const issue = issues.find((i) => i.number === issueNumber);
@@ -2898,13 +2909,16 @@ export class Swarm {
    * How an agent's next session runs: the CLI in their terminal (the terminal runtime), or Claude Code through the
    * SDK. A session can only be resumed by the CLI that made it, so a follow-up stays with that CLI.
    */
-  private sessionRuntime(a: PersistedAgent, resume?: string): { terminal?: AgentTerminal; cli?: AgentCli; label?: string; resumeSessionId?: string } {
+  private sessionRuntime(a: PersistedAgent, resume?: string, running = false): { terminal?: AgentTerminal; cli?: AgentCli; label?: string; resumeSessionId?: string } {
     // A cloud agent's CLI always runs in a terminal: their Box's, which needs nothing from this computer.
     const inTerminal = a.host === 'box' || (this.state.settings.runtime === 'terminal' && this.backend.terminals);
     let cli: AgentCli = a.role === 'ceo' ? 'claude' : a.cli || this.state.settings.defaultCli;
-    if (resume && a.sessionCli && a.sessionCli !== cli) {
-      if (inTerminal) cli = a.sessionCli;
-      else if (a.sessionCli !== 'claude') resume = undefined;
+    if (running && inTerminal && a.sessionCli) cli = a.sessionCli;
+    else if (resume && a.sessionCli && a.sessionCli !== cli) {
+      // One that can't start here any more (an OpenCode 1) would refuse every follow-up: they begin again with their own.
+      const starts = a.host === 'box' || !this.cliTrouble(a.sessionCli);
+      if (inTerminal && starts) cli = a.sessionCli;
+      else if (inTerminal || a.sessionCli !== 'claude') resume = undefined;
     }
     if (!inTerminal) return { resumeSessionId: resume };
     const what = a.role === 'ceo' ? a.issueTitle : a.task === 'qa' ? `QA · PR #${a.prNumber}` : a.task === 'fix' ? `fixing PR #${a.prNumber}` : a.issueNumber ? `#${a.issueNumber} ${a.issueTitle ?? ''}` : null;
@@ -2939,7 +2953,7 @@ export class Swarm {
       const run = this.agentRt.get(agentId)?.run;
       const follow = () => {
         if (this.agentRt.get(agentId)?.run !== run) return; // on to something else, which closes that CLI or follows it
-        void this.message(agentId, text, true).catch(() => {
+        void this.message(agentId, text, 'terminal').catch(() => {
           // Refused while the office still looks at what their last turn left. A Box's CLI is at it by then (here, it isn't sent): followed in a moment.
           const agent = this.state.agents.find((candidate) => candidate.id === agentId);
           if (agent?.host === 'box' && BUSY.includes(agent.status)) setTimeout(follow, 1000);
@@ -3242,8 +3256,8 @@ export class Swarm {
     systemAppend: string,
     resumeSessionId?: string,
     outputSchema?: Record<string, unknown>,
-    /** typed: the manager typed the prompt at the CLI; reattach: follow the CLI that kept working through a restart. */
-    mode: 'typed' | 'reattach' | null = null,
+    /** message: the manager's follow-up; typed: one they typed at the CLI; reattach: follow the CLI that kept working through a restart. */
+    mode: 'message' | 'typed' | 'reattach' | null = null,
   ) {
     const rt = this.agentRt.get(a.id);
     if (!rt || !this.state.agents.includes(a)) return; // let go meanwhile
@@ -3295,7 +3309,7 @@ export class Swarm {
     systemAppend: string,
     resumeSessionId: string | undefined,
     outputSchema: Record<string, unknown> | undefined,
-    mode: 'typed' | 'reattach' | null,
+    mode: 'message' | 'typed' | 'reattach' | null,
     box?: BoxTarget,
     linked?: string[],
   ) {
@@ -3303,7 +3317,7 @@ export class Swarm {
     if (!rt || !this.state.agents.includes(a)) return; // let go meanwhile
     // A session started in a folder that's gone dies at once (Windows exit 267): set the desk up again first. (A Box's
     // desk is taken to be there: looking would wake it.)
-    if (a.host !== 'box' && sessionStart(this.backend.deskExists(cwd), mode) === 'prepare') {
+    if (a.host !== 'box' && sessionStart(this.backend.deskExists(cwd), mode === 'message' ? null : mode) === 'prepare') {
       const machine = a.machine;
       // An agent who moved to their machine meanwhile can't resume a session from their old desk (machineOf).
       void this.restoreDesk(a, repo).then((dir) => dir && this.startAgentSession(a, repo, dir, prompt, systemAppend, a.machine === machine ? resumeSessionId : undefined, outputSchema, mode));
@@ -3313,7 +3327,8 @@ export class Swarm {
     this.activity.set(a.id, Date.now());
     const { run } = rt;
     const prRun = this.prRunOf(a);
-    const how = this.sessionRuntime(a, resumeSessionId);
+    const how = this.sessionRuntime(a, resumeSessionId, mode === 'typed' || mode === 'reattach');
+    if (resumeSessionId && !how.resumeSessionId) this.appendLog(a, [{ kind: 'system', text: `Their last session was ${cliLabel(a.sessionCli ?? 'claude')}'s, which can't go on here: they start a new one.` }]);
     const linkedDirs = linked ?? (a.host === 'box' ? [] : this.linkedRepos(repo).map((linkedRepo) => this.backend.mainDir(linkedRepo.fullName)));
     const machineEnv = this.machineEnv(a);
     this.emitAgent(a);
@@ -3380,11 +3395,16 @@ export class Swarm {
         limited: (at) => this.pauseForLimit(at),
         usageWarning: (info) => this.paceForWarning(info),
         finished: (result) => {
+          if (result.cliRefused) {
+            // It was replaced since the office looked: nobody else should try it meanwhile.
+            this.refusedClis.set(how.cli ?? 'claude', result.errors.join('; '));
+            void this.lookForClis();
+          }
           if (rt.run !== run) return this.lateResult(a, repo, run, prRun, result);
           // A cloud agent's CLI whose login expired: the task carries on (the same conversation) once it's signed in again.
           const again = () => this.startAgentSession(a, repo, cwd, a.sessionId ? SIGNED_IN_AGAIN : prompt, systemAppend, a.sessionId ?? undefined, outputSchema, null);
           if (a.host === 'box' && result.signedOut) void this.signedOutMidTask(a, repo, result, how.cli ?? 'claude', again);
-          else void this.onFinished(a, repo, result);
+          else void this.onFinished(a, repo, result, mode === 'message');
         },
       },
     );
@@ -3420,7 +3440,7 @@ export class Swarm {
     this.holdForSignIn(a, cli, again, true);
   }
 
-  private async onFinished(a: PersistedAgent, repo: PersistedRepo, result: SessionResult) {
+  private async onFinished(a: PersistedAgent, repo: PersistedRepo, result: SessionResult, followUp = false) {
     const rt = this.agentRt.get(a.id);
     if (!rt || !this.state.agents.includes(a)) return; // fired
     if (this.officeUpdate.handedOver && a.host !== 'box') return; // stopped for the office's update: recovered like after a restart
@@ -3437,7 +3457,11 @@ export class Swarm {
     if (result.interrupted) this.interrupted(a);
 
     if (this.dropping.has(a.id)) this.dropTask(a, '↺ Cleared desk. Ready for new work.'); // stopped: its issue or PR closed
-    else if (a.task === 'qa') await this.onQaFinished(a, repo, result);
+    else if (result.cliRefused && followUp) this.fail(a, result, 'your message'); // they keep their branch and conversation
+    else if (result.cliRefused) {
+      a.status = 'idle';
+      this.requeue(a, "their coding agent can't start");
+    } else if (a.task === 'qa') await this.onQaFinished(a, repo, result);
     else if (a.task === 'fix') await this.onFixFinished(a, repo, result);
     else await this.onIssueFinished(a, repo, result);
 
@@ -3510,6 +3534,7 @@ export class Swarm {
     void this.message(
       a.id,
       `You finished without opening a pull request for #${a.issueNumber}. Finish the remaining steps now: commit, push your branch and open the PR with "Closes #${a.issueNumber}". If the issue can't be done, open a draft PR that explains why.`,
+      'office',
     ).catch(() => this.releaseIssue(a, repo));
   }
 
@@ -3576,6 +3601,10 @@ export class Swarm {
     const rec = this.state.qa.find((q) => q.repoId === repo.id && q.prNumber === prNumber);
     if (rec?.status === 'testing' || rec?.status === 'fixing') throw new HttpError(409, `PR #${prNumber} is already ${rec.status}`);
     this.refuseWhileMerging(repo.id, prNumber); // whatever its status: the manager's Merge anyway may be on a stuck one
+    const tester = agentId ? this.agent(agentId) : null;
+    if (tester && (tester.repoId !== repo.id || tester.role === 'ceo')) throw new HttpError(400, `${tester.name} doesn't work on ${repo.fullName}`);
+    if (tester) this.checkCanWork(tester);
+    if (tester) this.ensureSlot();
     if (rec && (rec.status === 'needs-human' || rec.status === 'passed' || rec.status === 'failed')) {
       // a fresh start: the manager decided it deserves another round
       rec.round += 1;
@@ -3584,10 +3613,6 @@ export class Swarm {
       if (rec.preQa) Object.assign(rec, { fixReason: rec.preQa.fixReason, preQa: null }); // QA gets the test it was queued for
     }
     const dev = this.state.agents.find((a) => a.repoId === repo.id && a.role !== 'ceo' && a.task !== 'qa' && (a.prNumber === prNumber || a.branch === pr.headRefName));
-    const tester = agentId ? this.agent(agentId) : null;
-    if (tester && (tester.repoId !== repo.id || tester.role === 'ceo')) throw new HttpError(400, `${tester.name} doesn't work on ${repo.fullName}`);
-    if (tester && BUSY.includes(tester.status)) throw new HttpError(409, `${tester.name} is busy: ${this.agentDoing(tester)}`);
-    if (tester) this.ensureSlot();
     this.clearPrepStrikes(repo.id, prNumber);
     this.queueQa(repo, prNumber, dev ?? null, pr.closesIssues[0] ?? null);
     const queued = this.state.qa.find((q) => q.repoId === repo.id && q.prNumber === prNumber && q.status === 'queued');
@@ -4042,7 +4067,7 @@ export class Swarm {
         a.status = 'done';
         this.appendLog(a, [{ kind: 'system', text: `No new commits were pushed for PR #${rec.prNumber}; asking ${a.name} once more.` }]);
         // message() starts the session before its first await, so the scheduler can't hand this developer other work first.
-        void this.message(a.id, noPushNudge(rec.prNumber, repo.defaultBranch, rec.fixReason === 'manager')).catch(() => {
+        void this.message(a.id, noPushNudge(rec.prNumber, repo.defaultBranch, rec.fixReason === 'manager'), 'office').catch(() => {
           if (rec.status !== 'fixing') return;
           this.unpushed(a, repo, rec, step);
           this.emitAgent(a);
@@ -4113,8 +4138,9 @@ export class Swarm {
     }
   }
 
-  /** A message for an agent: sent into their running session, or a follow-up that resumes it. typed: the manager typed it at their CLI's prompt, where it's already running. */
-  async message(id: string, text: string, typed = false) {
+  /** A message for an agent: sent into their running session, or a follow-up that resumes it. terminal: the manager typed it at their CLI's prompt, where it's already running; office: the office's own, to go on with assigned work. */
+  async message(id: string, text: string, from: 'manager' | 'terminal' | 'office' = 'manager') {
+    const typed = from === 'terminal';
     const a = this.agent(id);
     if (a.role === 'ceo') return this.messageCeo(text);
     const repo = this.repo(a.repoId);
@@ -4137,11 +4163,12 @@ export class Swarm {
     a.startedAt = Date.now();
     if (a.task === null) a.task = 'issue';
     const fixing = a.task === 'fix' && a.prNumber ? { pr: a.prNumber, headRef: a.branch } : undefined;
-    this.startAgentSession(a, repo, cwd, text, this.buildSystemAppend(a, repo, cwd, a.branch, fixing), a.sessionId, undefined, typed ? 'typed' : null);
+    this.startAgentSession(a, repo, cwd, text, this.buildSystemAppend(a, repo, cwd, a.branch, fixing), a.sessionId, undefined, typed ? 'typed' : from === 'manager' ? 'message' : null);
   }
 
   updateSettings(patch: SettingsPatch) {
     const s = this.state.settings;
+    const { defaultCli, runtime } = s;
     if (patch.sessionLimit !== undefined) s.sessionLimit = Math.max(0, Math.round(Number(patch.sessionLimit)) || 0);
     // The default model belongs to the default coding agent: a new agent starts on its own default.
     if (isCli(patch.defaultCli) && patch.defaultCli !== s.defaultCli) {
@@ -4151,6 +4178,7 @@ export class Swarm {
     if (patch.defaultModel !== undefined) s.defaultModel = String(patch.defaultModel).trim() || (s.defaultCli === 'claude' ? DEFAULT_MODEL : '');
     if (patch.defaultEffort !== undefined && EFFORTS.includes(patch.defaultEffort)) s.defaultEffort = patch.defaultEffort;
     if (patch.runtime === 'terminal' || patch.runtime === 'sdk') s.runtime = patch.runtime;
+    if (s.defaultCli !== defaultCli || s.runtime !== runtime) this.tellWhoCannotStart();
     if (patch.scaling === 'approve' || patch.scaling === 'auto') s.scaling = patch.scaling;
     if (patch.maxAgents !== undefined) s.maxAgents = clampMaxAgents(patch.maxAgents);
     if (patch.ceoHeartbeatMin !== undefined) s.ceoHeartbeatMin = Math.max(0, Math.min(1440, Math.round(Number(patch.ceoHeartbeatMin)) || 0));
@@ -4220,7 +4248,60 @@ export class Swarm {
    */
   private isFree(a: PersistedAgent) {
     if (a.needsSignIn) return false; // a cloud agent waiting to be signed in takes no work (docs/cloud.md)
+    if (this.cannotStart(a)) return false; // each try would count against the issue or PR they got
     return FREE.includes(a.status) || (a.status === 'error' && Date.now() - (a.endedAt ?? 0) >= ERROR_COOLDOWN_MS);
+  }
+
+  /** Why an agent's coding agent can't start on this computer; null when it can, or when it isn't started here (in the cloud, by the SDK). */
+  private cannotStart(agent: Pick<PersistedAgent, 'host' | 'cli'>): string | null {
+    if (agent.host === 'box' || this.state.settings.runtime !== 'terminal' || !this.backend.terminals) return null;
+    return this.cliTrouble(agent.cli || this.state.settings.defaultCli);
+  }
+
+  /** The same for a CLI. OpenCode's version decides, so it has to wait until the office has read it. */
+  private cliTrouble(cli: AgentCli): string | null {
+    if (!this.clis.length && cli === 'opencode') return "The office hasn't read OpenCode's version yet.";
+    return this.namedTrouble(cli);
+  }
+
+  /** The same for one picked by its name, which can be before the office has looked. */
+  private namedTrouble(cli: AgentCli): string | null {
+    return this.refusedClis.get(cli) ?? cliProblem(this.clis, cli);
+  }
+
+  /** Which CLIs this computer has: when the office starts, and when one was replaced while it ran. */
+  private async lookForClis() {
+    const look = ++this.cliLooks;
+    const clis = await this.backend.detectClis().catch((error) => void console.warn('could not look for agent CLIs', error));
+    if (look !== this.cliLooks) return; // a later look knows better
+    if (!clis) return this.tellWhoCannotStart();
+    this.refusedClis.clear();
+    if (JSON.stringify(clis) === JSON.stringify(this.clis)) return;
+    this.clis = clis;
+    this.broadcast({ type: 'clis', clis });
+    for (const { id, version, problem } of clis) {
+      if (problem) console.warn(problem);
+      if (id === 'opencode') debugLog('opencode', 'version check', { version, ok: !problem });
+    }
+    this.tellWhoCannotStart();
+  }
+
+  /** Refuses work the manager hands to an agent who is busy or couldn't start on it. */
+  private checkCanWork(agent: PersistedAgent) {
+    if (BUSY.includes(agent.status)) throw new HttpError(409, `${agent.name} is busy: ${this.agentDoing(agent)}`);
+    const problem = this.cannotStart(agent);
+    if (problem) throw new HttpError(409, `${agent.name} can't take work: ${problem}`);
+  }
+
+  /** Once the office knows its CLIs, or its default changed: whose can't start, so the manager knows why they take no work. */
+  private tellWhoCannotStart() {
+    const team = this.state.agents.filter(({ role }) => role !== 'ceo');
+    for (const problem of new Set(team.map((agent) => this.cannotStart(agent)))) {
+      if (!problem) continue;
+      const agents = team.filter((agent) => this.cannotStart(agent) === problem);
+      for (const agent of agents) this.appendLog(agent, [{ kind: 'error', text: `⏸ They take no work: ${problem}` }]);
+      this.postMessage('office', `⏸ ${agents.map(({ name }) => name).join(', ')} can't take work: ${problem} You can also give them another coding agent (Team tab, or Settings for the default).`);
+    }
   }
 
   /** A floor's agents who can take work now, by desk. */
@@ -4283,7 +4364,7 @@ export class Swarm {
     const fixes = waiting('failed', 'fix');
     const owed = new Set(fixes.map((q) => q.devAgentId).filter((id): id is string => !!id));
     for (const rec of waiting('queued', 'qa')) {
-      const othersCan = this.state.agents.some((a) => a.repoId === repo.id && a.role !== 'ceo' && a.id !== rec.devAgentId && a.status !== 'stopped');
+      const othersCan = this.state.agents.some((a) => a.repoId === repo.id && a.role !== 'ceo' && a.id !== rec.devAgentId && a.status !== 'stopped' && !this.cannotStart(a));
       const tester = pickTester(free, rec.devAgentId, owed, othersCan, now - rec.updatedAt);
       if (!tester) continue;
       void this.runQa(tester, repo, rec);
@@ -5683,7 +5764,7 @@ export class Swarm {
   private teamNow(repo: PersistedRepo): TeamNow {
     const pending = this.state.requests.filter((q) => q.repoId === repo.id && q.status === 'pending');
     return {
-      agents: this.state.agents.filter((a) => a.repoId === repo.id).map((a) => ({ id: a.id, desk: a.desk, free: this.isFree(a) })),
+      agents: this.state.agents.filter((a) => a.repoId === repo.id).map((a) => ({ id: a.id, desk: a.desk, free: this.isFree(a) || (!BUSY.includes(a.status) && !!this.cannotStart(a)) })), // one who can't start is idle too
       pendingHires: pending.filter((q) => q.kind === 'hire').sort((x, y) => x.createdAt - y.createdAt).map((q) => q.id),
       pendingLetGos: pending.filter((q) => q.kind === 'let-go' && q.agentId).map((q) => ({ id: q.id, agentId: q.agentId! })),
     };
@@ -5748,11 +5829,13 @@ export class Swarm {
     const reason = String(x.reason ?? '').trim().slice(0, 600);
     if (!reason) throw new Error('Say why: the manager reads the reason.');
     const cli: AgentCli | '' = isCli(x.cli) ? x.cli : '';
-    if (cli && !this.cliReady(cli)) throw new Error(`${cliLabel(cli)} isn't installed here. Installed: ${this.clis.filter((c) => c.installed).map((c) => c.id).join(', ') || 'none'}.`);
     const max = this.state.settings.maxAgents;
     const team = this.teamNow(repo);
     const before = plannedSize(team);
     const plan = scalePlan(team, Number(x.size), max);
+    const { defaultCli } = this.state.settings;
+    const problem = cli ? this.namedTrouble(cli) : plan.hire ? this.cannotStart({ host: this.hostFor('', defaultCli, false), cli }) : null;
+    if (problem) throw new Error(`${problem} You can use: ${this.clis.filter(({ id }) => !this.namedTrouble(id)).map(({ id }) => id).join(', ') || 'none'}.`);
     const counting = team.pendingHires.length + team.pendingLetGos.length ? ', counting the team changes waiting for the manager' : '';
     if (plan.size === before) return `Floor ${repo.floor} already has ${before} agent${before === 1 ? '' : 's'}${counting}${Number(x.size) > max ? ` (its most: ${max})` : ''}. Nothing changed.`;
     for (const id of [...plan.cancelHires, ...plan.cancelLetGos]) {

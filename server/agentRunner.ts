@@ -71,6 +71,8 @@ export interface SessionResult {
   interrupted?: boolean;
   /** A cloud agent's CLI isn't signed in, or its login expired: the task waits for the manager to sign it in again. */
   signedOut?: boolean;
+  /** The OpenCode on this computer is one the office doesn't run (too old, or its version can't be read): nothing started, so the task has no strike coming. */
+  cliRefused?: boolean;
 }
 
 export interface SessionCallbacks {

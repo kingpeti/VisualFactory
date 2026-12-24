@@ -18,7 +18,7 @@ That's it. cubefarm checks your machine, starts the office and opens it in your 
 - **git** (with 2.54 or later, git itself also keeps the agents on this computer from pushing to your default branch on GitHub; an older one works without that)
 - **The GitHub CLI**, signed in: install it from [cli.github.com](https://cli.github.com), then run `gh auth login`
 - **Claude Code, signed in**: it comes with cubefarm, so there's nothing to install. Run `npx cubefarm login` once to sign in with your Claude subscription. It's the default coding agent, and the CEO always runs on it.
-- **Codex or OpenCode** (optional): if you have them installed and signed in, any agent can run them instead (see [Coding agents](#coding-agents)).
+- **Codex or OpenCode 2** (optional): if you have them installed and signed in, any agent can run them instead (see [Coding agents](#coding-agents)).
 - **Google Chrome**, for agents that test your app in a browser.
 
 It runs on Windows, macOS and Linux. Not sure you're ready? `npx cubefarm doctor` checks all of it.
@@ -44,10 +44,12 @@ Every agent, the CEO included, is the actual coding-agent CLI in a terminal on y
 
 | | Claude Code | Codex | OpenCode |
 | --- | --- | --- | --- |
-| Install | comes with cubefarm: `npx cubefarm login` | your own, signed in | your own, signed in |
+| Install | comes with cubefarm: `npx cubefarm login` | your own, signed in | your own, signed in: OpenCode 2, 2.4.4 or later (`npm install -g @opencode/cli`) |
 | What the office sees | every step, plus cost and usage | every step, once you trust its hooks | each finished turn |
-| Status | the default; the CEO runs it | experimental | experimental |
+| Status | the default; the CEO runs it | experimental | experimental; not working yet (see below) |
 
+- **OpenCode agents don't work right now.** The office no longer runs OpenCode 1, and can't start OpenCode 2 properly yet: that is the next part of [#19](https://github.com/kingpeti/VisualFactory/issues/19). Until then an OpenCode agent's sessions fail.
+- **OpenCode 1 and 2** are two npm packages with the same command, so remove the first one: `npm uninstall -g opencode-ai`, then `npm install -g @opencode/cli`, and restart the office. It needs `opencode` on its `PATH`: the one inside OpenCode's desktop app isn't, and with a Node version manager such as fnm a global install belongs to one Node version.
 - **One for everyone, or one each.** The manager's console → Settings sets the default coding agent, its model and the reasoning effort (out of the box: Claude Code with Claude Opus 5.5 at medium effort). An agent's ⚙️ Setup, the Team tab, or a new agent's chair in the lobby changes them for one agent. One subscription is all you need; mixing them (say, Codex agents testing what Claude Code agents wrote) is up to you.
 - **Local models.** Codex and OpenCode agents can run a model on your own computer instead of a subscription: give them a model named after its server, `ollama/qwen3-coder`, `lmstudio/<model>`, `llamacpp/<model>` or `omlx/<model>` (see [Local models](docs/agents.md#local-models)).
 - **Codex's hooks.** The first time, Codex asks you to review the office's hooks: type `/hooks` in a Codex agent's terminal and press `t` to trust them. Until then the office shows a Codex agent's task rather than each step.

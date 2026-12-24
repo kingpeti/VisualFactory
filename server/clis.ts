@@ -7,6 +7,7 @@ import type { AgentCli, CliView, EffortLevel } from '../shared/types.ts';
 import type { BoxVersions } from './boxScripts.ts';
 import { claudeAddDirs } from './cliRules.ts';
 import type { OfficeRules } from './officeRules.ts';
+import { parseVersion, versionAtLeast } from './versions.ts';
 
 // The coding-agent CLIs an agent can run in its terminal, how to find them on this machine, and how to start one on
 // a task. Claude Code is fully wired in: its hooks report every tool call to the office.
@@ -121,15 +122,60 @@ export function commandFor(id: AgentCli): { file: string; args: string[] } | nul
   return { file: found, args: [] };
 }
 
+type Command = { file: string; args: string[] };
+
+const VERSION_MS = 20_000; // a CLI's first start after an update can be slow
+
+/** The first line of a CLI's `--version`, or null when it doesn't run. */
+async function versionLine({ file, args }: Command, exec: typeof run): Promise<string | null> {
+  // Node starts no batch file by itself (a shim unwrapCmdShim doesn't know, such as pnpm's), and cmd.exe finds one in its own folder whatever is in the path.
+  const batch = /\.(cmd|bat)$/i.test(file);
+  const local = !file.startsWith('\\\\'); // cmd.exe can't work in a network folder
+  const [program, first] = batch ? ['cmd.exe', ['/d', '/c', local ? `.\\${path.win32.basename(file)}` : file]] : [file, args];
+  const cwd = batch && local ? path.win32.dirname(file) : undefined;
+  const output = await Promise.race([
+    exec(program, [...first, '--version'], { cwd, timeoutMs: VERSION_MS }).catch(() => null),
+    // Its timeout stops only the program itself: one that stays, or whose child does, would keep a session waiting.
+    new Promise<null>((resolve) => setTimeout(() => resolve(null), VERSION_MS + 1_000).unref()),
+  ]);
+  return output?.split(/\r?\n/)[0].trim().slice(0, 60) || null;
+}
+
+/** The first OpenCode the office runs. Raise it only after trying the new one; there is no upper bound. */
+export const OPENCODE_MIN_VERSION = '2.4.4';
+
+/** Why the office won't run an OpenCode with this version line, and what to install; null when it will. */
+export function openCodeVersionProblem(line: string | null): string | null {
+  if (versionAtLeast(line, OPENCODE_MIN_VERSION)) return null;
+  const version = line === null ? null : parseVersion(line);
+  if (!version) {
+    return `Could not read OpenCode's version, so the office won't start it. Check that \`opencode --version\` works: cubefarm needs OpenCode 2, ${OPENCODE_MIN_VERSION} or later (npm install -g @opencode/cli).`;
+  }
+  // OpenCode 2 is another npm package, with a command of the same name.
+  const install = version[0] < 2 ? 'npm uninstall -g opencode-ai, then npm install -g @opencode/cli' : 'npm install -g @opencode/cli@latest';
+  return `OpenCode ${version.join('.')} is too old: cubefarm needs OpenCode 2, ${OPENCODE_MIN_VERSION} or later. Run ${install}.`;
+}
+
+/** The same for the OpenCode that is on this computer now. */
+export const checkOpenCodeVersion = async (command: Command, exec = run) => openCodeVersionProblem(await versionLine(command, exec));
+
 /** Which CLIs this machine has, with their versions. */
 export async function detectClis(): Promise<CliView[]> {
   return Promise.all(
-    CLIS.map(async (c) => {
-      const cmd = commandFor(c.id);
-      const version = cmd ? await run(cmd.file, [...cmd.args, '--version'], { timeoutMs: 20_000 }).catch(() => null) : null;
-      return { id: c.id, label: c.label, installed: !!cmd, version: version?.split(/\r?\n/)[0].trim().slice(0, 60) || null, integrated: c.integrated };
+    CLIS.map(async ({ id, label, integrated }) => {
+      const command = commandFor(id);
+      const version = command && (await versionLine(command, run));
+      const problem = command && id === 'opencode' ? openCodeVersionProblem(version) : null;
+      return { id, label, installed: !!command, version, integrated, ...(problem && { problem: `${problem} Then restart the office.` }) }; // it looks only once
     }),
   );
+}
+
+/** Why this CLI can't be picked for work on this computer; null when it can, or when the office hasn't looked yet (then the session says so). */
+export function cliProblem(clis: CliView[], id: AgentCli): string | null {
+  if (!clis.length) return null;
+  const found = clis.find((cli) => cli.id === id);
+  return found?.installed ? (found.problem ?? null) : `${cliLabel(id)} isn't installed on this computer.`;
 }
 
 // ---------- starting one on a task ----------

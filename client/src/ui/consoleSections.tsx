@@ -10,13 +10,14 @@ import { agentsOnRepo, pendingRequests, useStore, type Agent } from '../store';
 import { CEO_ID, DEFAULT_MAX_AGENTS, FLOOR_SEATS, type AgentCli, type EffortLevel, type OfficeUpdateView, type RepoView, type UpstreamDrift } from '../../../shared/types';
 import { messageProblem } from '../../../shared/message';
 import { CLAUDE_MODELS, modelSuggestions } from '../../../shared/models';
-import { CliOptions, CliSelect, cliName, EFFORTS, EffortSelect, LookSelect, ModelInput, NameInput, PromptPreview } from './AgentSettings';
+import { CliSelect, cliName, EFFORTS, EffortSelect, LookSelect, ModelInput, NameInput, PromptPreview } from './AgentSettings';
 import { canPostpone, canUpdateNow, drainDeadline, officeUpdateText } from '../officeUpdate';
 import { confirmDialog } from './Confirm';
 import { holdDraftKey, holdDraftsSynced, holdPathsAnswered, holdPathsBlurred, holdPathsDraft, holdPathsHeldBack, savedHoldPathsOf, type HoldPathsDraft, type SavedHoldPaths } from './holdPathsDraft';
 import { IssueForm } from './KanbanView';
 import { LiveTerminal } from './LiveTerminal';
 import { MicButton } from './MicButton';
+import { CliOptions, defaultChoice } from './cliChoice';
 import { Resume } from './Phone';
 import { ProjectPicker } from './ProjectPicker';
 import { StatusPill } from './TerminalView';
@@ -551,7 +552,7 @@ function AddAgent({ repo, size }: { repo: RepoView; size: number }) {
       <input value={draft.name} onChange={(e) => edit({ name: e.target.value })} placeholder="Name (optional)" maxLength={24} aria-label={`New agent's name on floor ${repo.floor}`} style={{ maxWidth: 150 }} />
       {terminal && (
         <select value={draft.cli} onChange={(e) => edit({ cli: e.target.value as AgentCli | '' })} aria-label="New agent's coding agent" style={{ width: 'auto' }}>
-          <option value="">{cliName(clis, settings.defaultCli)} (default)</option>
+          <option value="">{defaultChoice(clis, settings.defaultCli)}</option>
           <CliOptions clis={clis} />
         </select>
       )}
@@ -794,6 +795,7 @@ export function SettingsCards({ tour = false }: { tour?: boolean }) {
           </select>
         </label>
       )}
+      {terminal && clis.map(({ id, problem }) => problem && <p key={id} className="muted small">⚠️ {problem}</p>)}
       <label className="field">
         <span>Default model{terminal ? ` for ${cliName(clis, settings.defaultCli)}` : ''}</span>
         <input
