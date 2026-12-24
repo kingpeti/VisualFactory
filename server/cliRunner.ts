@@ -194,8 +194,8 @@ interface LiveCli {
   guard?: string;
 }
 const lives = new Map<AgentTerminal, LiveCli>();
-/** How to trust Codex's hooks was said once this run (Codex asks at the start of every session until they are). */
 let leaving = false; // the office is stopping: no CLI starts any more
+/** How to trust Codex's hooks was said once this run (Codex asks at the start of every session until they are). */
 let hooksHinted = false;
 /** A CLI left at its prompt this long is closed; its session can still be resumed. */
 const IDLE_MS = 30 * 60_000;

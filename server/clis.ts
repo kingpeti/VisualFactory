@@ -129,7 +129,10 @@ const VERSION_MS = 20_000; // a CLI's first start after an update can be slow
 /** The first line of a CLI's `--version`, or null when it doesn't run. */
 async function versionLine({ file, args }: Command, exec: typeof run): Promise<string | null> {
   // Node starts no batch file by itself (a shim unwrapCmdShim doesn't know, such as pnpm's), and cmd.exe finds one in its own folder whatever is in the path.
-  const [program, first, cwd] = /\.(cmd|bat)$/i.test(file) ? ['cmd.exe', ['/d', '/c', `.\\${path.win32.basename(file)}`], path.win32.dirname(file)] : [file, args, undefined];
+  const batch = /\.(cmd|bat)$/i.test(file);
+  const local = !file.startsWith('\\\\'); // cmd.exe can't work in a network folder
+  const [program, first] = batch ? ['cmd.exe', ['/d', '/c', local ? `.\\${path.win32.basename(file)}` : file]] : [file, args];
+  const cwd = batch && local ? path.win32.dirname(file) : undefined;
   const output = await Promise.race([
     exec(program, [...first, '--version'], { cwd, timeoutMs: VERSION_MS }).catch(() => null),
     // Its timeout stops only the program itself: one that stays, or whose child does, would keep a session waiting.

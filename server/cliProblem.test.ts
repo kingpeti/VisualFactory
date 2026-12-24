@@ -49,6 +49,13 @@ describe('checkOpenCodeVersion', () => {
     expect(exec).toHaveBeenCalledWith('cmd.exe', ['/d', '/c', '.\\opencode.CMD', '--version'], { cwd: 'C:\\Users\\Ann (work)\\pnpm', timeoutMs: 20_000 });
   });
 
+  it('runs one in a network folder by its whole path', async () => {
+    const exec = vi.fn(async () => 'opencode v2.6.7');
+    const file = '\\\\server\\tools\\opencode.cmd';
+    expect(await checkOpenCodeVersion({ file, args: [] }, exec)).toBeNull();
+    expect(exec).toHaveBeenCalledWith('cmd.exe', ['/d', '/c', file, '--version'], { cwd: undefined, timeoutMs: 20_000 });
+  });
+
   it('gives up on one that never answers', async () => {
     vi.useFakeTimers();
     try {
@@ -85,7 +92,7 @@ describe('cliProblem', () => {
   });
 });
 
-describe('an opencode on this computer', () => {
+describe('an opencode on this computer', { timeout: 30_000 }, () => {
   let folder: string;
 
   /** A command that only prints a version, in a form npm's shims don't have. */
@@ -223,12 +230,49 @@ describe('an office with OpenCode 1', () => {
     office.clis = clis;
   });
 
+  it('follows a CLI that kept running through a restart, whatever its version', () => {
+    const office = swarm as unknown as {
+      state: { agents: { id: string }[] };
+      agentRt: Map<string, { session: unknown }>;
+      backend: { startSession: ReturnType<typeof createDemoBackend>['startSession'] };
+      clis: CliView[];
+      reattachSession(agent: object): void;
+    };
+    const { clis } = office;
+    const agent = office.state.agents.find(({ id }) => id === floor().agent.id) ?? { id: '' };
+    const before = { ...agent };
+    const start = vi.spyOn(office.backend, 'startSession').mockReturnValue({ send: () => undefined, stop: () => undefined });
+    Object.assign(agent, { cli: 'claude', task: 'issue', branch: 'issue-5', sessionId: 'ses_1', sessionCli: 'opencode' });
+    office.clis = []; // it isn't read yet when the office goes on with its sessions
+    office.reattachSession(agent);
+    expect(start).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ cli: 'opencode', resumeSessionId: 'ses_1', reattach: true }), expect.anything());
+    office.clis = clis;
+    Object.assign(agent, { task: null, branch: null, sessionId: null, sessionCli: null }, before);
+    const runtime = office.agentRt.get(agent.id);
+    if (runtime) runtime.session = null;
+    start.mockRestore();
+  });
+
+  it('lets an idle agent who can take no work go before one at work', () => {
+    const office = swarm as unknown as { state: { repos: { id: string }[]; agents: { id: string; cli: string; status: string }[] }; teamNow(repo: object): { agents: { id: string; free: boolean }[] } };
+    const agent = office.state.agents.find(({ id }) => id === floor().agent.id);
+    const free = () => office.teamNow(office.state.repos[0]).agents.find(({ id }) => id === agent?.id)?.free;
+    const before = { ...agent };
+    Object.assign(agent ?? {}, { cli: 'opencode', status: 'idle' });
+    expect(free()).toBe(true);
+    Object.assign(agent ?? {}, { status: 'working' });
+    expect(free()).toBe(false);
+    Object.assign(agent ?? {}, before);
+  });
+
   it('moves no agent whose new coding agent it refuses', () => {
-    const office = swarm as unknown as { state: { agents: { id: string; host?: string }[] }; moveAgent(): void };
+    const office = swarm as unknown as { state: { agents: { id: string; host?: string; cli: string }[] }; moveAgent(): void };
     const move = vi.spyOn(office, 'moveAgent').mockImplementation(() => undefined);
     const agent = office.state.agents.find(({ id }) => id === floor().agent.id);
     if (agent) agent.host = 'box';
     expect(() => swarm.updateAgent(floor().agent.id, { host: 'local', cli: 'opencode' })).toThrow(problem);
+    if (agent) agent.cli = 'opencode'; // nor one who has it already
+    expect(() => swarm.updateAgent(floor().agent.id, { host: 'local' })).toThrow(problem);
     expect(move).not.toHaveBeenCalled();
     swarm.updateAgent(floor().agent.id, { host: 'local', cli: 'claude' });
     expect(move).toHaveBeenCalledExactlyOnceWith(agent, 'local', 'claude'); // weighed with the new one, not the old
@@ -292,6 +336,13 @@ describe('an office with OpenCode 1', () => {
     await vi.advanceTimersByTimeAsync(1_000);
     expect(refused).toHaveBeenCalledTimes(before + 1);
     expect(state.agents).toContainEqual(expect.objectContaining({ ...theirs, status: 'error', lastError: problem }));
+
+    // The office's own message goes on with assigned work, which somebody else can do.
+    await swarm.message(builder?.id ?? '', 'Please go on', 'office');
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(refused).toHaveBeenCalledTimes(before + 2);
+    expect(state.agents).toContainEqual(expect.objectContaining({ id: builder?.id, status: 'idle', task: null, issueNumber: null }));
+    expect(issueFailures.size).toBe(0);
   });
 
   it('gives no work to those on it, and says so once', { timeout: 40_000 }, async () => {
@@ -320,6 +371,9 @@ describe('an office with OpenCode 1', () => {
     const { repos } = swarm.snapshot();
     const refusal = (status: number, message: string) => expect.objectContaining({ status, message });
     await expect(swarm.assign(held.id, 5)).rejects.toEqual(refusal(409, `${held.name} can't take work: ${problem}`));
+    const file = vi.spyOn(backend, 'createIssue');
+    await expect(swarm.createIssue(repos[0].id, 'Add a menu', '', held.id)).rejects.toEqual(refusal(409, `${held.name} can't take work: ${problem}`));
+    expect(file).not.toHaveBeenCalled(); // or trying again would file it twice
     expect(() => swarm.hireAgent(repos[0].id, { strict: true })).toThrow(refusal(400, problem));
     expect(() => swarm.updateAgent(last.id, { cli: '' })).toThrow(refusal(400, problem));
     const { scaleTeam } = swarm as unknown as { scaleTeam(change: { floor: number; size: number; reason: string }): string };
@@ -329,7 +383,12 @@ describe('an office with OpenCode 1', () => {
     swarm.updateSettings({ defaultCli: 'claude' });
     expect(swarm.hireAgent(repos[0].id, { strict: true })).toMatchObject({ cli: '' });
     swarm.updateSettings({ defaultCli: 'opencode' });
-    expect(swarm.snapshot().messages.filter(({ text }) => text.includes("can't take work"))).toHaveLength(2); // told again
+    const times = () => swarm.snapshot().messages.filter(({ text }) => text.includes("can't take work")).length;
+    expect(times()).toBe(2); // told again
+    swarm.updateSettings({ runtime: 'sdk' }); // which starts everyone
+    expect(times()).toBe(2);
+    swarm.updateSettings({ runtime: 'terminal' });
+    expect(times()).toBe(3);
   });
 
   it('tells the CEO which ones to use instead', () => {
