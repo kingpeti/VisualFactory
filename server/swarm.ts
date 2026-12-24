@@ -3857,11 +3857,13 @@ export class Swarm {
               : `❌ ${a.name} failed PR #${rec.prNumber}; sending it back to the developer`,
       );
       // Last, once the verdict counts: they replace the earlier round's on disk, which the record showed until now.
-      rec.shots = await saveQaShots(qaShotsDir(QA_SHOTS_DIR, repo.id, rec.prNumber), taken).catch((err) => {
+      const folder = qaShotsDir(QA_SHOTS_DIR, repo.id, rec.prNumber);
+      rec.shots = await saveQaShots(folder, taken).catch((err) => {
         console.warn(`could not keep QA's screenshots of PR #${rec.prNumber}: ${oneLine(err)}`);
         return [];
       });
       if (this.state.qa.includes(rec)) this.broadcast({ type: 'qa', qa: this.qaView(rec) });
+      else await removeQaShots(folder).catch(() => undefined); // the PR left QA during the save, and its folder with it
     }
   }
 

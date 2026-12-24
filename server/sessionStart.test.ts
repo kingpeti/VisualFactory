@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SessionCallbacks, SessionOptions } from './agentRunner.ts';
@@ -24,6 +25,8 @@ type Internals = {
   signedIn(agent: unknown): void;
   newTerminal(agentId: string): { onIdlePrompt: ((text: string) => boolean) | null };
   watchdogTick(): void;
+  toast(level: string, text: string): void;
+  dropRecord(repo: unknown, prNumber: number): void;
   stopForClosure(agent: unknown, why: string): void;
   boxTarget(...args: unknown[]): Promise<object>;
   beginTask(agent: unknown, patch: object, banner: string, preparing: string): void;
@@ -83,6 +86,7 @@ async function qaRun(host: 'box' | 'local') {
     if (how === 'given another task') office.beginTask(agent, { task: 'issue', issueNumber: 5, prNumber: null, branch: 'swarm/issue-5-quinn' }, 'Next', 'Checking out…');
   };
   const after = (how: string) => (how === 'stopped' ? { status: 'stopped', task: 'qa' } : { status: 'preparing', task: 'issue', issueNumber: 5, lastError: null });
+  vi.mocked(office.syncRepo).mockClear(); // called once more when a session's end is dealt with
   return { swarm, backend, office, sessions, box, agent, repo, rec, start, letGo, after };
 }
 const BACK_IN_LINE = { status: 'queued', qaAgentId: null };
@@ -415,6 +419,20 @@ describe("QA's verdict", () => {
     await settled();
     await vi.waitFor(() => expect(swarm.snapshot().qa[0].shots).toMatchObject([{ caption: kept }]));
     expect((await readQaShot(folder, 0, 'image/png'))?.toString()).toBe(kept);
+  });
+
+  it('leaves no screenshots behind when the PR leaves QA while they are saved', async () => {
+    const { backend, office, repo, sessions, start } = await qaRun('local');
+    const folder = qaShotsDir(path.join(HOME_DIR, 'qa-shots'), repo.id, 7);
+    vi.spyOn(office, 'renderQaComment').mockResolvedValue('report');
+    backend.commentPull = vi.fn(async () => '');
+    vi.spyOn(office, 'toast').mockImplementation(() => office.dropRecord(repo, 7)); // the last thing before the save
+    start();
+    sessions[0].report.screenshot(Buffer.from('this round'), 'image/png');
+    sessions[0].report.finished({ ok: true, text: '', structured: PASS, costUsd: 0, turns: 1, errors: [] });
+    await vi.waitFor(() => expect(office.syncRepo).toHaveBeenCalled()); // all done
+    expect(office.toast).toHaveBeenCalled();
+    expect(existsSync(folder)).toBe(false);
   });
 
   it("leaves the desk of the agent's next task to that task's own end", async () => {
