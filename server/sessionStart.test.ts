@@ -1,6 +1,9 @@
+import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SessionCallbacks, SessionOptions } from './agentRunner.ts';
+import { HOME_DIR } from './config.ts';
 import { createDemoBackend } from './demo.ts';
+import { qaShotsDir, readQaShot, saveQaShots } from './qaShots.ts';
 import { resumesAfterRestart, type RestartAgent } from './restartRecovery.ts';
 import { Swarm } from './swarm.ts';
 
@@ -390,6 +393,28 @@ describe("QA's verdict", () => {
     posted.resolve('');
     await settled();
     expect(agent).toMatchObject({ status: 'idle', task: null });
+  });
+
+  it.each([
+    { meanwhile: 'nothing', kept: 'this round' },
+    { meanwhile: 'the tester fired', kept: 'the round before' },
+  ])("comes with its screenshots, and leaves the earlier round's when it doesn't count: $meanwhile", async ({ meanwhile, kept }) => {
+    const { swarm, backend, office, repo, sessions, agent, rec, start } = await qaRun('local');
+    const folder = qaShotsDir(path.join(HOME_DIR, 'qa-shots'), repo.id, 7);
+    const earlier = await saveQaShots(folder, [{ data: Buffer.from('the round before'), mime: 'image/png', caption: 'the round before', page: null }]);
+    Object.assign(rec, { shots: earlier });
+    const posted = gate<string>();
+    vi.spyOn(office, 'renderQaComment').mockResolvedValue('report');
+    backend.commentPull = vi.fn(() => posted.promise);
+    start();
+    sessions[0].report.screenshot(Buffer.from('this round'), 'image/png');
+    sessions[0].report.finished({ ok: true, text: '', structured: { ...PASS, screenshots: ['this round'] }, costUsd: 0, turns: 1, errors: [] });
+    await vi.waitFor(() => expect(backend.commentPull).toHaveBeenCalledOnce());
+    if (meanwhile !== 'nothing') swarm.fireAgent(agent.id);
+    posted.resolve('');
+    await settled();
+    await vi.waitFor(() => expect(swarm.snapshot().qa[0].shots).toMatchObject([{ caption: kept }]));
+    expect((await readQaShot(folder, 0, 'image/png'))?.toString()).toBe(kept);
   });
 
   it("leaves the desk of the agent's next task to that task's own end", async () => {

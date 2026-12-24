@@ -2283,6 +2283,7 @@ export class Swarm {
     this.clearPrepStrikes(repo.id, prNumber);
     this.fixNudged.delete(`${repo.id}#${prNumber}`);
     this.prFilesSeen.delete(`${repo.id}#${prNumber}`);
+    this.qaWaits.delete(`${repo.id}#${prNumber}`);
     this.save();
   }
 
@@ -3794,13 +3795,7 @@ export class Swarm {
       // They stay at work until the verdict is in: free, they could be let go or tidied up by the watchdog, and the PR tested again.
       const run = this.runOf(a);
       const counts = () => this.runOf(a) === run && BUSY.includes(a.status) && this.stillHas(a, run, { rec, task: 'qa' });
-      const shots = await saveQaShots(
-        qaShotsDir(QA_SHOTS_DIR, repo.id, rec.prNumber),
-        rt.shots.map((s, i) => ({ data: s.data, mime: s.mime, page: s.url, caption: report.screenshots[i] ?? `Screenshot ${i + 1}` })),
-      ).catch((err) => {
-        console.warn(`could not keep QA's screenshots of PR #${rec.prNumber}: ${oneLine(err)}`);
-        return [];
-      });
+      const taken = rt.shots.map((shot, i) => ({ data: shot.data, mime: shot.mime, page: shot.url, caption: report.screenshots[i] ?? `Screenshot ${i + 1}` }));
       // On a fail: a conflict with the default branch is the merge gate's job, not the manager's (on QA's last round),
       // and the checks are recorded so a re-run of a red one can count as the fix.
       const pull = !pass ? await this.backend.prDetails(repo.fullName, rec.prNumber).catch(() => null) : null;
@@ -3845,7 +3840,7 @@ export class Swarm {
         mergeRetryAt: null,
         alerted: false,
         qaChecks: pull?.checks ?? null,
-        shots,
+        shots: [],
       });
       // QA's findings travel with the merge fix; the developer's push then gets one more QA round.
       if (next === 'conflict') this.sendBack(repo, rec, 'conflict', conflictFixInstructions(fixInstructions, repo.defaultBranch), false);
@@ -3861,6 +3856,12 @@ export class Swarm {
               ? `❌ ${a.name} failed PR #${rec.prNumber}, and it conflicts with ${repo.defaultBranch}; sending it back to merge and fix`
               : `❌ ${a.name} failed PR #${rec.prNumber}; sending it back to the developer`,
       );
+      // Last, once the verdict counts: they replace the earlier round's on disk, which the record showed until now.
+      rec.shots = await saveQaShots(qaShotsDir(QA_SHOTS_DIR, repo.id, rec.prNumber), taken).catch((err) => {
+        console.warn(`could not keep QA's screenshots of PR #${rec.prNumber}: ${oneLine(err)}`);
+        return [];
+      });
+      if (this.state.qa.includes(rec)) this.broadcast({ type: 'qa', qa: this.qaView(rec) });
     }
   }
 
