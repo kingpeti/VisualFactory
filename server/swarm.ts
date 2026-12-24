@@ -862,10 +862,14 @@ export class Swarm {
       await Promise.all(this.state.agents.filter((a) => a.host === 'box' && a.machine).map((a) => this.boxMachines.sweepStrays(a.machine!, a.boxCli ? [a.boxCli.token] : []).catch(() => 0)));
     }
     for (const r of this.state.repos) this.repoRt.set(r.id, { issues: [], pulls: [], lastSync: null, syncing: false, cloneStatus: 'pending', lastMergedAt: null, folderSync: null, merging: false, closedIssues: new Map(), closedPulls: new Map(), openAt: new Map() });
-    const restart = await this.reconcileRestart((a) => followKeptCli(a, back.find((c) => c.agentId === a.id)));
+    const keptOf = (agent: PersistedAgent) => back.find(({ agentId }) => agentId === agent.id);
+    const restart = await this.reconcileRestart((agent) => followKeptCli(agent, keptOf(agent)));
     interrupted.push(...restart.interrupted);
     for (const c of back) if (c.busy && !restart.carryOn.some((a) => a.id === c.agentId)) this.agentRt.get(c.agentId)?.terminal?.releaseIdle?.();
-    for (const a of restart.carryOn) this.reattachSession(a);
+    for (const agent of restart.carryOn) {
+      const kept = keptOf(agent);
+      if (kept) this.reattachSession(agent, kept);
+    }
     this.backend.hooksReady();
     // Cloud agents who waited for a sign-in: still signed out (a new sign-in starts in their terminal), or signed in now.
     for (const a of this.state.agents) if (a.host === 'box' && a.needsSignIn) void this.checkSignIn(a);
@@ -2817,9 +2821,12 @@ export class Swarm {
   }
 
   /** An agent whose CLI kept working through the office's restart: the office follows its session again. */
-  private reattachSession(a: PersistedAgent) {
-    const repo = this.state.repos.find((r) => r.id === a.repoId);
+  private reattachSession(a: PersistedAgent, kept: ReconnectedCli) {
+    const repo = this.state.repos.find(({ id }) => id === a.repoId);
     if (!repo) return;
+    // The running CLI says whose session it is: the agent's record may still name the one before, or none yet.
+    a.sessionId = kept.resumeId ?? (a.sessionCli === kept.cli ? a.sessionId : null);
+    a.sessionCli = kept.cli;
     this.appendLog(a, [{ kind: 'system', text: '↻ The office restarted; their CLI kept working and the office is following it again.' }]);
     this.startAgentSession(a, repo, this.deskOf(a, repo), '', '', a.sessionId ?? undefined, undefined, 'reattach');
   }
@@ -2900,9 +2907,10 @@ export class Swarm {
     // A cloud agent's CLI always runs in a terminal: their Box's, which needs nothing from this computer.
     const inTerminal = a.host === 'box' || (this.state.settings.runtime === 'terminal' && this.backend.terminals);
     let cli: AgentCli = a.role === 'ceo' ? 'claude' : a.cli || this.state.settings.defaultCli;
-    if (resume && a.sessionCli && a.sessionCli !== cli) {
+    if (running && inTerminal && a.sessionCli) cli = a.sessionCli;
+    else if (resume && a.sessionCli && a.sessionCli !== cli) {
       // One that can't start here any more (an OpenCode 1) would refuse every follow-up: they begin again with their own.
-      const starts = running || a.host === 'box' || !this.cliTrouble(a.sessionCli);
+      const starts = a.host === 'box' || !this.cliTrouble(a.sessionCli);
       if (inTerminal && starts) cli = a.sessionCli;
       else if (inTerminal || a.sessionCli !== 'claude') resume = undefined;
     }

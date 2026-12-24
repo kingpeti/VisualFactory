@@ -230,22 +230,28 @@ describe('an office with OpenCode 1', () => {
     office.clis = clis;
   });
 
-  it('follows a CLI that kept running through a restart, whatever its version', () => {
+  it.each([
+    { now: 'the session it knows', record: { sessionId: 'ses_1', sessionCli: 'opencode' }, kept: { cli: 'opencode', resumeId: 'ses_1' }, resumes: 'ses_1' },
+    { now: 'one that has not told its id yet', record: { sessionId: null, sessionCli: null }, kept: { cli: 'opencode', resumeId: null }, resumes: undefined },
+    { now: "one that began where the last was another CLI's", record: { sessionId: 'ses_1', sessionCli: 'opencode' }, kept: { cli: 'codex', resumeId: null }, resumes: undefined },
+  ])('follows a CLI that kept running through a restart as what it is: $now', ({ record, kept, resumes }) => {
     const office = swarm as unknown as {
       state: { agents: { id: string }[] };
       agentRt: Map<string, { session: unknown }>;
       backend: { startSession: ReturnType<typeof createDemoBackend>['startSession'] };
       clis: CliView[];
-      reattachSession(agent: object): void;
+      reattachSession(agent: object, kept: object): void;
     };
     const { clis } = office;
     const agent = office.state.agents.find(({ id }) => id === floor().agent.id) ?? { id: '' };
     const before = { ...agent };
     const start = vi.spyOn(office.backend, 'startSession').mockReturnValue({ send: () => undefined, stop: () => undefined });
-    Object.assign(agent, { cli: 'claude', task: 'issue', branch: 'issue-5', sessionId: 'ses_1', sessionCli: 'opencode' });
+    Object.assign(agent, { cli: 'claude', task: 'issue', branch: 'issue-5', ...record });
     office.clis = []; // it isn't read yet when the office goes on with its sessions
-    office.reattachSession(agent);
-    expect(start).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ cli: 'opencode', resumeSessionId: 'ses_1', reattach: true }), expect.anything());
+    office.reattachSession(agent, { agentId: agent.id, busy: true, ...kept });
+    expect(start).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ cli: kept.cli, resumeSessionId: resumes, reattach: true }), expect.anything());
+    start.mock.calls[0][1].sessionId('ses_2');
+    expect(agent).toMatchObject({ sessionId: 'ses_2', sessionCli: kept.cli });
     office.clis = clis;
     Object.assign(agent, { task: null, branch: null, sessionId: null, sessionCli: null }, before);
     const runtime = office.agentRt.get(agent.id);
