@@ -75,10 +75,6 @@ interface IssueReference {
 export const ownIssues = (prUrl: string, references: IssueReference[] | null): number[] =>
   (references ?? []).filter(({ url }) => url.startsWith(prUrl.replace(/pull\/\d+$/, 'issues/'))).map(({ number }) => number);
 
-/** The issues of other repositories it closes, as owner/repo#5. Their text stays out of reach: it may be private, and this PR's readers may not see it. */
-export const otherIssues = (prUrl: string, references: IssueReference[] | null): string[] =>
-  (references ?? []).filter((reference) => !ownIssues(prUrl, [reference]).length).map(({ url, number }) => `${new URL(url).pathname.split('/').slice(1, 3).join('/')}#${number}`);
-
 interface RawPull {
   number: number;
   title: string;
@@ -264,8 +260,8 @@ export interface PrDetails {
   headSha: string;
   isCrossRepository: boolean;
   closesIssues: number[];
-  /** Issues of other repositories it closes too (owner/repo#5): only named to QA. */
-  closesElsewhere?: string[];
+  /** How many issues of other repositories it closes too. Not which: a private one's name would get out through QA's report. */
+  closesElsewhere?: number;
   state: 'OPEN' | 'CLOSED' | 'MERGED';
   mergeable: string;
   mergeState: string;
@@ -302,7 +298,7 @@ export async function prDetails(fullName: string, number: number): Promise<PrDet
     headSha: raw.headRefOid,
     isCrossRepository: raw.isCrossRepository,
     closesIssues: ownIssues(raw.url, raw.closingIssuesReferences),
-    closesElsewhere: otherIssues(raw.url, raw.closingIssuesReferences),
+    closesElsewhere: (raw.closingIssuesReferences ?? []).length - ownIssues(raw.url, raw.closingIssuesReferences).length,
     state: raw.state,
     mergeable: raw.mergeable,
     mergeState: raw.mergeStateStatus || 'UNKNOWN',
