@@ -2,7 +2,7 @@ import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
-import { boxVersions, ceoCliChoice, CLIS, CODEX_HOOK_EVENTS, codexFailure, codexHookCommand, codexServersOff, CROSS_TURN_TOOLS, hookReviewKey, interruptions, launchArgs, localUrl, managerQuestion, nextSession, oneAtATime, screenSince, signedOutScreen, startupKey, trustKey, unwrapCmdShim, type LaunchContext } from './clis.ts';
+import { boxVersions, ceoCliChoice, CLIS, CODEX_HOOK_EVENTS, codexFailure, codexHookCommand, codexServersOff, conversationCli, CROSS_TURN_TOOLS, hookReviewKey, interruptions, launchArgs, localUrl, managerQuestion, nextSession, oneAtATime, screenSince, signedOutScreen, startupKey, trustKey, unwrapCmdShim, type LaunchContext } from './clis.ts';
 import { CLAUDE_CEO_DENIED_TOOLS, codexCeoArgs } from './cliRules.ts';
 import { sessionRules } from './officeRules.ts';
 import { LOCAL_PROVIDERS } from '../shared/models.ts';
@@ -463,6 +463,14 @@ describe('localUrl', () => {
     const ollama = LOCAL_PROVIDERS[0];
     expect(localUrl(ollama, {})).toBe('http://127.0.0.1:11434/v1');
     expect(localUrl(ollama, { CUBEFARM_OLLAMA_URL: ' http://gpu-box:11434/v1 ' })).toBe('http://gpu-box:11434/v1');
+  });
+});
+
+describe('conversationCli', () => {
+  it("tells the coding agents' conversation ids apart", () => {
+    expect(conversationCli('0b8f4a52-6c1d-4e7a-9f30-2d5c8b7a1e64')).toBe('claude');
+    expect(conversationCli('0193b2c4-5d6e-7f80-9a1b-2c3d4e5f6071')).toBe('codex');
+    expect(conversationCli('ses_5f2a')).toBe('opencode');
   });
 });
 

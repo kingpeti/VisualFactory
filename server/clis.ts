@@ -201,6 +201,12 @@ export function nextSession(
   return { cli, resume, dropped: null };
 }
 
+/** Whose conversation an id from before the office kept that is: Codex numbers its threads with version 7 UUIDs, Claude Code's have version 4. */
+export function conversationCli(id: string): AgentCli {
+  if (id.startsWith('ses_')) return 'opencode';
+  return id[14] === '7' ? 'codex' : 'claude';
+}
+
 /** The coding agent picked for the CEO ('': the usual one), or why it can't be; `problemOf` says why a CLI can't start here. */
 export function ceoCliChoice(value: string, problemOf: (cli: AgentCli) => string | null): { cli: AgentCli } | { refusal: string } {
   if (value === 'opencode') return { refusal: "The CEO can't run OpenCode yet: pick Claude Code or Codex." };

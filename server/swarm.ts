@@ -42,7 +42,7 @@ import { drainDecision, lastUpdateMessage, POSTPONE_MS, type DrainInput, type La
 import { clampPacingSessions, DEFAULT_PACING_SESSIONS, mayStart, PACING_MS, pacingMessage, resumeRefusal, usageLabel, usageView, waived, warningView, type UsageWarning, type Waiver, type WorkKind } from './pacing.ts';
 import { emptyHistory, loadHistory, opsView, recordChecks, recordCost, recordMerges, recordQa, type OpsFloorState, type OpsHistory } from './metrics.ts';
 import { clampTrimIdleMin, DEFAULT_TRIM_IDLE_MIN, desksToTrim, formatBytes, freedMessage, idleSince, TRIM_SWEEP_MS } from './deskTrim.ts';
-import { boxVersions, ceoCliChoice, cliLabel, cliProblem, isCli, nextSession } from './clis.ts';
+import { boxVersions, ceoCliChoice, cliLabel, cliProblem, conversationCli, isCli, nextSession } from './clis.ts';
 import { machineName, type MachineProvider } from './machines.ts';
 import { MACHINES_DIR, type DeskTrim } from './workspace.ts';
 import { envSecrets, Journal, writeAtomic } from './journal.ts';
@@ -601,12 +601,16 @@ export class Swarm {
       listDirectory: (input) => files.list(input.path),
       readFile: (input) => files.read(input.path, input.offset),
       saveNotes: async ({ content }) => {
-        await writeAtomic(CEO_NOTES, content);
+        // One at a time: they share a temp file, and each answer is about its own.
+        const saved = this.notesSaved.then(() => writeAtomic(CEO_NOTES, content));
+        this.notesSaved = saved.catch(() => undefined);
+        await saved;
         debugLog('ceo', 'notes saved', { chars: content.length });
         return `Saved your notes (${content.length} characters).`;
       },
     });
   }
+  private notesSaved: Promise<void> = Promise.resolve();
   private ceoIssues = new IssueCap(MAX_ISSUES_PER_JOB); // issues filed during the current CEO job
   private ceoAsked = false; // the manager asked for work in the current CEO job (a plan, or a message): only then are issues filed
   private messageSeq = 1;
@@ -781,6 +785,7 @@ export class Swarm {
           alerted: q.alerted ?? false,
           preQa: q.preQa ?? null,
           noChangeSha: q.noChangeSha ?? null,
+          devSessionCli: q.devSessionCli ?? (q.devSessionId ? conversationCli(q.devSessionId) : null),
           rerunSha: q.rerunSha ?? null,
           rerunAt: q.rerunAt ?? null,
           qaChecks: q.qaChecks ?? null,
@@ -1014,7 +1019,8 @@ export class Swarm {
             task: a.task,
             work: workState(issue, pr?.state ?? null),
             // A cloud agent's desk is in their Box: taken to be there (Upstash may be unreachable, and looking wakes it).
-            deskExists: a.host === 'box' || this.backend.deskExists(this.deskOf(a, repo)),
+            // One being set up again for the manager's message is set up once more with it.
+            deskExists: a.host === 'box' || (a.status === 'preparing' && !!a.unsaved) || this.backend.deskExists(this.deskOf(a, repo)),
             cliAlive: alive(a),
             resumable: resumesAfterRestart(a, a.status === 'preparing', this.backend.demo),
           }),
@@ -1067,7 +1073,7 @@ export class Swarm {
       }
       if (this.slotsFull()) continue; // stays 'stopped'; the manager can resume it later
       counts.resumed++;
-      // A new conversation nobody can resume yet begins once more, with what the manager wrote.
+      // What the manager wrote, if no conversation that can be resumed has it yet.
       void this.message(a.id, a.unsaved ?? resumeNote(a, fix), a.unsaved ? 'manager' : 'office').catch((err) => console.warn(`could not resume ${a.name}`, err));
     }
   }
@@ -1463,7 +1469,7 @@ export class Swarm {
   }
 
   private clearTask(a: PersistedAgent) {
-    Object.assign(a, { status: 'idle', task: null, issueNumber: null, issueTitle: null, branch: null, prNumber: null, prUrl: null, lastError: null });
+    Object.assign(a, { status: 'idle', task: null, issueNumber: null, issueTitle: null, branch: null, prNumber: null, prUrl: null, lastError: null, unsaved: null });
     this.emitAgent(a);
   }
 
@@ -2632,7 +2638,8 @@ export class Swarm {
 
   /** Start the CLI's own sign-in in their terminal, unless it's running already. */
   private async startSignIn(a: PersistedAgent) {
-    const cli = a.cli || this.state.settings.defaultCli;
+    // A held task's conversation may be another coding agent's than their pick: that one is needed first.
+    const cli = this.signIns.get(a.id)?.cli ?? (a.cli || this.state.settings.defaultCli);
     const api = this.cloud.boxApi();
     if (!a.needsSignIn || a.host !== 'box' || cli === 'opencode' || !api) return;
     const s = this.signInOf(a, cli);
@@ -3055,6 +3062,7 @@ export class Swarm {
       costUsd: 0,
       turns: 0,
       lastError: null,
+      unsaved: null,
       ...patch,
     });
     rt.screenshot = null;
@@ -3301,7 +3309,8 @@ export class Swarm {
     const rt = this.agentRt.get(a.id);
     if (!rt || !this.state.agents.includes(a)) return; // let go meanwhile
     const run = this.nextRun(a);
-    a.unsaved = mode === 'message' ? prompt : null; // a Box or a desk can take a while to be ready
+    // Theirs until a conversation has it (below): a Box or a desk can take a while to be ready.
+    if (mode !== 'reattach') a.unsaved = mode === 'message' ? prompt : null;
     // A cloud agent's session runs in their Box: it's awake and set up, their linked repos fetched there, and their
     // credentials resolved first. (Following a CLI that kept working there needs none of that.)
     if (a.host === 'box' && mode !== 'reattach') {
@@ -3371,7 +3380,7 @@ export class Swarm {
     this.noteFreshSession(a, dropped, how.cli);
     const ran = { cli: how.cli ?? 'claude', saved: !!how.resumeSessionId };
     rt.ran = ran;
-    if (!dropped) a.unsaved = null; // it's in the conversation a restart resumes
+    if (ran.saved && mode !== 'reattach') a.unsaved = null; // it's in the conversation a restart resumes
     const linkedDirs = linked ?? (a.host === 'box' ? [] : this.linkedRepos(repo).map((linkedRepo) => this.backend.mainDir(linkedRepo.fullName)));
     const machineEnv = this.machineEnv(a);
     this.emitAgent(a);
@@ -3451,7 +3460,8 @@ export class Swarm {
           const again = () => {
             if (ran.saved && a.sessionId) return this.startAgentSession(a, repo, cwd, SIGNED_IN_AGAIN, systemAppend, a.sessionId, outputSchema, 'carry-on');
             if (mode !== 'reattach') return this.startAgentSession(a, repo, cwd, prompt, systemAppend, resumeSessionId, outputSchema, mode);
-            a.status = 'idle'; // followed after a restart, which doesn't know the prompt
+            a.status = 'idle'; // followed after a restart, which knows no prompt but the manager's message
+            if (a.unsaved) return void this.message(a.id, a.unsaved).catch((err) => console.warn(`could not resume ${a.name}`, err));
             this.requeue(a, 'signed in again, with no conversation to go on with');
           };
           if (a.host === 'box' && result.signedOut) void this.signedOutMidTask(a, repo, result, how.cli ?? 'claude', again);
@@ -4208,7 +4218,8 @@ export class Swarm {
     }
     if (BUSY.includes(a.status)) throw new HttpError(409, `${a.name} is still setting up; try again in a moment`);
     // Typed at a CLI whose conversation has no id yet: sessionId is an earlier one's, which that CLI isn't in.
-    if (!a.sessionId || !a.branch || a.task === 'qa' || (typed && rt.ran && !rt.ran.saved)) throw new HttpError(409, `${a.name} has no session to continue. Give them an issue or a PR to test instead.`);
+    // A manager's message that no conversation has yet can begin one.
+    if (!(a.sessionId || (a.unsaved && from === 'manager')) || !a.branch || a.task === 'qa' || (typed && rt.ran && !rt.ran.saved)) throw new HttpError(409, `${a.name} has no session to continue. Give them an issue or a PR to test instead.`);
     this.ensureSlot();
     this.appendLog(a, [{ kind: 'manager', text: `▶ Manager: ${text}` }]);
     const cwd = this.deskOf(a, repo);
@@ -4216,7 +4227,7 @@ export class Swarm {
     a.startedAt = Date.now();
     if (a.task === null) a.task = 'issue';
     const fixing = a.task === 'fix' && a.prNumber ? { pr: a.prNumber, headRef: a.branch } : undefined;
-    this.startAgentSession(a, repo, cwd, text, this.buildSystemAppend(a, repo, cwd, a.branch, fixing), a.sessionId, undefined, typed ? 'typed' : from === 'manager' ? 'message' : 'carry-on');
+    this.startAgentSession(a, repo, cwd, text, this.buildSystemAppend(a, repo, cwd, a.branch, fixing), a.sessionId ?? undefined, undefined, typed ? 'typed' : from === 'manager' ? 'message' : 'carry-on');
   }
 
   updateSettings(patch: SettingsPatch) {

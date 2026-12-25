@@ -20,6 +20,13 @@ describe('resumesAfterRestart', () => {
     expect(resumesAfterRestart({ ...fixing, task: 'issue', prNumber: null }, false, false)).toBe(true);
   });
 
+  it("gives the manager's message again that no conversation has yet", () => {
+    const written = { ...linus, unsaved: 'Rename the button.' };
+    expect(resumesAfterRestart(written, true, false)).toBe(true); // waiting for a sign-in, or for the desk
+    expect(resumesAfterRestart({ ...written, sessionId: null }, false, false)).toBe(true);
+    expect(resumesAfterRestart(written, false, true)).toBe(false);
+  });
+
   it('starts QA, the demo and agents with nothing to resume over', () => {
     expect(resumesAfterRestart({ ...fixing, task: 'qa' }, false, false)).toBe(false);
     expect(resumesAfterRestart(fixing, false, true)).toBe(false);

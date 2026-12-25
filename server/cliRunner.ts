@@ -180,6 +180,8 @@ interface LiveCli {
   token: string;
   dir: string;
   resumeId: string | null; // the session a follow-up resumes
+  /** How its first prompt begins: what tells Codex's main thread from its side ones until resumeId is known. */
+  opening?: string;
   statusLine: string;
   /** Browser screenshots already passed on (Codex and OpenCode: collected from the browser's output folder). */
   shots: Set<string>;
@@ -239,6 +241,7 @@ interface CliMeta {
   token: string;
   dir: string;
   resumeId: string | null;
+  opening?: string;
   /** An office session was driving it (not waiting at its prompt). */
   busy: boolean;
   /** Absent for a CLI started before the office had rules or the git guard (reconnectClis closes it). */
@@ -246,7 +249,7 @@ interface CliMeta {
   guard?: string;
 }
 
-const metaOf = (live: LiveCli): CliMeta => ({ agentId: live.agentId, cli: live.cli, token: live.token, dir: live.dir, resumeId: live.resumeId, busy: !!live.session || !!live.unfollowed, rules: live.rules, guard: live.guard });
+const metaOf = (live: LiveCli): CliMeta => ({ agentId: live.agentId, cli: live.cli, token: live.token, dir: live.dir, resumeId: live.resumeId, opening: live.opening, busy: !!live.session || !!live.unfollowed, rules: live.rules, guard: live.guard });
 const remember = (l: LiveCli) => l.proc?.setMeta(metaOf(l));
 
 /** A CLI is running in its terminal: its output, its hooks, the terminal's size and (`takesKeys`) what is typed there are connected. */
@@ -303,7 +306,7 @@ export async function reconnectClis(terminalFor: (agentId: string) => AgentTermi
     }
     const rules = officeRulesSchema.safeParse(meta.rules).data;
     if (meta.rules && !rules) debugLog('rules', 'dropped saved rules', { agentId: meta.agentId });
-    const live: LiveCli = { agentId: meta.agentId, cli: meta.cli, term, proc: adoptPty(heldCli), token: meta.token, dir: meta.dir, resumeId: meta.resumeId ?? null, statusLine: '🏢 cubefarm', shots: new Set(), session: null, unfollowed: !!meta.busy, rules, guard: meta.guard };
+    const live: LiveCli = { agentId: meta.agentId, cli: meta.cli, term, proc: adoptPty(heldCli), token: meta.token, dir: meta.dir, resumeId: meta.resumeId ?? null, opening: meta.opening, statusLine: '🏢 cubefarm', shots: new Set(), session: null, unfollowed: !!meta.busy, rules, guard: meta.guard };
     wire(live, undefined, hasGitGuard(live.guard));
     if ((isEnforced(live.cli, false) && !rules) || (!meta.busy && !hasGitGuard(meta.guard))) {
       // Its hooks, static rules and git guard are launch settings, which it can't take on any more: a fresh CLI goes on
@@ -355,7 +358,7 @@ export async function reconnectBoxClis(kept: KeptBoxCli[], terminalFor: (agentId
         keptCli.record(null); // gone without finishing: the office resumes or requeues its task
         return;
       }
-      const live: LiveCli = { agentId: keptCli.agentId, cli: keptCli.rec.cli, term, proc: null, token: keptCli.rec.token, dir: keptCli.rec.dir, resumeId: keptCli.rec.resumeId, statusLine: '🏢 cubefarm', shots: new Set(), session: null, unfollowed: keptCli.rec.busy, box: { api: keptCli.api, boxId: keptCli.rec.boxId }, guard: keptCli.rec.guard };
+      const live: LiveCli = { agentId: keptCli.agentId, cli: keptCli.rec.cli, term, proc: null, token: keptCli.rec.token, dir: keptCli.rec.dir, resumeId: keptCli.rec.resumeId, opening: keptCli.rec.opening, statusLine: '🏢 cubefarm', shots: new Set(), session: null, unfollowed: keptCli.rec.busy, box: { api: keptCli.api, boxId: keptCli.rec.boxId }, guard: keptCli.rec.guard };
       const pty = boxPty(live, { api: keptCli.api, boxId: keptCli.rec.boxId, record: (rec) => keptCli.record(rec), connection: keptCli.connection }, term.cols, term.rows, readFrom(keptCli.rec));
       live.proc = pty;
       wire(live, undefined, hasGitGuard(live.guard));
@@ -379,7 +382,7 @@ function boxPty(
 ): BoxPty {
   const save = (off: number, turnAt: number, meta: unknown) => {
     const saved = (meta ?? {}) as Partial<CliMeta>;
-    box.record({ boxId: box.boxId, token: live.token, cli: live.cli, dir: live.dir, offset: off, turnAt, resumeId: saved.resumeId ?? live.resumeId, busy: saved.busy ?? !!live.session, guard: live.guard });
+    box.record({ boxId: box.boxId, token: live.token, cli: live.cli, dir: live.dir, offset: off, turnAt, resumeId: saved.resumeId ?? live.resumeId, opening: live.opening, busy: saved.busy ?? !!live.session, guard: live.guard });
   };
   return new BoxPty(
     { api: box.api, boxId: box.boxId, token: live.token, cols, rows, env, offset, event: (b) => handleHook(live.token, b), save, gone: () => box.record(null), connection: (up) => box.connection?.(up) },
@@ -880,6 +883,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
     Object.assign(live, { statusLine, rules, unfollowed: false });
     remember(live);
     if (live.resumeId) cb.sessionId(live.resumeId);
+    else if (live.opening) launched.push(live.opening);
     if (!hasGitGuard(live.guard)) cb.log([{ kind: 'system', text: 'Started before the office was updated: they finish this turn, and take no message or typing until it is over.' }]);
     if (opts.typed || opts.reattach) busy(); // typed at the prompt, or still at it after a restart: already running
     else handle.send(opts.prompt);
@@ -1017,7 +1021,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
   const header = `── ${label}${opts.label ? ` · ${opts.label}` : ''}${box ? ' · ☁ cloud machine' : ''} ──`;
   term.note(header);
   const resumeId = cli === 'claude' ? sessionId : (opts.resumeSessionId ?? null);
-  const launching: LiveCli = { agentId: opts.agentId ?? '', cli, term, proc: null, token, dir, resumeId, statusLine, shots: new Set(), session: { hook, exited }, rules, guard: gitGuardMark(rules), ...(box ? { box: { api: box.api, boxId: box.boxId } } : {}) };
+  const launching: LiveCli = { agentId: opts.agentId ?? '', cli, term, proc: null, token, dir, resumeId, opening: prompt.trim().slice(0, 40), statusLine, shots: new Set(), session: { hook, exited }, rules, guard: gitGuardMark(rules), ...(box ? { box: { api: box.api, boxId: box.boxId } } : {}) };
 
   // Starting up: answer the folder-trust question for the office's own worktrees (the answer that trusts it), and say
   // so when a CLI is waiting on something only the manager can do (signing in). Each --add-dir folder can add one more

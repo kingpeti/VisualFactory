@@ -16,6 +16,7 @@ interface Agent {
   status: string;
   sessionId: string | null;
   sessionCli: AgentCli | null;
+  unsaved?: string | null;
   task?: string | null;
   terminal?: unknown;
 }
@@ -35,6 +36,7 @@ type Internals = {
   signedOutMidTask(agent: unknown, repo: unknown, result: SessionResult, cli: AgentCli, again: () => void): Promise<void>;
   activeAt(agent: unknown): number;
   recover(agents: unknown[], preparing: Set<unknown>): void;
+  reattachSession(agent: unknown, kept: object): void;
   startAgentSession(agent: unknown, repo: unknown, cwd: string, prompt: string, systemAppend: string, resume?: string, schema?: object, mode?: 'reattach'): void;
 };
 
@@ -153,6 +155,8 @@ describe("the CEO's files", () => {
     const call = async (name: string, input: Record<string, unknown>) => `${await opts.office?.call(name, input)}`;
     expect(await call('save_notes', { content: '# First\nlong' })).toBe('Saved your notes (12 characters).');
     await call('save_notes', { content: '# Second' });
+    const several = [...Array.from({ length: 12 }, (_, i) => `# ${i}`.padEnd(60_000)), '# Second']; // at once: each is saved whole, in turn
+    expect(await Promise.all(several.map((content) => call('save_notes', { content })))).toEqual(several.map(({ length }) => `Saved your notes (${length} characters).`));
     expect(fs.readFileSync(path.join(opts.cwd, 'NOTES.md'), 'utf8')).toBe('# Second');
     expect(fs.readdirSync(opts.cwd)).toEqual(['NOTES.md']);
     expect(await call('read_file', { path: 'NOTES.md' })).toBe('# Second');
@@ -240,6 +244,54 @@ describe('a change of coding agent', () => {
     quinn.status = 'stopped';
     const { opts } = await started(() => internals.recover([quinn], new Set()));
     expect(opts).toMatchObject(resumes);
+  });
+
+  it.each([
+    { name: 'while they waited to start', cutOff: 'preparing' as const },
+    { name: 'after another one, which followed their CLI', cutOff: 'working' as const },
+  ])("keeps the manager's message over a restart $name", async ({ cutOff }) => {
+    const { swarm, internals, backend, started, quinn } = await ready();
+    await started(() => swarm.message(quinn.id, 'Rename the button.'));
+    const runtime = internals.agentRt.get(quinn.id);
+    if (cutOff === 'working') {
+      if (runtime) runtime.session = null;
+      const { opts } = await started(() => internals.reattachSession(quinn, { agentId: quinn.id, cli: 'codex', resumeId: null, busy: true }));
+      expect(opts).toMatchObject({ cli: 'codex', reattach: true });
+      expect(quinn).toMatchObject({ sessionId: null, unsaved: 'Rename the button.' });
+    }
+    Object.assign(backend, { demo: false }); // the demo resumes nobody
+    if (runtime) runtime.session = null;
+    quinn.status = 'stopped';
+    const { opts, callbacks } = await started(() => internals.recover([quinn], new Set(cutOff === 'preparing' ? [quinn] : [])));
+    expect(opts).toMatchObject({ cli: 'codex', prompt: 'Rename the button.', resumeSessionId: undefined });
+    expect(quinn.unsaved).toBe('Rename the button.'); // for the next one
+    callbacks.sessionId('thread-1');
+    expect(quinn.unsaved).toBeNull();
+  });
+
+  it("goes on with the manager's message after a sign-in, when a restart left no conversation", async () => {
+    const { internals, started, quinn } = await ready();
+    Object.assign(quinn, { sessionId: null, sessionCli: null, unsaved: 'Rename the button.' });
+    const { callbacks } = await started(() => internals.startAgentSession(quinn, internals.state.repos[0], '/demo/desk', '', '', undefined, undefined, 'reattach'));
+    Object.assign(quinn, { host: 'box' });
+    const signedOut = vi.spyOn(internals, 'signedOutMidTask').mockResolvedValue();
+    callbacks.finished({ ...DONE, ok: false, signedOut: true });
+    Object.assign(quinn, { host: 'local' });
+    const runtime = internals.agentRt.get(quinn.id);
+    if (runtime) runtime.session = null; // as signedOutMidTask leaves it
+    const { opts } = await started(() => signedOut.mock.calls[0][4]());
+    expect(opts).toMatchObject({ cli: 'codex', prompt: 'Rename the button.' });
+  });
+
+  it("knows whose conversation an older PR's author had", async () => {
+    const { swarm, internals } = await ready();
+    internals.state.qa = [{ repoId: internals.state.repos[0].id, prNumber: 7, status: 'passed', checks: [], devSessionId: '0193b2c4-5d6e-7f80-9a1b-2c3d4e5f6071' }];
+    await swarm.writeState();
+    const next = new Swarm(createDemoBackend());
+    Object.assign(next, NO_SAVES);
+    await next.init();
+    expect((next as unknown as Internals).state.qa).toMatchObject([{ prNumber: 7, devSessionCli: 'codex' }]);
+    await next.shutdown();
   });
 
   it('puts work back in line after a sign-in when a restart left no conversation and no prompt', async () => {

@@ -6,6 +6,8 @@ export interface RestartAgent {
   status: string;
   task: 'issue' | 'qa' | 'fix' | null;
   sessionId: string | null;
+  /** The manager's message no conversation that can be resumed has yet (PersistedAgent.unsaved). */
+  unsaved?: string | null;
   branch: string | null;
   issueNumber: number | null;
   issueTitle: string | null;
@@ -26,10 +28,11 @@ export function followKeptCli(a: RestartAgent, cli: KeptCli | undefined): boolea
 
 /**
  * An agent cut off by the restart resumes its session (true), or its work goes back in line: QA, the demo, and a task
- * that was still being prepared (preparing: its status when the office stopped), whose session never started.
+ * that was still being prepared (preparing: its status when the office stopped), whose session never started. One with a
+ * message of the manager's gets that again, whatever became of its session.
  */
 export function resumesAfterRestart(a: RestartAgent, preparing: boolean, demo: boolean): boolean {
-  return !demo && !preparing && a.task !== 'qa' && !!a.sessionId && !!a.branch;
+  return !demo && a.task !== 'qa' && !!a.branch && (!!a.unsaved || (!preparing && !!a.sessionId));
 }
 
 /** What a resumed agent is told: the job it was on, not just "carry on". */

@@ -83,6 +83,23 @@ describe('signing cloud agents in', () => {
     expect(agent(ada.id)).toMatchObject({ status: 'working', needsSignIn: false, issueNumber: issue.number });
   });
 
+  it("signs in the coding agent the held conversation is with, not the one picked since", async () => {
+    const { swarm, repo, agent } = await office();
+    const ada = swarm.hireAgent(repo.id, { name: 'Ada', host: 'box', cli: 'claude', strict: true });
+    await vi.advanceTimersByTimeAsync(10_000);
+    const { backend } = swarm as unknown as { backend: { cloud: { signIn: (options: { cli: string }) => unknown } } };
+    const signIn = vi.spyOn(backend.cloud, 'signIn');
+    const internals = swarm as unknown as { state: { agents: { id: string; cli: string }[] }; signedIn(them: unknown): void; holdForSignIn(them: unknown, cli: string, task: () => void): void };
+    const them = internals.state.agents.find(({ id }) => id === ada.id);
+    if (!them) throw new Error('no such agent');
+    internals.signedIn(them);
+    them.cli = 'codex';
+    internals.holdForSignIn(them, 'claude', () => undefined);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(signIn.mock.calls.map(([{ cli }]) => cli)).toEqual(['claude']);
+    expect(agent(ada.id).needsSignIn).toBe(true);
+  });
+
   it('needs no sign-in once the office has a key for their coding agent', async () => {
     const { swarm, repo, agent } = await office();
     const ada = swarm.hireAgent(repo.id, { name: 'Ada', host: 'box', strict: true });

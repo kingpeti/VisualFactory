@@ -314,6 +314,24 @@ describe('a Claude Code session in a terminal', () => {
     expect(cb.finished).toHaveBeenCalledWith(expect.objectContaining({ ok: true, text: 'done' }));
   });
 
+  it("in its first turn is heard when that ends, not when one of Codex's side threads does", async () => {
+    const first = start(new AgentTerminal(), callbacks(), { cli: 'codex', prompt: 'Rename the button.' });
+    const { opening } = keeper.started[0].meta as { opening?: string };
+    expect(opening).toBe('Rename the button.');
+    first.stop();
+
+    const terminal = new AgentTerminal();
+    keeper.kept = [keptCli({ ...kept('issue'), cli: 'codex', busy: true, resumeId: null, opening })];
+    await reconnectClis(() => terminal);
+    const cb = callbacks();
+    const handle = start(terminal, cb, { cli: 'codex', prompt: '', reattach: true });
+    handleHook('kept', { hook_event_name: 'TurnComplete', session_id: 'side', input: 'Name this task', last_assistant_message: 'Button' });
+    expect(cb.sessionId).not.toHaveBeenCalled();
+    handleHook('kept', { hook_event_name: 'TurnComplete', session_id: 'main', input: 'Rename the button.', last_assistant_message: 'Done.' });
+    expect(cb.sessionId).toHaveBeenCalledWith('main');
+    handle.stop();
+  });
+
   it('of another kind is taken back at work, its conversation known or not', async () => {
     const terminal = new AgentTerminal();
     keeper.kept = [keptCli({ cli: 'opencode', busy: false })];
