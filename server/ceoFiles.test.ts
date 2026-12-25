@@ -59,7 +59,7 @@ describe('officeReader', () => {
     fs.symlinkSync(clone, link, 'junction');
     const linked = officeReader(() => [own, link]);
     expect(await linked.read(path.join(link, 'README.md'))).toBe('# App\nHello');
-    expect(await linked.read(path.join(clone, 'README.md'))).toBe('# App\nHello');
+    expect(await linked.read(path.join(fs.realpathSync.native(clone), 'README.md'))).toBe('# App\nHello');
     fs.unlinkSync(link);
   });
 
