@@ -304,6 +304,8 @@ export interface ReconnectedCli {
  */
 export async function reconnectClis(terminalFor: (agentId: string) => AgentTerminal | null): Promise<ReconnectedCli[]> {
   const held = await startKeeper(HOME_DIR, handleHook);
+  // The CLIs it kept run these too, and an office of another version may have written its own. Tried again for the next new CLI.
+  quietly(writeHelpers);
   const back: ReconnectedCli[] = [];
   const closing: Promise<void>[] = [];
   for (const heldCli of held) {

@@ -11,7 +11,7 @@ import type { BoxApi, BoxSessionOptions } from './box.ts';
 import { boxHooksReady, type BoxCliRecord } from './boxCli.ts';
 import { gitGuardMark } from './gitGuard.ts';
 import { handleHook, reconnectBoxClis, reconnectClis, setOfficeUrl, startBoxSignIn, startCliSession } from './cliRunner.ts';
-import { bundledClaude } from './clis.ts';
+import { bundledClaude, CODEX_HOOK_SOURCE } from './clis.ts';
 import { HOME_DIR } from './config.ts';
 import { sessionRules } from './officeRules.ts';
 import type { Pty } from './ptyClient.ts';
@@ -354,6 +354,16 @@ describe('a Codex agent in a terminal', () => {
     expect(keeper.typed.join('')).toContain('go'); // the kept one, which gets the prompt
     expect(decisionOn('kept', 'git push origin main')).toBe('deny');
     handle.stop();
+  });
+
+  it("runs this office's hook program after a restart, not one an older office wrote", async () => {
+    const program = path.join(HOME_DIR, 'bin', 'codex-hook.cjs');
+    fs.mkdirSync(path.dirname(program), { recursive: true });
+    fs.writeFileSync(program, 'the older one, which passes no refusal on');
+    keeper.kept = [];
+    vi.resetModules(); // as an office that just started
+    await (await import('./cliRunner.ts')).reconnectClis(() => null);
+    expect(fs.readFileSync(program, 'utf8')).toBe(CODEX_HOOK_SOURCE);
   });
 
   it('from before that is closed when it waits at its prompt, and finishes its turn when at work', async () => {
