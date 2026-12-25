@@ -725,22 +725,38 @@ if (event.type === 'agent-turn-complete') {
  * Codex's hook program: passes what Codex tells a hook on to the office, and a refusal of a tool call or prompt back. Codex takes
  * {} for a yes and fails a hook that says "allow". Without an answer (the terminal keeper gives {} for a call it held too
  * long for an office that is away) only what the rules might refuse is refused: guarded commands, every gh and MCP call,
- * a patch in a shell line, and one that leaves the folder it runs in. Agents work on through a restart with the rest.
+ * a patch in a shell line, and one that leaves the folder it runs in or goes through a link. Agents work on through a
+ * restart with the rest.
  * It always exits with 0: Codex ignores a refusal that comes with another code. What it prints is ASCII, since Windows
  * PowerShell runs it and may read other characters wrong.
  */
 export const CODEX_HOOK_SOURCE = `// cubefarm: Codex's hooks. Tells the office what Codex does, and Codex which tool calls the office refuses.
 const GUARDED = new RegExp(${JSON.stringify(String.raw`${GUARDED_COMMAND_SOURCE}|\bgh\b`)}, 'i');
-${String.raw`const url = process.env.CUBEFARM_HOOK_URL;
+${String.raw`const fs = require('node:fs');
+const path = require('node:path');
+const url = process.env.CUBEFARM_HOOK_URL;
 const kind = process.env.CUBEFARM_RULES;
-const OUTSIDE = /^[ \t]*\*\*\* (?:(?:Add|Update|Delete) File|Move to): *(?:[\\/~]|[A-Za-z]:|[^\n]*\.\.)/m;
+const PATCH_FILE = /^[ \t]*\*\*\* (?:(?:Add|Update|Delete) File|Move to): *([^\n]+)/gm;
+const OUTSIDE = /^(?:[\\/~]|[A-Za-z]:)|\.\./;
+const isLink = (file) => {
+  try {
+    return fs.lstatSync(file).isSymbolicLink();
+  } catch {
+    return false; // not there yet
+  }
+};
+/** Whether a patch may write outside its folder: only the office can tell where a link leads. */
+const strays = (patch, folder) => [...patch.matchAll(PATCH_FILE)].some(([, file]) => {
+  const names = file.trim().split(/[\\/]/);
+  return OUTSIDE.test(file) || names.some((_name, index) => isLink(path.join(folder, ...names.slice(0, index + 1))));
+});
 const chunks = [];
 const refuse = (reason) => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } });
-const risky = ({ tool_name: tool, tool_input: input }) => {
+const risky = ({ tool_name: tool, tool_input: input, cwd }) => {
   if (kind === 'read-only' || kind === 'ceo' || typeof tool !== 'string' || tool.startsWith('mcp__')) return true;
   if (tool !== 'Bash' && tool !== 'apply_patch') return false;
   if (typeof input?.command !== 'string') return true;
-  return tool === 'Bash' ? GUARDED.test(input.command) || input.command.includes('*** Begin Patch') : OUTSIDE.test(input.command);
+  return tool === 'Bash' ? GUARDED.test(input.command) || input.command.includes('*** Begin Patch') : strays(input.command, typeof cwd === 'string' ? cwd : process.cwd());
 };
 process.stdin.on('data', (chunk) => chunks.push(chunk));
 process.stdin.on('end', async () => {

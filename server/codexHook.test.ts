@@ -68,6 +68,15 @@ describe("Codex's hook program", () => {
     expect(said).toEqual([...risky.map(() => refusal), ...harmless.map(() => ({}))]);
   });
 
+  it('refuses a patch through a link, which only the office can follow, when the office is away', async () => {
+    const work = path.join(path.dirname(script), 'work');
+    fs.mkdirSync(path.join(work, 'src'), { recursive: true });
+    fs.symlinkSync(HOME_DIR, path.join(work, 'src', 'out'), 'junction');
+    const patched = async (file: string) => (await hook({ ...call('apply_patch', { command: `*** Begin Patch\n*** Add File: ${file}\n+x\n*** End Patch` }), cwd: work }, { url: null })).said;
+    expect(await patched('src/out/new/x.ts')).toEqual(refusal);
+    expect(await patched('src/new/x.ts')).toEqual({});
+  });
+
   it('waits longer for the office than the terminal keeper holds a call, and less long than Codex lets it', () => {
     const keeperHolds = Number(/HOOK_WAIT_MS = ([\d_]+)/.exec(fs.readFileSync(path.join(import.meta.dirname, 'ptyHost.ts'), 'utf8'))?.[1].replaceAll('_', ''));
     const waits = Number(/asks \? (\d+)/.exec(CODEX_HOOK_SOURCE)?.[1]);
