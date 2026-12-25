@@ -589,6 +589,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
   let turns = 0;
   let lastText = '';
   let turnError: string | null = null; // the turn failed (OpenCode reports errors separately from going idle)
+  let spawned = !!adopt; // a CLI runs that was given the prompt
   let begun = false; // the CLI took its first prompt
   let finishTimer: NodeJS.Timeout | undefined;
   let bootTimer: NodeJS.Timeout | undefined;
@@ -894,7 +895,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
       setTimeout(() => quietly(() => live?.proc?.write('\r')), 150);
     },
     stop() {
-      finish({ ok: false, text: '', errors: ['Stopped by manager'] });
+      finish({ ok: false, text: '', errors: ['Stopped by manager'], unheard: !spawned });
     },
   };
 
@@ -1137,6 +1138,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
     }
     launching.proc = pty;
     live = launching;
+    spawned = true;
     wire(launching, opts.office);
     shotTimer = setInterval(collectShots, 2000);
     watchBoot(pty);
@@ -1154,6 +1156,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
       live = launching;
       wire(launching);
       await pty.open('new');
+      spawned = true;
       remember(launching);
       watchBoot(pty);
     } catch (err) {

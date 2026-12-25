@@ -298,10 +298,11 @@ describe('a change of coding agent', () => {
     { cut: 'the manager in one that goes on', cli: 'codex' as const, sessionCli: 'codex' as const, along: false },
     { cut: 'the manager before Claude Code said it has it', cli: 'claude' as const, sessionCli: 'claude' as const, along: true },
     { cut: 'the manager before it had a session, after one that went on', cli: 'codex' as const, sessionCli: 'codex' as const, along: true },
+    { cut: 'the manager before its Codex started', cli: 'codex' as const, sessionCli: 'codex' as const, along: true },
   ])('sends a message along with the next one when it was cut off by $cut', async ({ cut, cli, sessionCli, along }) => {
     const { swarm, internals, backend, started, quinn, logOf } = await ready();
     Object.assign(quinn, { cli, sessionCli });
-    await started(() => swarm.message(quinn.id, 'Rename the button.'));
+    const { callbacks } = await started(() => swarm.message(quinn.id, 'Rename the button.'));
     const runtime = internals.agentRt.get(quinn.id);
     if (cut.startsWith('the office')) {
       if (runtime) runtime.session = null;
@@ -315,7 +316,7 @@ describe('a change of coding agent', () => {
     } else {
       if (runtime && cut.includes('before it had a session')) runtime.session = null;
       swarm.stopAgent(quinn.id);
-      if (runtime) runtime.session = null;
+      if (runtime?.session) callbacks.finished({ ...DONE, ok: false, errors: ['Stopped by manager'], unheard: cut.includes('before its Codex') });
     }
     const { opts } = await started(() => swarm.message(quinn.id, 'And make it blue.'));
     expect(opts.prompt).toEqual(along ? expect.stringMatching(/^Rename the button\.\n\n\(You may have had this message before.*\)\n\nAnd make it blue\.$/s) : 'And make it blue.');

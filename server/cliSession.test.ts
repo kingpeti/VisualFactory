@@ -187,6 +187,18 @@ describe('a Codex CEO in a terminal', () => {
     handle.stop();
   });
 
+  it.each([
+    { when: 'before its CLI starts', unheard: true },
+    { when: 'at work', unheard: false },
+  ])('says whether its CLI has the prompt when it is stopped $when', async ({ unheard }) => {
+    install('[]');
+    const cb = callbacks();
+    begin(cb);
+    if (!unheard) await vi.waitUntil(() => keeper.started.length === 1, { timeout: 20_000, interval: 50 });
+    handle.stop();
+    expect(cb.finished).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ errors: ['Stopped by manager'], unheard }));
+  });
+
   it.runIf(process.platform === 'win32')("does not start from a batch file that isn't npm's, which would run a task's words", async () => {
     fs.writeFileSync(path.join(folder, 'codex.cmd'), '@node "%~dp0\\codex.js" %*\r\n');
     const cb = callbacks();
@@ -489,6 +501,21 @@ describe("a cloud agent's CLI from before the git guard", () => {
     await vi.advanceTimersByTimeAsync(60_000);
     expect(cb.finished).toHaveBeenCalledWith(expect.objectContaining({ ok: true, text: 'done' }));
     expect(cloud.killed()).toBe(true);
+  });
+
+  it.each([
+    { when: 'while its files are on their way', pending: 'write', unheard: true },
+    { when: 'while its terminal opens', pending: 'session', unheard: true },
+    { when: 'at work', pending: null, unheard: false },
+  ])('says whether its CLI has the prompt when it is stopped $when', async ({ pending, unheard }) => {
+    const { kept: { api } } = cloudCli({});
+    const call = pending ? vi.fn(() => new Promise<never>(() => undefined)) : null;
+    const cb = callbacks();
+    const handle = start(new AgentTerminal(), cb, { resumeSessionId: 'session-1', box: { api: { ...api, ...(pending && { [pending]: call }) }, boxId: 'box-1', env: {}, apiKeyHelper: null, browser: false, record: () => undefined } });
+    if (call) await vi.waitFor(() => expect(call).toHaveBeenCalled());
+    else await new Promise((resolve) => setTimeout(resolve, 50)); // it starts
+    handle.stop();
+    expect(cb.finished).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ errors: ['Stopped by manager'], unheard }));
   });
 
   it('says when a sign-in screen came before its prompt was taken', async () => {
