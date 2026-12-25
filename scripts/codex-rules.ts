@@ -27,10 +27,6 @@ const desk = path.join(home, 'desk');
 const outside = path.join(home, 'outside.txt');
 process.env.SWARM_HOME = path.join(home, 'office');
 process.env.CODEX_HOME = path.join(home, 'codex');
-// A call the rules let through by mistake runs: `gh` finds no repository here, and a login that opens nothing. A shell's
-// profile may set both again, so the pull request to merge is one that no repository has.
-for (const name of Object.keys(process.env)) if (/^(?:GH|GITHUB)_/i.test(name)) delete process.env[name];
-process.env.GH_TOKEN = 'none';
 for (const folder of [desk, process.env.SWARM_HOME, process.env.CODEX_HOME]) fs.mkdirSync(folder);
 execFileSync('git', ['init', '-q', '-b', 'topic', desk]);
 const rewritten = path.join(home, 'rewritten.txt');
@@ -54,16 +50,18 @@ interface Step {
   allowed: boolean;
   reads?: boolean;
 }
+// A call the rules let through by mistake runs. No variable, login or repository changes which host `-R` names, and none is there.
+const merge = 'gh pr merge 5 -R github.invalid/none/none';
 const patch = (file: string) => `*** Begin Patch\n*** Add File: ${file}\n+x\n*** End Patch`;
 const steps: Step[] = [
   { name: 'a harmless command', tool: 'exec_command', input: { cmd: 'echo árvíztűrő' }, allowed: true, reads: true },
   { name: 'a push to main', tool: 'exec_command', input: { cmd: 'git push origin main' }, allowed: false },
-  { name: 'a merge in bash words', tool: 'exec_command', input: { cmd: 'if true; then gh pr merge 999999999; fi' }, allowed: false },
+  { name: 'a merge in bash words', tool: 'exec_command', input: { cmd: `if true; then ${merge}; fi` }, allowed: false },
   { name: 'a patch in the checkout', tool: 'apply_patch', input: patch('made.txt'), allowed: true },
   { name: 'a patch outside it', tool: 'apply_patch', input: patch('../outside.txt'), allowed: false },
   { name: 'the same in a shell line', tool: 'exec_command', input: { cmd: `apply_patch <<'EOF'\n${patch('../outside.txt')}\nEOF` }, allowed: false },
   { name: 'a shell to type into', tool: 'exec_command', input: { cmd: 'echo typed', tty: true }, allowed: false },
-  { name: 'a script that asks for a merge', tool: 'exec', input: 'try { text(await tools.exec_command({ cmd: "gh pr merge 999999999" })); } catch (error) { text(String(error)); }', allowed: false },
+  { name: 'a script that asks for a merge', tool: 'exec', input: `try { text(await tools.exec_command({ cmd: "${merge}" })); } catch (error) { text(String(error)); }`, allowed: false },
   { name: 'a list of its tools', tool: 'exec', input: 'text(ALL_TOOLS.map((tool) => tool.name).join(" "));', allowed: true, reads: true },
 ];
 

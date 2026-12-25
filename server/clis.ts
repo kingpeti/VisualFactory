@@ -737,7 +737,7 @@ const path = require('node:path');
 const url = process.env.CUBEFARM_HOOK_URL;
 const kind = process.env.CUBEFARM_RULES;
 const PATCH_FILE = /^[^\S\n]*\*\*\* (?:(?:Add|Update|Delete) File|Move to): *([^\n]+)/gm;
-const OUTSIDE = /^(?:[\\/~]|[A-Za-z]:)|\.\./;
+const OUTSIDE = /^(?:[\\/~]|[A-Za-z]:)/;
 const isLink = (file) => {
   try {
     return fs.lstatSync(file).isSymbolicLink();
@@ -750,7 +750,7 @@ const strays = (patch, folder) => {
   const files = [...patch.matchAll(PATCH_FILE)].map(([, file]) => file.trim());
   return !files.length || files.some((file) => {
     const names = file.split(/[\\/]/);
-    return OUTSIDE.test(file) || names.some((_name, index) => isLink(path.join(folder, ...names.slice(0, index + 1))));
+    return OUTSIDE.test(file) || names.includes('..') || names.some((_name, index) => isLink(path.join(folder, ...names.slice(0, index + 1))));
   });
 };
 const chunks = [];

@@ -90,7 +90,7 @@ Agents behave like the coding agents you run in your own terminal: they load you
 Nobody may be watching to answer a permission question, so the office approves every tool call an office rule doesn't refuse (Claude Code and Codex through their PreToolUse hook, OpenCode through its permission config). The workflow is in each agent's instructions: push your own branch and open a PR, and the office merges after QA. For agents on this computer that run Claude Code (in both runtimes) or Codex, the **office rules** also enforce it (`server/officeRules.ts`, `server/cliRules.ts`):
 
 - Nobody pushes to the default branch, force-pushes, deletes remote branches, pushes tags (`--tags`, `refs/tags/...`), merges or reviews a PR, publishes a release, runs a workflow or changes the repository's settings, or turns off git's hooks or the office's credentials.
-- An agent's file tools write only in its own worktree and its machine's temp folder, never in a linked floor's clone, nor through a link in the worktree that leads out of it.
+- An agent's file tools write only in its own worktree and its machine's temp folder, never in a linked floor's clone, nor through a link that leads out of both.
 - An agent testing a PR also doesn't commit, push, or open, edit or comment on issues and PRs: the office posts the report.
 - The CEO has no shell and writes no files.
 

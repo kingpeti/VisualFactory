@@ -74,7 +74,8 @@ describe("Codex's hook program", () => {
     fs.symlinkSync(HOME_DIR, path.join(work, 'src', 'out'), 'junction');
     const patched = async (file: string) => (await hook({ ...call('apply_patch', { command: `*** Begin Patch\n*** Add File: ${file}\n+x\n*** End Patch` }), cwd: work }, { url: null })).said;
     expect(await patched('src/out/new/x.ts')).toEqual(refusal);
-    expect(await patched('src/new/x.ts')).toEqual({});
+    expect(await patched('src/new/release..notes.md')).toEqual({});
+    fs.rmSync(work, { recursive: true, force: true, maxRetries: 5 });
   });
 
   it('waits longer for the office than the terminal keeper holds a call, and less long than Codex lets it', () => {
