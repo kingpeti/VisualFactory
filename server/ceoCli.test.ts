@@ -79,7 +79,7 @@ async function office() {
       internals.startCeoWork(); // the stubbed schedule's part
     });
   const logOf = (id: string) => (internals.agentRt.get(id)?.log ?? []).map(({ text }) => text);
-  return { swarm, internals, backend, started, chat, logOf, ceo: () => agentNamed(({ id }) => id === CEO_ID), quinn: agentNamed(({ name }) => name === 'Quinn') };
+  return { swarm, internals, backend, started, chat, logOf, agentNamed, ceo: () => agentNamed(({ id }) => id === CEO_ID), quinn: agentNamed(({ name }) => name === 'Quinn') };
 }
 
 afterEach(() => vi.restoreAllMocks());
@@ -292,37 +292,51 @@ describe('a change of coding agent', () => {
     expect(opts.prompt.startsWith(`${long}\n\nAnd make it blue.\n\nThen ${long}`)).toBe(true);
   });
 
+  /** 'Rename the button.', which nobody has for sure, and the next message. */
+  const BOTH = /^Rename the button\.\n\n\(You may have had this message before.*\)\n\nAnd make it blue\.$/s;
+  const GOES_ALONG = 'Your message before goes along with it: they may not have had that.';
+
+  it('sends a message along with the next one when a restart found no room to go on with it', async () => {
+    const { swarm, internals, backend, started, quinn, agentNamed } = await ready();
+    quinn.cli = 'claude';
+    await started(() => swarm.message(quinn.id, 'Rename the button.'));
+    Object.assign(internals.agentRt.get(quinn.id) ?? {}, { session: null });
+    Object.assign(backend, { demo: false }); // the demo resumes nobody
+    swarm.updateSettings({ sessionLimit: 1 });
+    agentNamed(({ id }) => id !== quinn.id && id !== CEO_ID).status = 'working';
+    internals.recover([Object.assign(quinn, { status: 'stopped' })], new Set());
+    expect(quinn).toMatchObject({ status: 'stopped', unsaved: 'Rename the button.' });
+    swarm.updateSettings({ sessionLimit: 0 });
+    const { opts } = await started(() => swarm.message(quinn.id, 'And make it blue.'));
+    expect(opts.prompt).toMatch(BOTH);
+  });
+
   it.each([
-    { cut: 'the office, with no room to go on after a restart', cli: 'claude' as const, sessionCli: 'claude' as const, along: true },
-    { cut: 'the manager in a new conversation, which is gone with it', cli: 'codex' as const, sessionCli: 'claude' as const, along: true },
-    { cut: 'the manager in one that goes on', cli: 'codex' as const, sessionCli: 'codex' as const, along: false },
-    { cut: 'the manager before Claude Code said it has it', cli: 'claude' as const, sessionCli: 'claude' as const, along: true },
-    { cut: 'the manager before it had a session, after one that went on', cli: 'codex' as const, sessionCli: 'codex' as const, along: true },
-    { cut: 'the manager before its Codex started', cli: 'codex' as const, sessionCli: 'codex' as const, along: true },
-  ])('sends a message along with the next one when it was cut off by $cut', async ({ cut, cli, sessionCli, along }) => {
-    const { swarm, internals, backend, started, quinn, logOf } = await ready();
+    { cut: 'in a new conversation, which is gone with it', cli: 'codex' as const, sessionCli: 'claude' as const, prompt: expect.stringMatching(BOTH) },
+    { cut: 'in one that goes on', cli: 'codex' as const, sessionCli: 'codex' as const, prompt: 'And make it blue.' },
+    { cut: 'before Claude Code said it has it', cli: 'claude' as const, sessionCli: 'claude' as const, prompt: expect.stringMatching(BOTH) },
+    { cut: 'before its Codex started', cli: 'codex' as const, sessionCli: 'codex' as const, unheard: true, prompt: expect.stringMatching(BOTH) },
+  ])('sends a message along with the next one unless its conversation most likely has it: stopped $cut', async ({ cli, sessionCli, unheard, prompt }) => {
+    const { swarm, started, quinn, logOf } = await ready();
     Object.assign(quinn, { cli, sessionCli });
     const { callbacks } = await started(() => swarm.message(quinn.id, 'Rename the button.'));
-    const runtime = internals.agentRt.get(quinn.id);
-    if (cut.startsWith('the office')) {
-      if (runtime) runtime.session = null;
-      Object.assign(backend, { demo: false }); // the demo resumes nobody
-      swarm.updateSettings({ sessionLimit: 1 });
-      const other = internals.state.agents.find(({ id }) => id !== quinn.id && id !== CEO_ID);
-      Object.assign(other ?? {}, { status: 'working' });
-      internals.recover([Object.assign(quinn, { status: 'stopped' })], new Set());
-      expect(quinn).toMatchObject({ status: 'stopped', unsaved: 'Rename the button.' });
-      swarm.updateSettings({ sessionLimit: 0 });
-    } else {
-      if (runtime && cut.includes('before it had a session')) runtime.session = null;
-      swarm.stopAgent(quinn.id);
-      if (runtime?.session) callbacks.finished({ ...DONE, ok: false, errors: ['Stopped by manager'], unheard: cut.includes('before its Codex') });
-    }
+    swarm.stopAgent(quinn.id);
+    callbacks.finished({ ...DONE, ok: false, errors: ['Stopped by manager'], unheard });
     const { opts } = await started(() => swarm.message(quinn.id, 'And make it blue.'));
-    expect(opts.prompt).toEqual(along ? expect.stringMatching(/^Rename the button\.\n\n\(You may have had this message before.*\)\n\nAnd make it blue\.$/s) : 'And make it blue.');
-    expect(logOf(quinn.id)).toContain('▶ Manager: And make it blue.');
-    expect(logOf(quinn.id).includes('Your message before goes along with it: they may not have had that.')).toBe(along);
+    expect(opts.prompt).toEqual(prompt);
     expect(quinn.unsaved).toBe(opts.prompt);
+    expect(logOf(quinn.id)).toContain('▶ Manager: And make it blue.');
+    expect(logOf(quinn.id).includes(GOES_ALONG)).toBe(opts.prompt !== 'And make it blue.');
+  });
+
+  it('sends a message along with the next one when it was stopped before it had a session', async () => {
+    const { swarm, internals, started, quinn } = await ready();
+    quinn.sessionCli = 'codex';
+    await started(() => swarm.message(quinn.id, 'Rename the button.'));
+    Object.assign(internals.agentRt.get(quinn.id) ?? {}, { session: null }); // held for a sign-in; what ran is the session before
+    swarm.stopAgent(quinn.id);
+    const { opts } = await started(() => swarm.message(quinn.id, 'And make it blue.'));
+    expect(opts.prompt).toMatch(BOTH);
   });
 
   it.each([
