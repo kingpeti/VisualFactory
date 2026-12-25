@@ -55,9 +55,9 @@ function patchFiles(patch: string): string[] {
 }
 /**
  * A shell line that is one patch and nothing else, which Codex applies itself: no shell expands a quoted heredoc. The
- * folder before it must be one no shell reads otherwise either (`~`, `-`, `*`).
+ * folder before it must be one that every shell reads as it is (no `~`, `-`, `#`, pattern or bare backslash).
  */
-const PATCH_LINE = /^\s*(?:cd\s+(?!["']?[~-])(?:"([^"$`]+)"|'([^']+)'|([^\s"'$`;&|<>()*?[{]+))\s*&&\s*)?apply_?patch\s+<<\s*(['"])(\w+)\4[^\S\n]*\n([\s\S]*?)\n\5\s*$/;
+const PATCH_LINE = /^\s*(?:cd[ \t]+(?!["']?[~-])(?:"([^"$`]+)"|'([^']+)'|([\w./][\w./:~-]*))[ \t]*&&\s*)?apply_?patch[ \t]+<<[ \t]*(['"])(\w+)\4[^\S\n]*\n([\s\S]*?)\n\5\s*$/;
 
 /**
  * One Codex tool call for checkToolCalls. Its command tool is `Bash` to a hook, whatever shell runs the line, and a patch

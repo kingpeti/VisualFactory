@@ -381,8 +381,8 @@ describe("Codex's tool calls", () => {
         expect(denied(before + heredoc("'EOF'"), platform), before).toMatchObject({ reason: expect.stringContaining('A patch goes through the patch tool') });
       }
       expect(denied(heredoc("'EOF'"), platform)).toBeNull();
-      for (const folder of ['src', '"a b"', 'a~1']) expect(denied(`cd ${folder} && ${heredoc("'EOF'")}`, platform), folder).toBeNull();
-      for (const folder of ['~', '~/x', '"~"', '-', 's*', '{a,b}']) expect(denied(`cd ${folder} && ${heredoc("'EOF'")}`, platform), folder).toMatchObject({ rule: 'unreadable' });
+      for (const folder of ['src', 'C:/a-b/c', '"a b"', '"src\\ui"', 'a~1'].filter((name) => platform === 'win32' || !name.includes(':'))) expect(denied(`cd ${folder} && ${heredoc("'EOF'")}`, platform)?.rule, folder).toBe(folder.includes(':') ? 'write' : undefined);
+      for (const folder of ['~', '~/x', '"~"', '-', 's*', '{a,b}', '#x', '.\\./x', '\nsrc']) expect(denied(`cd ${folder} && ${heredoc("'EOF'")}`, platform), folder).toMatchObject({ rule: 'unreadable' });
       expect(denied('grep -n "*** Begin Patch" notes.md', platform)).toBeNull(); // only talks about one
       expect(denied(heredoc("'EOF'").replace('apply_patch', 'cat > x.patch'), platform)).toBeNull();
     }

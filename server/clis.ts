@@ -736,7 +736,7 @@ ${String.raw`const fs = require('node:fs');
 const path = require('node:path');
 const url = process.env.CUBEFARM_HOOK_URL;
 const kind = process.env.CUBEFARM_RULES;
-const PATCH_FILE = /^[ \t]*\*\*\* (?:(?:Add|Update|Delete) File|Move to): *([^\n]+)/gm;
+const PATCH_FILE = /^[^\S\n]*\*\*\* (?:(?:Add|Update|Delete) File|Move to): *([^\n]+)/gm;
 const OUTSIDE = /^(?:[\\/~]|[A-Za-z]:)|\.\./;
 const isLink = (file) => {
   try {
@@ -746,10 +746,13 @@ const isLink = (file) => {
   }
 };
 /** Whether a patch may write outside its folder: only the office can tell where a link leads. */
-const strays = (patch, folder) => [...patch.matchAll(PATCH_FILE)].some(([, file]) => {
-  const names = file.trim().split(/[\\/]/);
-  return OUTSIDE.test(file) || names.some((_name, index) => isLink(path.join(folder, ...names.slice(0, index + 1))));
-});
+const strays = (patch, folder) => {
+  const files = [...patch.matchAll(PATCH_FILE)].map(([, file]) => file.trim());
+  return !files.length || files.some((file) => {
+    const names = file.split(/[\\/]/);
+    return OUTSIDE.test(file) || names.some((_name, index) => isLink(path.join(folder, ...names.slice(0, index + 1))));
+  });
+};
 const chunks = [];
 const refuse = (reason) => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } });
 const risky = ({ tool_name: tool, tool_input: input, cwd }) => {
