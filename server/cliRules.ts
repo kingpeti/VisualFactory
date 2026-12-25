@@ -66,16 +66,20 @@ const PATCH_LINE = /^\s*(?:cd[ \t]+(?!["']?[~-])(?:"([^"$`\n]+)"|'([^'\n]+)'|([\
  */
 export function codexToolCalls(toolName: string, input: Record<string, unknown>, cwd: string, platform: NodeJS.Platform): ToolCall[] {
   const text = typeof input.command === 'string' ? input.command : '';
-  const paths = platform === 'win32' ? path.win32 : path.posix;
+  // Off Windows `..` stays, for `written` to judge.
+  const inFolder = (folder: string, name: string) => (platform === 'win32' ? path.win32.resolve(folder, name) : path.posix.isAbsolute(name) ? name : `${folder}/${name}`);
   const writes = (patch: string, folder: string): ToolCall[] => {
-    const files = patchFiles(patch).map((file) => paths.resolve(folder, file));
+    const files = patchFiles(patch).map((file) => inFolder(folder, file));
     return (files.length ? files : ['']).map((file) => ({ kind: 'write', path: file }));
   };
   if (toolName === 'apply_patch') return writes(text, cwd);
   if (toolName !== 'Bash') return serverToolCalls(toolName);
   const alone = PATCH_LINE.exec(text);
   // Only with one heredoc: what follows an earlier end of it is a command again.
-  if (alone && !alone[6].split('\n').some((line) => line.trim() === alone[5])) return writes(alone[6], paths.resolve(cwd, alone[1] ?? alone[2] ?? alone[3] ?? '.'));
+  if (alone && !alone[6].split('\n').some((line) => line.trim() === alone[5])) {
+    const folder = alone[1] ?? alone[2] ?? alone[3];
+    return writes(alone[6], folder ? inFolder(cwd, folder) : cwd);
+  }
   return [{ kind: 'shell', shell: platform === 'win32' ? 'windows' : 'bash', command: text }, ...(/\bapply_?patch\b/i.test(text) && patchFiles(text).length ? writes('', cwd) : [])];
 }
 

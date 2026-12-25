@@ -270,6 +270,11 @@ it.skipIf(process.platform === 'win32')("'..' leaves the folder the link before 
   const outside = { rule: 'write', reason: expect.stringContaining(path.join(base, 'elsewhere', 'new.txt')) };
   for (const file of [`${base}/work/second`, `${base}/work/first/../new.txt`, 'first/../new.txt']) expect(deniedAt(file), file).toMatchObject(outside);
   expect(deniedAt(`${base}/work/src/../new.txt`)).toBeNull();
+  const patched = (tool: string, command: string) => toolGuard('codex', rulesOf('builder', { workDir: path.join(base, 'work'), writable: [], readOnlyDirs: [] }), { ...preToolUse(tool, { command }), cwd: path.join(base, 'work') }).denied;
+  const patch = (file: string) => `*** Begin Patch\n*** Add File: ${file}\n+x\n*** End Patch`;
+  expect(patched('apply_patch', patch('first/../new.txt'))).toMatchObject(outside);
+  expect(patched('Bash', `cd first/.. && apply_patch <<'EOF'\n${patch('new.txt')}\nEOF`)).toMatchObject(outside);
+  expect(patched('Bash', `cd src/.. && apply_patch <<'EOF'\n${patch('new.txt')}\nEOF`)).toBeNull();
   fs.rmSync(base, { recursive: true, force: true });
 });
 
@@ -361,7 +366,7 @@ describe("Codex's tool calls", () => {
   });
 
   it("name every file a patch touches, from the call's own folder, and none it only mentions", () => {
-    expect(files(codexToolCalls('apply_patch', { command: patch }, '/work/app', 'linux'))).toEqual(['/work/app/src/new.ts', '/etc/old.ts', '/work/app/a b.ts', '/work/moved.ts', '/work/app/last.ts']);
+    expect(files(codexToolCalls('apply_patch', { command: patch }, '/work/app', 'linux'))).toEqual(['/work/app/src/new.ts', '/etc/old.ts', '/work/app/a b.ts', '/work/app/../moved.ts', '/work/app/last.ts']);
     expect(files(codexToolCalls('apply_patch', { command: patch.replaceAll('\n', '\r\n') }, 'C:\\work\\app', 'win32'))).toEqual(['C:\\work\\app\\src\\new.ts', 'C:\\etc\\old.ts', 'C:\\work\\app\\a b.ts', 'C:\\work\\moved.ts', 'C:\\work\\app\\last.ts']);
     expect(codexToolCalls('apply_patch', { patch }, '/work', 'linux')).toEqual([{ kind: 'write', path: '' }]); // which is refused
   });
