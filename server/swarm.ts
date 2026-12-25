@@ -166,6 +166,7 @@ interface PersistedAgent {
   turns: number;
   sessionId: string | null;
   sessionCli: AgentCli | null; // the CLI whose session sessionId is: only it can resume it
+  unsaved?: string | null; // the manager's message a new conversation began with, while sessionId is still an earlier one's
   lastError: string | null;
   logTail: LogLine[];
 }
@@ -881,6 +882,12 @@ export class Swarm {
       // A CLI started just before a crash, that no record names, would work the same desk as the one the office starts.
       await Promise.all(this.state.agents.filter((a) => a.host === 'box' && a.machine).map((a) => this.boxMachines.sweepStrays(a.machine!, a.boxCli ? [a.boxCli.token] : []).catch(() => 0)));
     }
+    // Which conversation each CLI is in: one that waits at its prompt may not have told, and then takes no typed text.
+    for (const { agentId, cli, resumeId } of back) {
+      const agent = this.state.agents.find(({ id }) => id === agentId);
+      const rt = this.agentRt.get(agentId);
+      if (agent && rt) rt.ran = { cli, saved: !!resumeId && resumeId === agent.sessionId };
+    }
     for (const r of this.state.repos) this.repoRt.set(r.id, { issues: [], pulls: [], lastSync: null, syncing: false, cloneStatus: 'pending', lastMergedAt: null, folderSync: null, merging: false, closedIssues: new Map(), closedPulls: new Map(), openAt: new Map() });
     const keptOf = (agent: PersistedAgent) => back.find(({ agentId }) => agentId === agent.id);
     const restart = await this.reconcileRestart((agent) => followKeptCli(agent, keptOf(agent)));
@@ -1060,7 +1067,8 @@ export class Swarm {
       }
       if (this.slotsFull()) continue; // stays 'stopped'; the manager can resume it later
       counts.resumed++;
-      void this.message(a.id, resumeNote(a, fix), 'office').catch((err) => console.warn(`could not resume ${a.name}`, err));
+      // A new conversation nobody can resume yet begins once more, with what the manager wrote.
+      void this.message(a.id, a.unsaved ?? resumeNote(a, fix), a.unsaved ? 'manager' : 'office').catch((err) => console.warn(`could not resume ${a.name}`, err));
     }
   }
 
@@ -3362,6 +3370,7 @@ export class Swarm {
     this.noteFreshSession(a, dropped, how.cli);
     const ran = { cli: how.cli ?? 'claude', saved: !!how.resumeSessionId };
     rt.ran = ran;
+    a.unsaved = dropped && mode === 'message' ? prompt : null;
     const linkedDirs = linked ?? (a.host === 'box' ? [] : this.linkedRepos(repo).map((linkedRepo) => this.backend.mainDir(linkedRepo.fullName)));
     const machineEnv = this.machineEnv(a);
     this.emitAgent(a);
@@ -3406,6 +3415,7 @@ export class Swarm {
         sessionId: (id) => {
           if (rt.run !== run) return;
           ran.saved = !!id;
+          if (id) a.unsaved = null;
           a.sessionId = id;
           a.sessionCli = id ? ran.cli : null;
         },
@@ -3437,10 +3447,12 @@ export class Swarm {
           if (rt.run !== run) return this.lateResult(a, repo, run, prRun, result);
           // A cloud agent's CLI whose login expired: the task carries on once it's signed in again, in the same
           // conversation if it has one to resume yet.
-          const again = () =>
-            ran.saved && a.sessionId
-              ? this.startAgentSession(a, repo, cwd, SIGNED_IN_AGAIN, systemAppend, a.sessionId, outputSchema, 'carry-on')
-              : this.startAgentSession(a, repo, cwd, prompt, systemAppend, resumeSessionId, outputSchema, mode);
+          const again = () => {
+            if (ran.saved && a.sessionId) return this.startAgentSession(a, repo, cwd, SIGNED_IN_AGAIN, systemAppend, a.sessionId, outputSchema, 'carry-on');
+            if (mode !== 'reattach') return this.startAgentSession(a, repo, cwd, prompt, systemAppend, resumeSessionId, outputSchema, mode);
+            a.status = 'idle'; // followed after a restart, which doesn't know the prompt
+            this.requeue(a, 'signed in again, with no conversation to go on with');
+          };
           if (a.host === 'box' && result.signedOut) void this.signedOutMidTask(a, repo, result, how.cli ?? 'claude', again);
           else void this.onFinished(a, repo, result, mode === 'message');
         },

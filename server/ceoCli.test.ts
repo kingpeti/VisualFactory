@@ -16,6 +16,7 @@ interface Agent {
   status: string;
   sessionId: string | null;
   sessionCli: AgentCli | null;
+  task?: string | null;
   terminal?: unknown;
 }
 
@@ -33,9 +34,13 @@ type Internals = {
   runFix(agent: unknown, repo: unknown, rec: unknown): Promise<void>;
   signedOutMidTask(agent: unknown, repo: unknown, result: SessionResult, cli: AgentCli, again: () => void): Promise<void>;
   activeAt(agent: unknown): number;
+  recover(agents: unknown[], preparing: Set<unknown>): void;
+  startAgentSession(agent: unknown, repo: unknown, cwd: string, prompt: string, systemAppend: string, resume?: string, schema?: object, mode?: 'reattach'): void;
 };
 
 const DONE: SessionResult = { ok: true, text: 'Done.', costUsd: 0, turns: 1, errors: [] };
+/** The offices here share a state file: only a test that writes it on purpose does. */
+const NO_SAVES = { save: () => undefined };
 
 async function office() {
   const backend = createDemoBackend();
@@ -45,6 +50,7 @@ async function office() {
   const swarm = new Swarm(backend);
   const internals = swarm as unknown as Internals;
   vi.spyOn(internals, 'schedule').mockImplementation(() => undefined);
+  Object.assign(swarm, NO_SAVES);
   swarm.updateSettings({ runtime: 'terminal', defaultCli: 'claude' });
   const repo = await swarm.connectRepo('demo-co/pixel-todo');
   swarm.hireAgent(repo.id, { name: 'Quinn', host: 'local' });
@@ -194,6 +200,59 @@ describe('a change of coding agent', () => {
     callbacks.finished({ ...DONE, ok: false, interrupted: true }); // Esc in its first turn: Codex hasn't told its id yet
     await vi.waitFor(() => expect(quinn.status).toBe('stopped'));
     await expect(swarm.message(quinn.id, 'No, the menu.', 'terminal')).rejects.toMatchObject({ status: 409 });
+  });
+
+  it.each([
+    { cli: 'codex' as const, resumeId: null },
+    { cli: 'claude' as const, resumeId: 'claude-2' }, // Claude Code has its id from the start, before the agent does
+  ])('nor after a restart, when that CLI came back: $cli', async (kept) => {
+    const { swarm, started, quinn } = await ready();
+    const { callbacks } = await started(() => swarm.message(quinn.id, 'Rename the button.'));
+    callbacks.finished({ ...DONE, ok: false, interrupted: true });
+    await vi.waitFor(() => expect(quinn.status).toBe('stopped'));
+    await swarm.writeState();
+    const backend = createDemoBackend();
+    backend.reconnectClis = async () => [{ agentId: quinn.id, busy: false, ...kept }];
+    backend.issueState = async () => 'OPEN'; // or their desk would be cleared
+    backend.deskExists = () => true;
+    const next = new Swarm(backend);
+    Object.assign(next, NO_SAVES);
+    await next.init();
+    try {
+      const them = (next as unknown as Internals).state.agents.find(({ id }) => id === quinn.id);
+      expect(them).toMatchObject({ status: 'stopped', task: 'issue', sessionId: 'claude-1' });
+      await expect(next.message(quinn.id, 'No, the menu.', 'terminal')).rejects.toMatchObject({ status: 409 });
+    } finally {
+      await next.shutdown();
+    }
+  });
+
+  it.each([
+    { told: null, resumes: { cli: 'codex', prompt: 'Rename the button.', resumeSessionId: undefined } },
+    { told: 'thread-1', resumes: { cli: 'codex', prompt: expect.stringContaining('restarted'), resumeSessionId: 'thread-1' } },
+  ])("keeps the manager's message over a restart in the new one's first turn: $told", async ({ told, resumes }) => {
+    const { swarm, internals, backend, started, quinn } = await ready();
+    const { callbacks } = await started(() => swarm.message(quinn.id, 'Rename the button.'));
+    if (told) callbacks.sessionId(told);
+    Object.assign(backend, { demo: false }); // the demo resumes nobody
+    const runtime = internals.agentRt.get(quinn.id);
+    if (runtime) runtime.session = null;
+    quinn.status = 'stopped';
+    const { opts } = await started(() => internals.recover([quinn], new Set()));
+    expect(opts).toMatchObject(resumes);
+  });
+
+  it('puts work back in line after a sign-in when a restart left no conversation and no prompt', async () => {
+    const { internals, started, quinn } = await ready();
+    Object.assign(quinn, { sessionId: null, sessionCli: null });
+    const { callbacks } = await started(() => internals.startAgentSession(quinn, internals.state.repos[0], '/demo/desk', '', '', undefined, undefined, 'reattach'));
+    Object.assign(quinn, { host: 'box' });
+    const signedOut = vi.spyOn(internals, 'signedOutMidTask').mockResolvedValue();
+    callbacks.finished({ ...DONE, ok: false, signedOut: true });
+    const runtime = internals.agentRt.get(quinn.id);
+    if (runtime) runtime.session = null; // as signedOutMidTask leaves it
+    signedOut.mock.calls[0][4]();
+    expect(quinn).toMatchObject({ status: 'idle', task: null });
   });
 
   it.each([

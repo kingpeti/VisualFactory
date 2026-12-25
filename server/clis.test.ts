@@ -240,7 +240,13 @@ describe('codexFailure', () => {
     expect(codexFailure(screen('■ You’ve hit your usage limit. Visit', 'https://chatgpt.com/settings/usage or try again later.', ''))).toBe('You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage or try again later.');
   });
 
+  it('reads it when Codex also switched models, and when a policy stopped the turn', () => {
+    expect(codexFailure(screen('■ You’ve hit your usage limit.', '', '• Automatically switched to GPT-6-Luna low due to usage limits.', ''))).toBe('You’ve hit your usage limit.');
+    expect(codexFailure(screen("ⓘ This content can't be shown", "  If you're doing authorized work, see the help page.", ''))).toBe("This content can't be shown If you're doing authorized work, see the help page.");
+  });
+
   it('finds none in a turn that goes on, or ended well', () => {
+    expect(codexFailure(screen('■ That command is not available while a task runs.', '', '• Read the README', ''))).toBeNull();
     expect(codexFailure(screen('• All done.', ''))).toBeNull();
     expect(codexFailure(screen('• Working (12s • esc to interrupt)', ''))).toBeNull();
     expect(codexFailure(screen('  ■ in an answer', ''))).toBeNull();

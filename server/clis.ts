@@ -561,15 +561,16 @@ export function interruptions(screen: string): number {
 
 /**
  * What Codex says went wrong when it stands at its prompt after a turn that failed (a model it can't use, a usage
- * limit), or was interrupted: its "■" line, when nothing came after it. Null otherwise.
+ * limit; "ⓘ" when OpenAI's policy stopped it), or was interrupted: its "■" line, when nothing came after it but the
+ * note that a usage limit made it switch models, which starts no turn. Null otherwise.
  */
 export function codexFailure(screen: string): string | null {
   const rows = screen.split('\n').map((row) => row.trimEnd());
-  const start = rows.findLastIndex((row) => row.startsWith('■ '));
+  const start = rows.findLastIndex((row) => /^[■ⓘ] /.test(row));
   if (start < 0) return null;
   const end = rows.findIndex((row, index) => index > start && !row);
-  const after = rows.slice(end < 0 ? rows.length : end).filter((row) => /^[›•]/.test(row));
-  return after.length === 1 && after[0].startsWith('›') ? rows.slice(start, end).join(' ').slice(2) : null;
+  const after = rows.slice(end < 0 ? rows.length : end).filter((row) => /^(?:›|•(?! Automatically switched ))/.test(row));
+  return after.length === 1 && after[0].startsWith('›') ? rows.slice(start, end).map((row) => row.trim()).join(' ').slice(2) : null;
 }
 
 /**

@@ -112,7 +112,10 @@ export function ModelInput({ agent, id, className = 'inline', style }: FieldProp
         placeholder={(agent.role === 'ceo' ? ceoModel : effectiveModel)('', cli, settings, CLAUDE_MODELS[0]) || 'agent default'}
         title={agent.role === 'ceo' ? "The CEO's model" : "Their model ('' = the default for their coding agent)"}
         aria-label={id ? undefined : 'Model'}
-        onBlur={(event) => event.target.value !== shown && void save(agent.id, { model: event.target.value })}
+        onBlur={(event) => {
+          if (event.target.value === agent.model) event.target.value = shown; // saved already, so nothing would redraw it
+          else if (event.target.value !== shown) void save(agent.id, { model: event.target.value });
+        }}
       />
       <datalist id={listId}>
         {modelSuggestions(cli).map((m) => (
