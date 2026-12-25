@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vitest';
 import { CLAUDE_ALLOW, noDecisionAnswer } from './cliRules.ts';
 import { CODEX_HOOK_SOURCE, codexHookArgs } from './clis.ts';
 import { HOME_DIR } from './config.ts';
@@ -70,12 +70,12 @@ describe("Codex's hook program", () => {
 
   it('refuses a patch through a link, which only the office can follow, when the office is away', async () => {
     const work = fs.mkdtempSync(path.join(HOME_DIR, 'work-')); // a new one for each run in watch mode too
+    onTestFinished(() => fs.rmSync(work, { recursive: true, force: true, maxRetries: 5 }));
     fs.mkdirSync(path.join(work, 'src'));
     fs.symlinkSync(HOME_DIR, path.join(work, 'src', 'out'), 'junction');
     const patched = async (file: string) => (await hook({ ...call('apply_patch', { command: `*** Begin Patch\n*** Add File: ${file}\n+x\n*** End Patch` }), cwd: work }, { url: null })).said;
     expect(await patched('src/out/new/x.ts')).toEqual(refusal);
     expect(await patched('src/new/release..notes.md')).toEqual({});
-    fs.rmSync(work, { recursive: true, force: true, maxRetries: 5 });
   });
 
   it('waits longer for the office than the terminal keeper holds a call, and less long than Codex lets it', () => {

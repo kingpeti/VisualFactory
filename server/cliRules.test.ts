@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { HookCallback } from '@anthropic-ai/claude-agent-sdk';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { CLAUDE_ALLOW, CLAUDE_CEO_DENIED_TOOLS, claudeAddDirs, claudeCanUseTool, claudeDenyRules, claudeHooks, claudeRuleSettings, claudeSdkOptions, claudeToolCalls, codexAgentArgs, codexCeoArgs, codexRulesLine, codexToolCalls, isEnforced, noDecisionAnswer, sessionRulesOf, staticShellDenials, toolGuard } from './cliRules.ts';
 import { checkToolCalls, officeRulesSchema, sessionRules, type OfficeRules, type RulesKind, type ToolCall } from './officeRules.ts';
 import { OFFICE_RULE_SAMPLES } from './officeRules.samples.ts';
@@ -244,6 +244,7 @@ it("a folder's short name on Windows is the same folder", () => {
 describe('a link in the checkout', () => {
   it('that leads out of it is no way to write there', () => {
     const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'rules-way-out-')));
+    onTestFinished(() => fs.rmSync(base, { recursive: true, force: true, maxRetries: 5 }));
     const work = path.join(base, 'work');
     for (const folder of ['work/src', 'elsewhere']) fs.mkdirSync(path.join(base, folder), { recursive: true });
     fs.symlinkSync(path.join(base, 'elsewhere'), path.join(work, 'out'), 'junction');
@@ -257,12 +258,12 @@ describe('a link in the checkout', () => {
     expect(patched('dangling/a.ts')).toMatchObject({ rule: 'write' });
     for (const [from, to] of [['round', 'about'], ['about', 'round']]) fs.symlinkSync(path.join(work, to), path.join(work, from), 'junction');
     expect(patched('round/a.ts')).toMatchObject({ rule: 'unreadable' });
-    fs.rmSync(base, { recursive: true, force: true, maxRetries: 5 });
   });
 });
 
 it.skipIf(process.platform === 'win32')("'..' leaves the folder the link before it leads to", () => {
   const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'rules-dots-')));
+  onTestFinished(() => fs.rmSync(base, { recursive: true, force: true }));
   for (const folder of ['work', 'elsewhere/deep']) fs.mkdirSync(path.join(base, folder), { recursive: true });
   fs.symlinkSync('../elsewhere/deep', path.join(base, 'work', 'first'));
   fs.symlinkSync('first/../new.txt', path.join(base, 'work', 'second'));
@@ -275,7 +276,6 @@ it.skipIf(process.platform === 'win32')("'..' leaves the folder the link before 
   expect(patched('apply_patch', patch('first/../new.txt'))).toMatchObject(outside);
   expect(patched('Bash', `cd first/.. && apply_patch <<'EOF'\n${patch('new.txt')}\nEOF`)).toMatchObject(outside);
   expect(patched('Bash', `cd src/.. && apply_patch <<'EOF'\n${patch('new.txt')}\nEOF`)).toBeNull();
-  fs.rmSync(base, { recursive: true, force: true });
 });
 
 describe.runIf(process.platform === 'win32')('on Windows', () => {
