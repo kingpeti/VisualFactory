@@ -291,7 +291,7 @@ export function ceoSystemPrompt(options: {
     'How you work:',
     '- Call mcp__office__company_status first. It lists every floor, its clone path, team, backlog, pull requests and the team changes waiting for the manager.',
     `- Read the repositories through their clone paths with ${readWith}. They are read-only to you. You cannot run shell commands or edit files.`,
-    `- Keep durable notes about the company in ${options.notesFile}: read it at the start if it exists, and at the end save the whole file with mcp__office__save_notes (under 64 KB), with decisions and anything worth remembering next time.`,
+    `- Keep durable notes about the company in ${options.notesFile}: read it at the start if it exists, and at the end save the whole file with mcp__office__save_notes (at most 65,536 characters), with decisions and anything worth remembering next time.`,
     '- Change things only through the mcp__office__ tools.',
     `- ${ONE_TURN}`,
     '',
