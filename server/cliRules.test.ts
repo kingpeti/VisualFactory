@@ -216,7 +216,86 @@ describe('folders reached through a link', () => {
     expect(deniedAt(path.join(real, 'work', 'src', 'a.ts'))).toBeNull();
     expect(deniedAt(path.join(real, 'linked', 'a.ts'))).toMatchObject({ rule: 'write', reason: expect.stringContaining('read-only folder') });
     expect(deniedAt(path.join(real, 'other', 'a.ts'))).toMatchObject({ rule: 'write' });
+    const temp = path.join(link, 'temp'); // swept away meanwhile
+    expect(toolGuard('claude', { ...rules, writable: [temp] }, preToolUse('Write', { file_path: path.join(temp, 'a.ts') })).denied).toBeNull();
     fs.rmSync(base, { recursive: true, force: true, maxRetries: 5 });
+  });
+});
+
+it("a folder's short name on Windows is the same folder", () => {
+  const base = path.join(process.cwd(), 'nowhere');
+  const real = vi.spyOn(fs.realpathSync, 'native').mockImplementation((file) => {
+    if (/nowhere.*(?:work|temp)/.test(String(file))) throw new Error('not there yet');
+    return String(file).replace('ALONGN~1', 'a long name');
+  });
+  try {
+    for (const [root, named] of [['a long name', 'ALONGN~1'], ['ALONGN~1', 'a long name']]) {
+      const rules = rulesOf('builder', { workDir: path.join(base, root, 'work'), writable: [path.join(base, root, 'temp')], readOnlyDirs: [] });
+      for (const folder of ['work', 'temp', 'other']) {
+        const { denied } = toolGuard('claude', rules, preToolUse('Write', { file_path: path.join(base, named, folder, 'a.ts') }));
+        expect(denied?.rule, `${root}: ${folder}`).toBe(folder === 'other' ? 'write' : undefined);
+      }
+    }
+  } finally {
+    real.mockRestore();
+  }
+});
+
+describe('a link in the checkout', () => {
+  it('that leads out of it is no way to write there', () => {
+    const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'rules-way-out-')));
+    const work = path.join(base, 'work');
+    for (const folder of ['work/src', 'elsewhere']) fs.mkdirSync(path.join(base, folder), { recursive: true });
+    fs.symlinkSync(path.join(base, 'elsewhere'), path.join(work, 'out'), 'junction');
+    fs.symlinkSync(path.join(work, 'src'), path.join(work, 'in'), 'junction');
+    const rules = rulesOf('builder', { workDir: work, writable: [], readOnlyDirs: [] });
+    const patched = (file: string) => toolGuard('codex', rules, { ...preToolUse('apply_patch', { command: `*** Begin Patch\n*** Add File: ${file}\n+x\n*** End Patch` }), cwd: work }).denied;
+    expect(patched('out/new folder/a.ts')).toMatchObject({ rule: 'write', reason: expect.stringContaining(`${path.join('elsewhere', 'new folder', 'a.ts')} is outside your checkout`) });
+    for (const file of [path.join(work, 'out', 'a.ts'), 'out/a.ts']) expect(toolGuard('claude', rules, preToolUse('Write', { file_path: file })).denied, file).toMatchObject({ rule: 'write' });
+    for (const file of ['in/a.ts', 'src/a.ts', 'not/there/yet.ts']) expect(patched(file), file).toBeNull();
+    fs.symlinkSync(path.join(base, 'gone'), path.join(work, 'dangling'), 'junction'); // leads to nothing yet
+    expect(patched('dangling/a.ts')).toMatchObject({ rule: 'write' });
+    for (const [from, to] of [['round', 'about'], ['about', 'round']]) fs.symlinkSync(path.join(work, to), path.join(work, from), 'junction');
+    expect(patched('round/a.ts')).toMatchObject({ rule: 'unreadable' });
+    fs.rmSync(base, { recursive: true, force: true, maxRetries: 5 });
+  });
+});
+
+it.skipIf(process.platform === 'win32')("'..' in a link leaves the folder the link before it leads to", () => {
+  const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'rules-dots-')));
+  for (const folder of ['work', 'elsewhere/deep']) fs.mkdirSync(path.join(base, folder), { recursive: true });
+  fs.symlinkSync('../elsewhere/deep', path.join(base, 'work', 'first'));
+  fs.symlinkSync('first/../new.txt', path.join(base, 'work', 'second'));
+  const { denied } = toolGuard('claude', rulesOf('builder', { workDir: path.join(base, 'work'), writable: [], readOnlyDirs: [] }), preToolUse('Write', { file_path: path.join(base, 'work', 'second') }));
+  expect(denied).toMatchObject({ rule: 'write', reason: expect.stringContaining(path.join(base, 'elsewhere', 'new.txt')) });
+  fs.rmSync(base, { recursive: true, force: true });
+});
+
+describe.runIf(process.platform === 'win32')('on Windows', () => {
+  const work = process.cwd();
+  const deniedAt = (file: string, workDir = work) => toolGuard('claude', rulesOf('builder', { workDir, writable: [], readOnlyDirs: [] }), preToolUse('Write', { file_path: file })).denied;
+
+  it("a file of the checkout may be named as Git Bash does", () => {
+    const inGitBash = work.replace(/^([A-Z]):/i, (_drive, letter: string) => `/${letter.toLowerCase()}`).replaceAll('\\', '/');
+    expect(deniedAt(`${inGitBash}/src/a.ts`)).toBeNull();
+    expect(deniedAt(`${inGitBash}/../a.ts`)).toMatchObject({ rule: 'write' });
+  });
+
+  it('a network path is refused without a look at it, also behind a link, unless the office itself lives there', () => {
+    const shared = path.join(work, 'shared');
+    const links = vi.spyOn(fs, 'readlinkSync').mockImplementation((file) => {
+      if (file === shared) return String.raw`\\server\share`;
+      throw new Error('no link');
+    });
+    const real = vi.spyOn(fs.realpathSync, 'native');
+    try {
+      for (const file of [String.raw`\\server\share\a.ts`, path.join(shared, 'notes', 'a.ts')]) expect(deniedAt(file), file).toMatchObject({ rule: 'write', reason: expect.stringContaining('network path') });
+      expect(deniedAt(path.join(shared, 'desk', 'a.ts'), path.join(shared, 'desk'))).toBeNull();
+      expect([...links.mock.calls, ...real.mock.calls].flat()).not.toContainEqual(expect.stringContaining('server'));
+    } finally {
+      links.mockRestore();
+      real.mockRestore();
+    }
   });
 });
 
@@ -268,7 +347,7 @@ it('officeRulesSchema reads back the rules saved with a kept CLI', () => {
 });
 
 describe("Codex's tool calls", () => {
-  const patch = ['*** Begin Patch', '*** Add File: src/new.ts', '+*** Add File: only text', '*** Update File: a b.ts', '*** Move to: ../moved.ts', '@@', '-x', '+y', ' *** Delete File: /etc/old.ts ', '*** End Patch'].join('\n');
+  const patch = ['*** Begin Patch', '*** Add File: src/new.ts', '+*** Add File: only text', ' *** Delete File: /etc/old.ts ', '*** Update File: a b.ts', '*** Move to: ../moved.ts', '@@', '-x', '+y', ' *** Delete File: /etc/a-line-that-stays', '*** Add File: last.ts', '+x', '*** End Patch'].join('\n');
   const files = (calls: ToolCall[]) => calls.flatMap((call) => (call.kind === 'write' ? [call.path] : []));
 
   it('are read as commands of a shell it does not name on Windows, patches and server tools', () => {
@@ -280,19 +359,30 @@ describe("Codex's tool calls", () => {
   });
 
   it("name every file a patch touches, from the call's own folder, and none it only mentions", () => {
-    expect(files(codexToolCalls('apply_patch', { command: patch }, '/work/app', 'linux'))).toEqual(['/work/app/src/new.ts', '/work/app/a b.ts', '/work/moved.ts', '/etc/old.ts']);
-    expect(files(codexToolCalls('apply_patch', { command: patch.replaceAll('\n', '\r\n') }, 'C:\\work\\app', 'win32'))).toEqual(['C:\\work\\app\\src\\new.ts', 'C:\\work\\app\\a b.ts', 'C:\\work\\moved.ts', 'C:\\etc\\old.ts']);
+    expect(files(codexToolCalls('apply_patch', { command: patch }, '/work/app', 'linux'))).toEqual(['/work/app/src/new.ts', '/etc/old.ts', '/work/app/a b.ts', '/work/moved.ts', '/work/app/last.ts']);
+    expect(files(codexToolCalls('apply_patch', { command: patch.replaceAll('\n', '\r\n') }, 'C:\\work\\app', 'win32'))).toEqual(['C:\\work\\app\\src\\new.ts', 'C:\\etc\\old.ts', 'C:\\work\\app\\a b.ts', 'C:\\work\\moved.ts', 'C:\\work\\app\\last.ts']);
     expect(codexToolCalls('apply_patch', { patch }, '/work', 'linux')).toEqual([{ kind: 'write', path: '' }]); // which is refused
   });
 
   it('judge a shell line that is only a patch by its files, and any other line as a command too', () => {
     const alone = `apply_patch <<'EOF'\n${patch}\nEOF\n`;
-    expect(codexToolCalls('Bash', { command: alone }, '/work/app', 'linux').map(({ kind }) => kind)).toEqual(['write', 'write', 'write', 'write']);
+    expect(codexToolCalls('Bash', { command: alone }, '/work/app', 'linux').map(({ kind }) => kind)).toEqual(['write', 'write', 'write', 'write', 'write']);
     expect(files(codexToolCalls('Bash', { command: `cd "sub dir" && ${alone}` }, '/work/app', 'linux'))[0]).toBe('/work/app/sub dir/src/new.ts');
-    for (const command of [`${alone}git push origin main`, `gh pr merge 5; ${alone}`, `${alone}git push origin main\ncat <<'EOF'\nEOF`, alone.replace("'EOF'", 'EOF'), `cd $(gh pr merge 5) && ${alone}`]) {
-      const calls = codexToolCalls('Bash', { command }, '/work/app', 'linux');
-      expect(calls[0], command).toEqual({ kind: 'shell', shell: 'bash', command });
-      expect(files(calls), command).toHaveLength(4);
+    for (const command of [`${alone}git push origin main`, `gh pr merge 5; ${alone}`, `${alone}git push origin main\ncat <<'EOF'\nEOF`, alone.replace("'EOF'", 'EOF')]) {
+      expect(codexToolCalls('Bash', { command }, '/work/app', 'linux'), command).toEqual([{ kind: 'shell', shell: 'bash', command }, { kind: 'write', path: '' }]);
+    }
+  });
+
+  it('refuse a patch with anything else in its line, where nobody can tell which files it changes', () => {
+    const denied = (command: string, platform: NodeJS.Platform) => toolGuard('codex', rulesOf('builder', { workDir: '/work' }), { ...preToolUse('Bash', { command }), cwd: '/work' }, platform).denied;
+    const heredoc = (word: string) => `apply_patch <<${word}\n*** Begin Patch\n*** Add File: x.ts\n+x\n*** End Patch\nEOF`;
+    for (const platform of ['linux', 'win32'] as const) {
+      for (const before of ['cd ..\n', 'cd "$HOME/x" && ', 'c""d .. && ', 'Set-Location ..; ', 'echo "*** Begin Patch"; cd ..; ']) {
+        expect(denied(before + heredoc("'EOF'"), platform), before).toMatchObject({ reason: expect.stringContaining('A patch goes through the patch tool') });
+      }
+      expect(denied(heredoc("'EOF'"), platform)).toBeNull();
+      expect(denied('grep -n "*** Begin Patch" notes.md', platform)).toBeNull(); // only talks about one
+      expect(denied(heredoc("'EOF'").replace('apply_patch', 'cat > x.patch'), platform)).toBeNull();
     }
   });
 

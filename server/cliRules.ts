@@ -5,7 +5,7 @@ import { z } from 'zod';
 import type { AgentCli } from '../shared/types.ts';
 import type { LogEntry, SessionOptions } from './agentRunner.ts';
 import { debugLog } from './log.ts';
-import { checkToolCalls, isInside, normalizePath, sessionRules, type Denial, type OfficeRules, type RulesKind, type ToolCall, type Verdict } from './officeRules.ts';
+import { checkToolCalls, contains, normalizePath, outsideShape, sessionRules, type Denial, type OfficeRules, type RulesKind, type ToolCall, type Verdict } from './officeRules.ts';
 import { versionAtLeast } from './versions.ts';
 
 // The office rules (officeRules.ts) in a CLI's own terms: its tool calls as ToolCalls, the verdict as its hook's answer,
@@ -39,20 +39,33 @@ function serverToolCalls(toolName: string): ToolCall[] {
   return [{ kind: 'other', name: toolName }];
 }
 
-/** A line of a Codex patch, without the blanks around it, that names a file to add, change, delete or move to. */
-const PATCH_FILE = /^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$/s;
+/** A line of a Codex patch that names a file to add, change, delete or move to. */
+const PATCH_FILE = /^\*\*\* (Add File|Update File|Delete File|Move to): (.+)$/s;
+/** The files a patch names, as Codex reads it: blanks may stand before such a line, but in an update one begins a line that stays. */
+function patchFiles(patch: string): string[] {
+  const files: string[] = [];
+  let updating = false;
+  for (const line of patch.split('\n')) {
+    const header = PATCH_FILE.exec(updating ? line.trimEnd() : line.trim());
+    if (!header) continue;
+    updating = header[1] === 'Update File' || header[1] === 'Move to';
+    files.push(header[2]);
+  }
+  return files;
+}
 /** A shell line that is one patch and nothing else, which Codex applies itself: no shell expands a quoted heredoc. */
 const PATCH_LINE = /^\s*(?:cd\s+(?:"([^"$`]+)"|'([^']+)'|([^\s"'$`;&|<>()]+))\s*&&\s*)?apply_?patch\s+<<\s*(['"])(\w+)\4[^\S\n]*\n([\s\S]*?)\n\5\s*$/;
 
 /**
  * One Codex tool call for checkToolCalls. Its command tool is `Bash` to a hook, whatever shell runs the line, and a patch
- * may come as a tool of its own or in a shell line, where only its files are judged: its text is no command.
+ * may come as a tool of its own or as a shell line's only heredoc, where only its files are judged: its text is no
+ * command. With anything else in the line (a `cd`, for one) nobody can tell which files it changes, so it is refused.
  */
 export function codexToolCalls(toolName: string, input: Record<string, unknown>, cwd: string, platform: NodeJS.Platform): ToolCall[] {
   const text = typeof input.command === 'string' ? input.command : '';
   const paths = platform === 'win32' ? path.win32 : path.posix;
   const writes = (patch: string, folder: string): ToolCall[] => {
-    const files = patch.split('\n').flatMap((line) => PATCH_FILE.exec(line.trim())?.slice(1) ?? []).map((file) => paths.resolve(folder, file));
+    const files = patchFiles(patch).map((file) => paths.resolve(folder, file));
     return (files.length ? files : ['']).map((file) => ({ kind: 'write', path: file }));
   };
   if (toolName === 'apply_patch') return writes(text, cwd);
@@ -60,27 +73,74 @@ export function codexToolCalls(toolName: string, input: Record<string, unknown>,
   const alone = PATCH_LINE.exec(text);
   // Only with one heredoc: what follows an earlier end of it is a command again.
   if (alone && !alone[6].split('\n').some((line) => line.trim() === alone[5])) return writes(alone[6], paths.resolve(cwd, alone[1] ?? alone[2] ?? alone[3] ?? '.'));
-  return [{ kind: 'shell', shell: platform === 'win32' ? 'windows' : 'bash', command: text }, ...(text.includes('*** Begin Patch') ? writes(text, cwd) : [])];
+  return [{ kind: 'shell', shell: platform === 'win32' ? 'windows' : 'bash', command: text }, ...(/\bapply_?patch\b/i.test(text) && patchFiles(text).length ? writes('', cwd) : [])];
 }
 
 /**
- * A path as the rules spell its folder. Claude Code may name a file by its real path where the office's folder is
- * reached through a link (a home on another drive, macOS's /tmp).
+ * Where a write lands, as the rules spell its folder. The office's own folders may be reached through a link too (a home
+ * on another drive, macOS's /tmp), and Claude Code may name a file there by its real path.
  */
-function asRulesSpell(target: string, rules: OfficeRules, platform: NodeJS.Platform): string {
+function written(target: string, rules: OfficeRules, platform: NodeJS.Platform): string {
+  if (!target.trim() || outsideShape(target, platform)) return target; // refused as it is
+  const full = landing(path.resolve(rules.workDir, normalizePath(target, platform)));
+  if (!full) return '';
   for (const root of [...rules.readOnlyDirs, rules.workDir, ...rules.writable]) {
-    try {
-      const real = fs.realpathSync.native(root);
-      if (path.isAbsolute(target) && !isInside(target, root, platform) && isInside(target, real, platform)) return path.join(root, path.relative(real, normalizePath(target, platform)));
-    } catch {
-      // not there (yet)
-    }
+    const real = landing(root);
+    if (real && contains(real, full, platform)) return path.join(root, path.relative(real, full));
   }
-  return target;
+  return full;
+}
+
+/**
+ * The real path of a file, with the links on its way followed one by one: a repository can hold them, also to something
+ * that isn't there yet. '' when they lead in a circle. Nothing behind a link to a network folder is looked at: that alone
+ * would sign in there, and hold up the office while nobody answers. A relative link is read from where it is, though
+ * Windows, behind a junction, reads it from where the junction is.
+ */
+function landing(target: string): string {
+  const split = process.platform === 'win32' ? /[\\/]+/ : /\/+/;
+  let folder = path.parse(target).root;
+  let names = target.slice(folder.length).split(split);
+  for (let links = 0; names.length; ) {
+    const [name, ...rest] = names;
+    const next = path.join(folder, name);
+    const link = linkAt(next);
+    names = rest;
+    if (link === null) {
+      folder = next;
+      continue;
+    }
+    links += 1;
+    if (links > 40) return '';
+    if (outsideShape(link, process.platform) && !link.startsWith('~')) return [link, ...rest].join(path.sep);
+    const { root } = path.parse(link);
+    folder = path.resolve(folder, root);
+    names = [...link.slice(root.length).split(split), ...rest];
+  }
+  return realPath(folder);
+}
+
+function linkAt(file: string): string | null {
+  try {
+    return fs.readlinkSync(file);
+  } catch {
+    return null; // nothing there, or no link
+  }
+}
+
+/** Without Windows' short names (`RUNNER~1`), as far as it exists. */
+function realPath(file: string): string {
+  try {
+    return fs.realpathSync.native(file);
+  } catch {
+    const folder = path.dirname(file);
+    return folder === file ? file : path.join(realPath(folder), path.basename(file));
+  }
 }
 
 function judge(rules: OfficeRules, calls: ToolCall[], platform: NodeJS.Platform): Verdict {
-  return checkToolCalls(rules, calls.map((call) => (call.kind === 'write' ? { ...call, path: asRulesSpell(call.path, rules, platform) } : call)), platform);
+  const follows = platform === process.platform; // the tests judge the other platforms' paths too
+  return checkToolCalls(rules, calls.map((call) => (follows && call.kind === 'write' ? { ...call, path: written(call.path, rules, platform) } : call)), platform);
 }
 
 // ---------- static rules ----------
@@ -201,8 +261,8 @@ export function codexRulesLine(kind: RulesKind, version: string | null): LogEntr
 // ---------- settings and hooks ----------
 
 /**
- * The rules in Claude Code's settings (--settings, or the SDK's `settings`). blockWrites also refuses what a link leads
- * out of the working folders, which the policy can't see. Not denyInsteadOfPrompting: it would turn the manager's own
+ * The rules in Claude Code's settings (--settings, or the SDK's `settings`). blockWrites is a
+ * second lock on writes outside the working folders, also through a link. Not denyInsteadOfPrompting: it would turn the manager's own
  * `ask` rules (say, on git push) into refusals.
  */
 export function claudeRuleSettings(rules: OfficeRules, platform: NodeJS.Platform): Pick<Settings, 'permissions' | 'disableAllHooks' | 'autoMemoryEnabled'> {

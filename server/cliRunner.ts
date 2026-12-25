@@ -9,7 +9,7 @@ import { HOME_DIR } from './config.ts';
 import { BOX_CDP, BoxPty, boxHooksReady, finishedTurn, lookAtBoxCli, readFrom, type BoxCliRecord } from './boxCli.ts';
 import { BOX_BIN, BOX_CLI_BIN, BOX_HOME, boxSessionDir, signInCommand, tmuxKill } from './boxScripts.ts';
 import { BOX_ENV } from './cloud.ts';
-import { ADD_DIR_TITLE, bundledClaude, checkOpenCodeVersion, cliLabel, CLIS, CODEX_HOOK_SOURCE, codexFailure, codexHookArgs, codexHookCommand, codexHookTrust, codexServersOff, codexThread, commandFor, hookReviewKey, interruptions, isCli, launchArgs, managerQuestion, NOTIFY_SOURCE, OPENCODE_PLUGIN_SOURCE, screenSince, signedOutScreen, startupKey, STATUSLINE_SOURCE, trustKey } from './clis.ts';
+import { ADD_DIR_TITLE, bundledClaude, checkCodexVersion, checkOpenCodeVersion, cliLabel, CLIS, CODEX_HOOK_SOURCE, codexFailure, codexHookArgs, codexHookCommand, codexHookTrust, codexServersOff, codexThread, commandFor, hookReviewKey, interruptions, isCli, launchArgs, managerQuestion, NOTIFY_SOURCE, OPENCODE_PLUGIN_SOURCE, screenSince, signedOutScreen, startupKey, STATUSLINE_SOURCE, trustKey } from './clis.ts';
 import { adoptPty, discardPty, hooksReady as keeperHooksReady, keeperHookUrl, keeperPid, leaveKeeper, spawnPty, startKeeper, terminalsAvailable, type Pty } from './ptyClient.ts';
 import type { BoxApi } from './box.ts';
 import {
@@ -848,10 +848,10 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
       case 'TurnComplete': {
         const thread = typeof b.session_id === 'string' ? b.session_id : '';
         if (cli === 'codex' && thread !== mainThread) {
-          // Codex also runs side threads (it titles each task in one): the main thread is the one given our prompt, a
-          // new one once that was typed after a /new.
+          // Codex also runs side threads (it titles each task in one): the main thread is the one a hook named, or, as
+          // long as none did, the one given our prompt (another than before, when that was typed after a /new).
           const input = String(b.input ?? '').trim();
-          if (!launched.some((p) => input.startsWith(p.slice(0, 40)))) return {};
+          if (kept || !launched.some((p) => input.startsWith(p.slice(0, 40)))) return {};
           mainThread = thread;
         }
         if (thread) {
@@ -1179,8 +1179,9 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
       if (!done) log([codexRulesLine(rules.kind, hooks.version)]);
       begin([...serversOff, ...hooks.args]);
       if (opts.role === 'ceo' && !done) watchServers(cmd, serversOff);
-    }, (error: Error) => {
-      finish({ ok: false, text: '', errors: [`Could not start ${opts.role === 'ceo' ? 'the CEO on ' : ''}your Codex: ${clip(error.message, 240)}`] });
+    }, async (error: Error) => {
+      const tooOld = await checkCodexVersion(cmd); // installed since the office looked
+      finish({ ok: false, text: '', errors: [tooOld ?? `Could not start ${opts.role === 'ceo' ? 'the CEO on ' : ''}your Codex: ${clip(error.message, 240)}`], cliRefused: !!tooOld });
       begin(); // which only tidies up after a session that is over
     });
   }

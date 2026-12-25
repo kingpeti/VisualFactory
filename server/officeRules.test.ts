@@ -472,8 +472,13 @@ describe('ceo', () => {
 });
 
 describe('MCP', () => {
-  it.each(['builder', 'tester', 'read-only', 'ceo'] as const)('allows the office tools and denies GitHub merges for %s', (kind) => {
-    expect(mcp(kind, 'office', 'create_issue').allow).toBe(true);
+  it("allows the office tools for the CEO, who has them, and takes a server of that name for anybody else's own", () => {
+    expect(mcp('ceo', 'office', 'create_issue').allow).toBe(true);
+    for (const kind of ['builder', 'tester', 'read-only'] as const) expect(mcp(kind, 'office', 'merge_pull_request')).toMatchObject({ allow: false, rule: 'R5' });
+    expect(mcp('builder', 'office', 'read_document').allow).toBe(true);
+  });
+
+  it.each(['builder', 'tester', 'read-only', 'ceo'] as const)('denies GitHub merges for %s', (kind) => {
     expect(mcp(kind, 'github', 'merge_pull_request')).toMatchObject({ allow: false, rule: 'R5' });
     expect(mcp(kind, 'github', 'create_pull_request_review')).toMatchObject({ allow: false, rule: 'R5' });
     expect(mcp(kind, 'github', 'push_files')).toMatchObject({ allow: false, rule: 'R5' });
@@ -704,7 +709,7 @@ describe('a Windows line whose shell nobody told', () => {
     expect(shell('GH_PROMPT_DISABLED=1 gh pr merge 5', 'builder', 'powershell').allow).toBe(true); // what only bash gives away
     expect(windows('X=1 git commit -m x', 'tester')).toMatchObject({ rule: 'tester' });
     // What else is in a line with a here-string or a carried-on command is still read as bash too.
-    for (const command of ["X=1 gh pr merge 5 # @'\n", "echo @'\nfix\n'@\nX=1 gh pr merge 5", 'X=1 gh pr merge 5 `\n  --squash']) {
+    for (const command of ["X=1 gh pr merge 5 # @'\n", "echo 'x@'\nX=1 gh pr merge 5\n'@'", "echo @'\nfix\n'@\nX=1 gh pr merge 5", 'X=1 gh pr merge 5 `\n  --squash']) {
       expect(windows(command), command).toMatchObject({ rule: 'R5' });
     }
   });
@@ -723,6 +728,13 @@ describe('a Windows line whose shell nobody told', () => {
     ]) {
       expect(windows(command), command).toEqual({ allow: true });
     }
+  });
+
+  it('takes no time that grows with the square of its length', () => {
+    const line = `<#\n${"@'\n".repeat(60_000)}#>\necho ok`;
+    const start = performance.now();
+    expect(windows(line)).toEqual({ allow: true });
+    expect(performance.now() - start).toBeLessThan(2_000); // it took 10 seconds and more
   });
 
   it('gets the verdict of PowerShell for every line of its own', () => {

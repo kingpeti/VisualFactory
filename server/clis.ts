@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { z } from 'zod';
+import { killTree } from './deps.ts';
 import { run } from './exec.ts';
 import { ceoCliOf, localModel, type LocalProvider } from '../shared/models.ts';
 import { CEO_CLIS, type AgentCli, type AgentRole, type CliView, type EffortLevel } from '../shared/types.ts';
@@ -176,8 +177,9 @@ export function codexVersionProblem(line: string | null): string | null {
   return `Codex ${version.join('.')} is too old for the office to check its tool calls: cubefarm needs ${CODEX_MIN_VERSION} or later. Run npm install -g @openai/codex@latest.`;
 }
 
-/** The same for the OpenCode that is on this computer now. */
+/** The same for the OpenCode, or Codex, that is on this computer now. */
 export const checkOpenCodeVersion = async (command: Command, exec = run) => openCodeVersionProblem(await versionLine(command, exec));
+export const checkCodexVersion = async (command: Command, exec = run) => codexVersionProblem(await versionLine(command, exec));
 
 /** Which CLIs this machine has, with their versions. */
 export async function detectClis(): Promise<CliView[]> {
@@ -255,7 +257,7 @@ const hookList = z.object({
 export function codexHookTrust(command: Command, hookArgs: string[], folder: string): Promise<{ version: string | null; args: string[] }> {
   const { program, first, cwd } = starter(command, folder);
   return new Promise((resolve, reject) => {
-    const server = spawn(program, [...first, ...hookArgs, 'app-server'], { cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
+    const server = spawn(program, [...first, ...hookArgs, 'app-server'], { cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'], detached: process.platform !== 'win32' });
     const end = (settle: () => void) => {
       clearTimeout(timer);
       server.stdin.end(); // it closes by itself then, which takes it a few seconds
@@ -263,7 +265,7 @@ export function codexHookTrust(command: Command, hookArgs: string[], folder: str
     };
     const fail = (why: string) => end(() => reject(new Error(`it didn't say how it runs the office's hooks (${why})`)));
     const timer = setTimeout(() => {
-      server.kill();
+      void killTree(server);
       fail('it never answered');
     }, VERSION_MS);
     server.stdin.on('error', () => undefined); // gone already: 'close' says so
@@ -723,7 +725,7 @@ if (event.type === 'agent-turn-complete') {
  * Codex's hook program: passes what Codex tells a hook on to the office, and a refusal of a tool call or prompt back. Codex takes
  * {} for a yes and fails a hook that says "allow". Without an answer (the terminal keeper gives {} for a call it held too
  * long for an office that is away) only what the rules might refuse is refused: guarded commands, every gh and MCP call,
- * and a patch that leaves the folder it runs in. Agents work on through a restart with the rest.
+ * a patch in a shell line, and one that leaves the folder it runs in. Agents work on through a restart with the rest.
  * It always exits with 0: Codex ignores a refusal that comes with another code. What it prints is ASCII, since Windows
  * PowerShell runs it and may read other characters wrong.
  */
@@ -737,7 +739,8 @@ const refuse = (reason) => ({ hookSpecificOutput: { hookEventName: 'PreToolUse',
 const risky = ({ tool_name: tool, tool_input: input }) => {
   if (kind === 'read-only' || kind === 'ceo' || typeof tool !== 'string' || tool.startsWith('mcp__')) return true;
   if (tool !== 'Bash' && tool !== 'apply_patch') return false;
-  return typeof input?.command !== 'string' || OUTSIDE.test(input.command) || (tool === 'Bash' && GUARDED.test(input.command));
+  if (typeof input?.command !== 'string') return true;
+  return tool === 'Bash' ? GUARDED.test(input.command) || input.command.includes('*** Begin Patch') : OUTSIDE.test(input.command);
 };
 process.stdin.on('data', (chunk) => chunks.push(chunk));
 process.stdin.on('end', async () => {

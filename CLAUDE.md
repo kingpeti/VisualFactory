@@ -34,7 +34,8 @@ This checkout is VisualFactory, a fork: docs/fork.md has its decisions, import l
   `SWARM_CLIENT_PORT`.
 - Agents are ordinary coding-agent CLI sessions on the manager's own setup, today unsandboxed. The office's workflow
   rules (no pushes to the default branch, no merging, QA leaves GitHub alone) are checked on every tool call of a
-  Claude Code or Codex agent on this computer (the PreToolUse hook, plus Claude Code's static deny rules); a cloud (Box)
+  Claude Code or Codex agent on this computer (the PreToolUse hook, plus Claude Code's static deny rules; a
+  Codex before 0.173 runs a call when the check itself fails); a cloud (Box)
   agent's Claude Code has only the static rules, and OpenCode and cloud Codex agents still have them only in their
   prompts. Whatever the CLI, git
   itself refuses a builder's pushes to the default branch (`server/gitGuard.ts`, git 2.54 or later), and every other

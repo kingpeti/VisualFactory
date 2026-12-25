@@ -289,6 +289,23 @@ describe('a Codex agent in a terminal', () => {
     handle.stop();
   });
 
+  it('ends with the turn of the thread its prompt went to, not with an earlier one told late', async () => {
+    installCodex(folder, '');
+    const cb = callbacks();
+    const handle = start(new AgentTerminal(), cb, { cli: 'codex' });
+    await vi.waitFor(() => expect(keeper.started).toHaveLength(1), 20_000);
+    vi.useFakeTimers();
+    const { token } = keeper.started[0].meta;
+    const transcript = path.join(folder, 'rollout.jsonl');
+    fs.writeFileSync(transcript, '');
+    for (const [thread, prompt] of [['thread-1', 'go'], ['thread-2', 'now the docs']]) handleHook(token, { hook_event_name: 'UserPromptSubmit', prompt, session_id: thread, transcript_path: transcript });
+    handleHook(token, { hook_event_name: 'TurnComplete', session_id: 'thread-1', input: 'go', last_assistant_message: 'late' });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(cb.finished).not.toHaveBeenCalled();
+    expect(cb.sessionId.mock.calls).toEqual([['thread-1'], ['thread-2']]);
+    handle.stop();
+  });
+
   it('is followed into a new thread that got the prompt typed at it, and not into a side thread', async () => {
     const terminal = new AgentTerminal();
     keeper.kept = [keptCli(checked('issue'))];
@@ -311,7 +328,16 @@ describe('a Codex agent in a terminal', () => {
     const cb = callbacks();
     start(new AgentTerminal(), cb, { cli: 'codex' });
     await vi.waitFor(() => expect(cb.finished).toHaveBeenCalled(), 20_000);
-    expect(cb.finished.mock.calls[0][0]).toMatchObject({ ok: false, errors: [expect.stringContaining("Could not start your Codex: it didn't say how it runs the office's hooks")] });
+    expect(cb.finished.mock.calls[0][0]).toMatchObject({ ok: false, errors: [expect.stringContaining("Could not start your Codex: it didn't say how it runs the office's hooks")], cliRefused: false });
+    expect(keeper.started).toHaveLength(0);
+  });
+
+  it('is refused, without a strike for its task, when a Codex too old for the hooks was installed meanwhile', async () => {
+    installCodex(folder, 'codex-cli 0.129.0', 'no idea');
+    const cb = callbacks();
+    start(new AgentTerminal(), cb, { cli: 'codex' });
+    await vi.waitFor(() => expect(cb.finished).toHaveBeenCalled(), 20_000);
+    expect(cb.finished.mock.calls[0][0]).toMatchObject({ ok: false, errors: [expect.stringContaining('Codex 0.129.0 is too old')], cliRefused: true });
     expect(keeper.started).toHaveLength(0);
   });
 

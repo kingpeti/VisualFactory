@@ -332,7 +332,7 @@ function pathApi(platform: NodeJS.Platform): typeof path.posix {
 const LONG_PATH_PREFIX = /^[\\/]{2}\?[\\/](UNC[\\/])?/i;
 
 /** A home (`~`) or network (UNC) path: never inside a session's folders. */
-function outsideShape(target: string, platform: NodeJS.Platform): boolean {
+export function outsideShape(target: string, platform: NodeJS.Platform): boolean {
   if (target.startsWith('~')) return true;
   if (platform !== 'win32') return false;
   const match = LONG_PATH_PREFIX.exec(target);
@@ -384,7 +384,7 @@ function checkWrite(rules: OfficeRules, target: string, platform: NodeJS.Platfor
   if (rules.kind === 'ceo') {
     return denial('ceo', `the CEO writes no files (${target}). Use the office tools instead; mcp__office__save_notes keeps your notes.`);
   }
-  if (!target.trim()) return denial('unreadable', 'this call names no file. Say which file to write.');
+  if (!target.trim()) return denial('unreadable', "it isn't clear which file this call writes. Name the file. A patch goes through the patch tool, or alone in a command (apply_patch <<'EOF'), instead.");
   const resolved = resolveTarget(target, rules.workDir, platform);
   if (resolved === null) {
     return denial('write', `${target} is a home or network path. Write inside your checkout (${rules.workDir}) instead.`);
@@ -405,7 +405,7 @@ const MCP_CONTENT_WRITES = new Set(['push_files', 'create_or_update_file', 'dele
 const MCP_WRITE_PREFIXES = ['create_', 'update_', 'delete_', 'merge_', 'push_', 'add_', 'submit_', 'request_', 'fork_'];
 
 function checkMcp(rules: OfficeRules, server: string, tool: string): Verdict {
-  if (server === 'office') return ALLOW;
+  if (server === 'office' && rules.kind === 'ceo') return ALLOW; // nobody else gets the office's: one by that name is the manager's own
   const name = tool.toLowerCase();
   if (MCP_MERGE_OR_REVIEW.test(name) || MCP_CONTENT_WRITES.has(name)) {
     const instead = rules.kind === 'builder' ? 'Push your branch with git and leave merging and reviews to the office.' : insteadFor(rules.kind);
@@ -445,8 +445,22 @@ function checkShell(rules: OfficeRules, line: string, shell: 'bash' | 'powershel
   return ALLOW;
 }
 
-/** What only PowerShell has, as bash would say it: a here-string, and a backquote that carries a command on in the next line. */
-const asBash = (line: string): string => line.replace(/@(['"])[^\S\n]*\n(?:[\s\S]*?\n)?\1@/g, "'text'").replace(/(\s)`\r?\n/g, '$1');
+/**
+ * What only PowerShell has, as bash would say it: a here-string, and a backquote that carries a command on in the next
+ * line. In one pass: a here-string without an end goes to the end of the line in PowerShell too.
+ */
+function asBash(line: string): string {
+  const opener = /(?<![^\s(=,;{|&])@(['"])[^\S\n]*(?=\n)/g;
+  let said = '';
+  let from = 0;
+  for (let found = opener.exec(line); found; found = opener.exec(line)) {
+    const end = line.indexOf(`\n${found[1]}@`, opener.lastIndex);
+    if (end < 0) break;
+    said += `${line.slice(from, found.index)}'text'`;
+    opener.lastIndex = from = end + 3;
+  }
+  return (said + line.slice(from)).replace(/(\s)`\r?\n/g, '$1');
+}
 
 /**
  * A line for an unknown Windows shell: refused when PowerShell, the usual one, would run something refused, or bash

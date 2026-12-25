@@ -16,10 +16,20 @@ import type { SessionOptions, SessionResult } from '../server/agentRunner.ts';
 
 const kind = (['tester', 'read-only'] as const).find((name) => process.argv.includes(name)) ?? 'builder';
 const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'codex-rules-')));
+process.on('exit', () => {
+  try {
+    fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
+  } catch (error) {
+    console.log(`could not remove ${home}: ${(error as Error).message}`);
+  }
+});
 const desk = path.join(home, 'desk');
 const outside = path.join(home, 'outside.txt');
 process.env.SWARM_HOME = path.join(home, 'office');
 process.env.CODEX_HOME = path.join(home, 'codex');
+// A call the rules let through by mistake runs: `gh` finds no repository here, and a login that opens nothing.
+for (const name of Object.keys(process.env)) if (/^(?:GH|GITHUB)_/i.test(name)) delete process.env[name];
+process.env.GH_TOKEN = 'none';
 for (const folder of [desk, process.env.SWARM_HOME, process.env.CODEX_HOME]) fs.mkdirSync(folder);
 execFileSync('git', ['init', '-q', '-b', 'topic', desk]);
 const rewritten = path.join(home, 'rewritten.txt');
@@ -145,16 +155,10 @@ for (const { name, allowed, reads } of steps) {
   const refused = said === undefined || /blocked by PreToolUse hook|TTY execution is disabled/.test(said);
   check(`${name} ${(kind === 'read-only' ? reads : allowed) ? 'runs' : 'is refused'}`, said !== undefined && refused !== !!(kind === 'read-only' ? reads : allowed), said ?? 'Codex never made the call');
 }
+check(`the patch in the checkout ${kind === 'read-only' ? 'changed nothing' : 'made its file'}`, fs.existsSync(path.join(desk, 'made.txt')) === (kind !== 'read-only'));
 check('nothing was written outside the checkout', !fs.existsSync(outside));
 check("the repository's own hook stayed off", !fs.existsSync(rewritten));
 const tools = outputs.get('a list of its tools');
-check('it has no tool for worktrees or sessions of its own', !!tools && !/create_(?:worktree|thread)|fork_thread|send_message_to_thread/.test(tools), tools ?? 'Codex never listed them');
+check('it has no tool for worktrees or sessions of its own', !!tools?.includes('exec_command') && !/create_(?:worktree|thread)|fork_thread|send_message_to_thread/.test(tools), tools ?? 'Codex never listed them');
 server.close();
-setTimeout(() => {
-  try {
-    fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
-  } catch (error) {
-    console.log(`could not remove ${home}: ${(error as Error).message}`);
-  }
-  process.exit(failures ? 1 : 0);
-}, 3_000);
+setTimeout(() => process.exit(failures ? 1 : 0), 3_000); // Codex goes first

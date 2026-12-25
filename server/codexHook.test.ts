@@ -61,7 +61,7 @@ describe("Codex's hook program", () => {
     ["isn't there", null],
   ])('refuses what the rules could refuse when the office %s, and lets the rest go on', async (_name, url) => {
     answer = {};
-    const risky = [shell('git push origin topic'), shell('gh repo edit --visibility public'), shell('ls\nexport HOME=/tmp/x'), call('Bash', {}), call('mcp__github__create_issue', {}), 'not json',
+    const risky = [shell('git push origin topic'), shell('gh repo edit --visibility public'), shell("cd ..; apply_patch <<'EOF'\n*** Begin Patch\n*** Add File: x\n+x\n*** End Patch\nEOF"), shell('ls\nexport HOME=/tmp/x'), call('Bash', {}), call('mcp__github__create_issue', {}), 'not json',
       ...['../x', '/etc/x', 'C:\\x', 'a/../../x', '~/x'].map((file) => call('apply_patch', { command: `*** Begin Patch\n*** Update File: a.ts\n*** Move to: ${file}\n*** End Patch` }))];
     const harmless = [shell('npm test'), call('apply_patch', { command: '*** Begin Patch\n*** Add File: src/x.ts\n+review the release in ../x\n*** End Patch' }), call('update_plan', {})];
     const said = await Promise.all([...risky, ...harmless].map(async (body) => (await hook(body, { url })).said));
