@@ -261,13 +261,15 @@ describe('a link in the checkout', () => {
   });
 });
 
-it.skipIf(process.platform === 'win32')("'..' in a link leaves the folder the link before it leads to", () => {
+it.skipIf(process.platform === 'win32')("'..' leaves the folder the link before it leads to", () => {
   const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'rules-dots-')));
   for (const folder of ['work', 'elsewhere/deep']) fs.mkdirSync(path.join(base, folder), { recursive: true });
   fs.symlinkSync('../elsewhere/deep', path.join(base, 'work', 'first'));
   fs.symlinkSync('first/../new.txt', path.join(base, 'work', 'second'));
-  const { denied } = toolGuard('claude', rulesOf('builder', { workDir: path.join(base, 'work'), writable: [], readOnlyDirs: [] }), preToolUse('Write', { file_path: path.join(base, 'work', 'second') }));
-  expect(denied).toMatchObject({ rule: 'write', reason: expect.stringContaining(path.join(base, 'elsewhere', 'new.txt')) });
+  const deniedAt = (file: string) => toolGuard('claude', rulesOf('builder', { workDir: path.join(base, 'work'), writable: [], readOnlyDirs: [] }), preToolUse('Write', { file_path: file })).denied;
+  const outside = { rule: 'write', reason: expect.stringContaining(path.join(base, 'elsewhere', 'new.txt')) };
+  for (const file of [`${base}/work/second`, `${base}/work/first/../new.txt`, 'first/../new.txt']) expect(deniedAt(file), file).toMatchObject(outside);
+  expect(deniedAt(`${base}/work/src/../new.txt`)).toBeNull();
   fs.rmSync(base, { recursive: true, force: true });
 });
 
@@ -382,7 +384,7 @@ describe("Codex's tool calls", () => {
       }
       expect(denied(heredoc("'EOF'"), platform)).toBeNull();
       for (const folder of ['src', 'C:/a-b/c', '"a b"', '"src\\ui"', 'a~1'].filter((name) => platform === 'win32' || !name.includes(':'))) expect(denied(`cd ${folder} && ${heredoc("'EOF'")}`, platform)?.rule, folder).toBe(folder.includes(':') ? 'write' : undefined);
-      for (const folder of ['~', '~/x', '"~"', '-', 's*', '{a,b}', '#x', '.\\./x', '\nsrc']) expect(denied(`cd ${folder} && ${heredoc("'EOF'")}`, platform), folder).toMatchObject({ rule: 'unreadable' });
+      for (const folder of ['~', '~/x', '"~"', '-', 's*', '{a,b}', '#x', '.\\./x', '\nsrc', '".\\\n./x"']) expect(denied(`cd ${folder} && ${heredoc("'EOF'")}`, platform), folder).toMatchObject({ rule: 'unreadable' });
       expect(denied('grep -n "*** Begin Patch" notes.md', platform)).toBeNull(); // only talks about one
       expect(denied(heredoc("'EOF'").replace('apply_patch', 'cat > x.patch'), platform)).toBeNull();
     }

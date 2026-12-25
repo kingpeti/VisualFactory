@@ -57,7 +57,7 @@ function patchFiles(patch: string): string[] {
  * A shell line that is one patch and nothing else, which Codex applies itself: no shell expands a quoted heredoc. The
  * folder before it must be one that every shell reads as it is (no `~`, `-`, `#`, pattern or bare backslash).
  */
-const PATCH_LINE = /^\s*(?:cd[ \t]+(?!["']?[~-])(?:"([^"$`]+)"|'([^']+)'|([\w./][\w./:~-]*))[ \t]*&&\s*)?apply_?patch[ \t]+<<[ \t]*(['"])(\w+)\4[^\S\n]*\n([\s\S]*?)\n\5\s*$/;
+const PATCH_LINE = /^\s*(?:cd[ \t]+(?!["']?[~-])(?:"([^"$`\n]+)"|'([^'\n]+)'|([\w./][\w./:~-]*))[ \t]*&&\s*)?apply_?patch[ \t]+<<[ \t]*(['"])(\w+)\4[^\S\n]*\n([\s\S]*?)\n\5\s*$/;
 
 /**
  * One Codex tool call for checkToolCalls. Its command tool is `Bash` to a hook, whatever shell runs the line, and a patch
@@ -80,12 +80,21 @@ export function codexToolCalls(toolName: string, input: Record<string, unknown>,
 }
 
 /**
- * Where a write lands, as the rules spell its folder. The office's own folders may be reached through a link too (a home
- * on another drive, macOS's /tmp), and Claude Code may name a file there by its real path.
+ * Where a write lands. Off Windows, `..` behind a link is the folder above the one it leads to, unless the program that
+ * writes drops both names first: then it is judged both ways.
  */
-function written(target: string, rules: OfficeRules, platform: NodeJS.Platform): string {
-  if (!target.trim() || outsideShape(target, platform)) return target; // refused as it is
-  const full = landing(path.resolve(rules.workDir, normalizePath(target, platform)));
+function written(target: string, rules: OfficeRules, platform: NodeJS.Platform): string[] {
+  if (!target.trim() || outsideShape(target, platform)) return [target]; // refused as it is
+  const named = [path.resolve(rules.workDir, normalizePath(target, platform))];
+  if (platform !== 'win32' && target.includes('..')) named.push(path.isAbsolute(target) ? target : `${rules.workDir}/${target}`);
+  return named.map((file) => asRulesSpell(landing(file), rules, platform));
+}
+
+/**
+ * A real path as the rules spell its folder. The office's own folders may be reached through a link too (a home on
+ * another drive, macOS's /tmp), and Claude Code may name a file there by its real path.
+ */
+function asRulesSpell(full: string, rules: OfficeRules, platform: NodeJS.Platform): string {
   if (!full) return '';
   for (const root of [...rules.readOnlyDirs, rules.workDir, ...rules.writable]) {
     const real = landing(root);
@@ -143,7 +152,7 @@ function realPath(file: string): string {
 
 function judge(rules: OfficeRules, calls: ToolCall[], platform: NodeJS.Platform): Verdict {
   const follows = platform === process.platform; // the tests judge the other platforms' paths too
-  return checkToolCalls(rules, calls.map((call) => (follows && call.kind === 'write' ? { ...call, path: written(call.path, rules, platform) } : call)), platform);
+  return checkToolCalls(rules, calls.flatMap((call): ToolCall[] => (follows && call.kind === 'write' ? written(call.path, rules, platform).map((file) => ({ ...call, path: file })) : [call])), platform);
 }
 
 // ---------- static rules ----------
