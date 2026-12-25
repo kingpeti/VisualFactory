@@ -703,6 +703,10 @@ describe('a Windows line whose shell nobody told', () => {
     }
     expect(shell('GH_PROMPT_DISABLED=1 gh pr merge 5', 'builder', 'powershell').allow).toBe(true); // what only bash gives away
     expect(windows('X=1 git commit -m x', 'tester')).toMatchObject({ rule: 'tester' });
+    // What else is in a line with a here-string or a carried-on command is still read as bash too.
+    for (const command of ["X=1 gh pr merge 5 # @'\n", "echo @'\nfix\n'@\nX=1 gh pr merge 5", 'X=1 gh pr merge 5 `\n  --squash']) {
+      expect(windows(command), command).toMatchObject({ rule: 'R5' });
+    }
   });
 
   it("isn't refused for how another shell would read what only PowerShell has", () => {

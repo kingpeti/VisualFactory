@@ -731,7 +731,7 @@ export const CODEX_HOOK_SOURCE = `// cubefarm: Codex's hooks. Tells the office w
 const GUARDED = new RegExp(${JSON.stringify(String.raw`${GUARDED_COMMAND_SOURCE}|\bgh\b`)}, 'i');
 ${String.raw`const url = process.env.CUBEFARM_HOOK_URL;
 const kind = process.env.CUBEFARM_RULES;
-const OUTSIDE = /^[ \t]*\*\*\* (?:(?:Add|Update|Delete) File|Move to): *(?:[\\/~]|[A-Za-z]:|.*\.\.)/m;
+const OUTSIDE = /^[ \t]*\*\*\* (?:(?:Add|Update|Delete) File|Move to): *(?:[\\/~]|[A-Za-z]:|[^\n]*\.\.)/m;
 const chunks = [];
 const refuse = (reason) => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } });
 const risky = ({ tool_name: tool, tool_input: input }) => {

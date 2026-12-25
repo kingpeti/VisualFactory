@@ -40,7 +40,7 @@ function serverToolCalls(toolName: string): ToolCall[] {
 }
 
 /** A line of a Codex patch, without the blanks around it, that names a file to add, change, delete or move to. */
-const PATCH_FILE = /^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$/;
+const PATCH_FILE = /^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$/s;
 /** A shell line that is one patch and nothing else, which Codex applies itself: no shell expands a quoted heredoc. */
 const PATCH_LINE = /^\s*(?:cd\s+(?:"([^"$`]+)"|'([^']+)'|([^\s"'$`;&|<>()]+))\s*&&\s*)?apply_?patch\s+<<\s*(['"])(\w+)\4[^\S\n]*\n([\s\S]*?)\n\5\s*$/;
 

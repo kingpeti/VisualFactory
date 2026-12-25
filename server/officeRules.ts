@@ -445,8 +445,8 @@ function checkShell(rules: OfficeRules, line: string, shell: 'bash' | 'powershel
   return ALLOW;
 }
 
-/** Only PowerShell has these: a here-string, and a backquote that carries a command on in the next line. */
-const POWERSHELL_ONLY = /@['"][^\S\n]*\n|\s`\r?\n/;
+/** What only PowerShell has, as bash would say it: a here-string, and a backquote that carries a command on in the next line. */
+const asBash = (line: string): string => line.replace(/@(['"])[^\S\n]*\n(?:[\s\S]*?\n)?\1@/g, "'text'").replace(/(\s)`\r?\n/g, '$1');
 
 /**
  * A line for an unknown Windows shell: refused when PowerShell, the usual one, would run something refused, or bash
@@ -456,8 +456,8 @@ const POWERSHELL_ONLY = /@['"][^\S\n]*\n|\s`\r?\n/;
  */
 function checkWindowsShell(rules: OfficeRules, line: string): Verdict {
   const verdict = checkShell(rules, line, 'powershell');
-  if (!verdict.allow || POWERSHELL_ONLY.test(line)) return verdict;
-  for (const command of splitCommands(line, 'bash') ?? []) {
+  if (!verdict.allow) return verdict;
+  for (const command of splitCommands(asBash(line), 'bash') ?? []) {
     const other = checkCommand(rules, { ...command, splits: command.splits.map(() => null), parts: command.parts.map(() => []) });
     if (!other.allow) return other;
   }
