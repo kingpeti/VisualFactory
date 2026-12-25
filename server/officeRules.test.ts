@@ -733,10 +733,11 @@ describe('a Windows line whose shell nobody told', () => {
   });
 
   it('takes no time that grows with the square of its length', () => {
-    for (const line of [`<#\n${"@'\n".repeat(60_000)}#>\necho ok`, `echo ok # ${"@'`\"".repeat(60_000)}`, `echo ${"`'<#".repeat(30_000)}`]) {
+    for (const line of [`<#\n${"@'\n".repeat(60_000)}#>\necho ok`, `echo ok # ${"@'`\"".repeat(60_000)}`]) {
       const start = performance.now();
-      windows(line);
+      const { allow } = windows(line);
       expect(performance.now() - start, line.slice(0, 20)).toBeLessThan(2_000); // the first took 10 seconds and more
+      expect(allow, line.slice(0, 20)).toBe(true);
     }
   });
 

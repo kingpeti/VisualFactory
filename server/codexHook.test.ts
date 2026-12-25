@@ -69,8 +69,8 @@ describe("Codex's hook program", () => {
   });
 
   it('refuses a patch through a link, which only the office can follow, when the office is away', async () => {
-    const work = path.join(path.dirname(script), 'work');
-    fs.mkdirSync(path.join(work, 'src'), { recursive: true });
+    const work = fs.mkdtempSync(path.join(HOME_DIR, 'work-')); // a new one for each run in watch mode too
+    fs.mkdirSync(path.join(work, 'src'));
     fs.symlinkSync(HOME_DIR, path.join(work, 'src', 'out'), 'junction');
     const patched = async (file: string) => (await hook({ ...call('apply_patch', { command: `*** Begin Patch\n*** Add File: ${file}\n+x\n*** End Patch` }), cwd: work }, { url: null })).said;
     expect(await patched('src/out/new/x.ts')).toEqual(refusal);
