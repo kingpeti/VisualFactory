@@ -579,7 +579,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
   const officePrompts: string[] = []; // prompts the office typed, so the ones the manager typed are told apart
   const launched: string[] = []; // every prompt the CLI was given, as given (Codex: finds its main thread)
   let mainThread: string | null = opts.resumeSessionId ?? null;
-  let kept: string | null = opts.resumeSessionId ?? null; // the Claude session the agent has saved to resume
+  let kept: string | null = null; // the Claude session that has the prompt, as the office was told
   const usageResets = new Map<string, number | null>();
   const warned = new Set<string>();
   let done = false;
@@ -744,7 +744,8 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
   const hook = (b: Record<string, unknown>): Record<string, unknown> => {
     const event = String(b.hook_event_name ?? '');
     const sub = typeof b.agent_id === 'string' && b.agent_id !== ''; // a subagent's call: kept off the log
-    if (cli === 'claude' && !sub && b.session_id !== kept) {
+    // Not yet for a notification: it can come from a question asked before the prompt is taken.
+    if (cli === 'claude' && !sub && event !== 'Notification' && b.session_id !== kept) {
       // In a Box, its hook script looked for the transcript there.
       const id = resumableSession(b, inBox ? () => b.transcript_exists === true : fs.existsSync);
       if (id) {
@@ -900,11 +901,12 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
     live.session = { hook, exited };
     Object.assign(live, { statusLine, rules, unfollowed: false });
     remember(live);
-    if (live.resumeId) cb.sessionId(live.resumeId);
-    else if (live.opening) launched.push(live.opening);
     if (!hasGitGuard(live.guard)) cb.log([{ kind: 'system', text: 'Started before the office was updated: they finish this turn, and take no message or typing until it is over.' }]);
-    if (opts.typed || opts.reattach) busy(); // typed at the prompt, or still at it after a restart: already running
-    else handle.send(opts.prompt);
+    if (opts.typed || opts.reattach) {
+      busy(); // typed at the prompt, or still at it after a restart: already running
+      if (live.resumeId) cb.sessionId(live.resumeId);
+      else if (live.opening) launched.push(live.opening);
+    } else handle.send(opts.prompt);
     shotTimer = setInterval(collectShots, 2000);
     return handle;
   }
@@ -1035,10 +1037,6 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
   const env = box ? boxGitGuardEnv(baseEnv, rules) : localGitGuardEnv(baseEnv, rules, opts.role === 'ceo' ? [opts.cwd] : [opts.cwd, ...opts.additionalDirectories]); // git's own guard, for every CLI
   debugLog('gitguard', 'session env', { agentId: opts.agentId, cli, kind: rules.kind, defaultBranch: rules.defaultBranch, box: !!box });
 
-  /** The CLI runs with its prompt: only from here on can the conversation it resumes have that. */
-  const goesOn = () => {
-    if (!done && opts.resumeSessionId) cb.sessionId(opts.resumeSessionId);
-  };
   const header = `── ${label}${opts.label ? ` · ${opts.label}` : ''}${box ? ' · ☁ cloud machine' : ''} ──`;
   term.note(header);
   const resumeId = cli === 'claude' ? sessionId : (opts.resumeSessionId ?? null);
@@ -1124,7 +1122,6 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
     launching.proc = pty;
     live = launching;
     wire(launching, opts.office);
-    goesOn();
     shotTimer = setInterval(collectShots, 2000);
     watchBoot(pty);
     if (cli === 'codex' && opts.role === 'ceo') watchFailure();
@@ -1142,7 +1139,6 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
       wire(launching);
       await pty.open('new');
       remember(launching);
-      goesOn();
       watchBoot(pty);
     } catch (err) {
       finish({ ok: false, text: '', errors: [`Could not start ${label} in the cloud machine: ${(err as Error).message}`] });

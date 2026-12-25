@@ -166,7 +166,7 @@ interface PersistedAgent {
   turns: number;
   sessionId: string | null;
   sessionCli: AgentCli | null; // the CLI whose session sessionId is: only it can resume it
-  unsaved?: string | null; // the manager's message on its way to a conversation, or that began a new one which has no id yet: sessionId's doesn't know it
+  unsaved?: string | null; // the manager's message, until sessionId is known to name a conversation that has it
   lastError: string | null;
   logTail: LogLine[];
 }
@@ -2725,13 +2725,14 @@ export class Swarm {
   /** Their CLI is signed in: the flag goes and the task it held starts (a sign-in still on screen gets a moment to finish). */
   private signedIn(a: PersistedAgent) {
     const s = this.signIns.get(a.id);
+    const label = cliLabel(this.signInCli(a));
     this.signIns.delete(a.id);
     if (s?.poll) clearTimeout(s.poll);
     const run = s?.run;
     if (run) setTimeout(() => run.stop(), 3000);
     if (!a.needsSignIn) return;
     a.needsSignIn = false;
-    this.appendLog(a, [{ kind: 'done', text: `✔ ${cliLabel(s?.cli ?? 'claude')} is signed in in their cloud machine.${s?.held ? ' Back to the task.' : ''}` }]);
+    this.appendLog(a, [{ kind: 'done', text: `✔ ${label} is signed in in their cloud machine.${s?.held ? ' Back to the task.' : ''}` }]);
     this.emitAgent(a);
     this.save();
     const held = s?.held;
@@ -4253,7 +4254,7 @@ export class Swarm {
     const rt = this.agentRt.get(id)!;
     if (rt.session) {
       if (!typed) rt.session.send(text);
-      if (a.unsaved && from !== 'office') a.unsaved += `\n\n${text}`; // the same conversation has it, which can't be resumed yet
+      if (a.unsaved && from !== 'office') a.unsaved += `\n\n${text}`; // it's where the first one went
       this.appendLog(a, [{ kind: 'manager', text: `▶ Manager: ${text}` }]);
       return;
     }

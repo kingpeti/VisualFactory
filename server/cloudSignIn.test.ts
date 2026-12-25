@@ -214,6 +214,8 @@ describe('signing cloud agents in', () => {
     swarm.updateSettings({ defaultCli: 'codex' });
     await vi.advanceTimersByTimeAsync(1_000);
     expect([agent(ada.id).needsSignIn, agent(lin.id).needsSignIn]).toEqual([false, true]);
+    const { agentRt } = swarm as unknown as { agentRt: Map<string, { log: { text: string }[] }> };
+    expect(agentRt.get(ada.id)?.log.map(({ text }) => text)).toContain('✔ Codex is signed in in their cloud machine.');
     await swarm.setCloudToken('openai', '');
   });
 

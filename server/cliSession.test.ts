@@ -269,6 +269,25 @@ describe('a Claude Code session in a terminal', () => {
     handle.stop();
   });
 
+  it.each(['started', 'waiting at its prompt'])('has the message in the conversation it resumes once it takes it, not before: %s', async (cli) => {
+    const terminal = new AgentTerminal();
+    if (cli !== 'started') {
+      keeper.kept = [keptCli(kept('issue'))];
+      await reconnectClis(() => terminal);
+    }
+    const cb = callbacks();
+    const handle = start(terminal, cb, { resumeSessionId: 'session-1' });
+    const token = cli === 'started' ? keeper.started[0].meta.token : 'kept';
+    const conversation = { session_id: 'session-1', transcript_path: fileURLToPath(import.meta.url) };
+    handleHook(token, { hook_event_name: 'Notification', message: 'Resume this idle conversation?', ...conversation });
+    expect(cb.sessionId).not.toHaveBeenCalled(); // an office that stops now sends the message again
+    handleHook(token, { hook_event_name: 'UserPromptSubmit', prompt: 'go', ...conversation });
+    expect(cb.sessionId).toHaveBeenCalledExactlyOnceWith('session-1');
+    handleHook(token, { hook_event_name: 'Stop', last_assistant_message: 'done', ...conversation });
+    expect(cb.sessionId).toHaveBeenCalledOnce();
+    handle.stop();
+  });
+
   it('gives way to a fresh one for a task of another kind, whose environment it lacks', async () => {
     const terminal = new AgentTerminal();
     keeper.kept = [keptCli(kept('issue'))];
@@ -445,24 +464,18 @@ describe("a cloud agent's CLI from before the git guard", () => {
     expect(cloud.killed()).toBe(true);
   });
 
-  it('says it goes on with a conversation once it runs with its prompt, and when a sign-in screen came first', async () => {
-    const cloud = cloudCli({});
-    let written: () => void = () => undefined;
-    const uploads = new Promise<void>((resolve) => (written = resolve));
-    const api = { ...cloud.kept.api, write: () => uploads } as unknown as BoxApi;
+  it('says when a sign-in screen came before its prompt was taken', async () => {
+    const { kept: { api } } = cloudCli({});
     const terminal = new AgentTerminal();
     const cb = callbacks();
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] }); // xterm parses on setTimeout
     const handle = start(terminal, cb, { resumeSessionId: 'session-1', box: { api, boxId: 'box-1', env: {}, apiKeyHelper: null, browser: false, record: () => undefined } });
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(cb.sessionId).not.toHaveBeenCalled(); // an office that stops now leaves the prompt with nobody
-    written();
-    await vi.waitFor(() => expect(cb.sessionId).toHaveBeenCalledExactlyOnceWith('session-1'));
-
+    await new Promise((resolve) => setTimeout(resolve, 50)); // it starts
     terminal.write('Select login method:\r\n');
     await terminal.flush();
     vi.advanceTimersByTime(2_000);
     expect(cb.finished).toHaveBeenCalledWith(expect.objectContaining({ signedOut: true, unheard: true }));
+    expect(cb.sessionId).not.toHaveBeenCalled();
     handle.stop();
   });
 

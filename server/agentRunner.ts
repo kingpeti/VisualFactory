@@ -81,6 +81,7 @@ export interface SessionCallbacks {
   log(entries: LogEntry[]): void;
   tool(name: string | null): void;
   /** The session to resume next time; null: there's none to resume (the next session starts a new one). */
+  /** The conversation that has the prompt; null: the one to resume is gone. Told once the prompt was taken, or a turn ended. */
   sessionId(id: string | null): void;
   browserUrl(url: string): void;
   screenshot(data: Buffer, mime: string): void;
