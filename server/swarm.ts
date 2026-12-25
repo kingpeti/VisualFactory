@@ -2899,7 +2899,6 @@ export class Swarm {
     a.lastError = 'Stopped by manager';
     this.appendLog(a, [{ kind: 'manager', text: '■ Manager stopped this session.' }]);
     this.giveUpHeld(a);
-    if (this.agentRt.get(id)?.session) this.leaveMessage(a); // still held or at their desk's set-up, nobody has it
     this.agentRt.get(id)?.session?.stop();
     this.emitAgent(a);
     this.save();
@@ -2921,17 +2920,7 @@ export class Swarm {
     if (!BUSY.includes(a.status)) return;
     a.status = 'stopped';
     a.lastError = 'Interrupted in the terminal';
-    this.leaveMessage(a);
     this.appendLog(a, [{ kind: 'manager', text: '■ Interrupted in the terminal. Type there to carry on.' }]);
-  }
-
-  /**
-   * The manager cut them off: the conversation they go on with was most likely at their message, a new one is gone with
-   * it. Claude Code says when it takes one, so a message still kept is one it doesn't have.
-   */
-  private leaveMessage(a: PersistedAgent) {
-    const ran = this.agentRt.get(a.id)?.ran;
-    if (ran?.saved && ran.cli !== 'claude') a.unsaved = null;
   }
 
   resetAgent(id: string) {
@@ -3502,7 +3491,6 @@ export class Swarm {
             void this.lookForClis();
           }
           if (rt.run !== run) return this.lateResult(a, repo, run, prRun, result);
-          if (result.unheard && mode === 'message') a.unsaved ??= prompt;
           // A cloud agent's CLI whose login expired: the task carries on once it's signed in again, in the same
           // conversation if it has one to resume yet.
           const again = () => {
@@ -4279,7 +4267,7 @@ export class Swarm {
     if (!goesOn || elsewhere || !a.branch || a.task === 'qa') throw new HttpError(409, `${a.name} has no session to continue. Give them an issue or a PR to test instead.`);
     this.ensureSlot();
     this.appendLog(a, [{ kind: 'manager', text: `▶ Manager: ${text}` }]);
-    // One that no conversation has for sure goes along.
+    // One that no conversation has for sure goes along, stopped or not: Codex and OpenCode don't say when they take one.
     if (from === 'manager' && a.unsaved && a.unsaved !== text) {
       this.appendLog(a, [{ kind: 'system', text: 'Your message before goes along with it: they may not have had that.' }]);
       text = `${sentAgain(a.unsaved)}\n\n${text}`;

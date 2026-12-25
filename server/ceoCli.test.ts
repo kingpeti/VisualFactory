@@ -312,31 +312,22 @@ describe('a change of coding agent', () => {
   });
 
   it.each([
-    { cut: 'in a new conversation, which is gone with it', cli: 'codex' as const, sessionCli: 'claude' as const, prompt: expect.stringMatching(BOTH) },
-    { cut: 'in one that goes on', cli: 'codex' as const, sessionCli: 'codex' as const, prompt: 'And make it blue.' },
-    { cut: 'before Claude Code said it has it', cli: 'claude' as const, sessionCli: 'claude' as const, prompt: expect.stringMatching(BOTH) },
-    { cut: 'before its Codex started', cli: 'codex' as const, sessionCli: 'codex' as const, unheard: true, prompt: expect.stringMatching(BOTH) },
-  ])('sends a message along with the next one unless its conversation most likely has it: stopped $cut', async ({ cli, sessionCli, unheard, prompt }) => {
+    { cut: 'in a new conversation, which is gone with it', cli: 'codex' as const, sessionCli: 'claude' as const, taken: false, prompt: expect.stringMatching(BOTH) },
+    { cut: 'on Codex, which may have it', cli: 'codex' as const, sessionCli: 'codex' as const, taken: false, prompt: expect.stringMatching(BOTH) },
+    { cut: 'before Claude Code said it has it', cli: 'claude' as const, sessionCli: 'claude' as const, taken: false, prompt: expect.stringMatching(BOTH) },
+    { cut: 'after Claude Code said it has it', cli: 'claude' as const, sessionCli: 'claude' as const, taken: true, prompt: 'And make it blue.' },
+  ])('sends a message along with the next one unless its conversation has it for sure: stopped $cut', async ({ cli, sessionCli, taken, prompt }) => {
     const { swarm, started, quinn, logOf } = await ready();
     Object.assign(quinn, { cli, sessionCli });
     const { callbacks } = await started(() => swarm.message(quinn.id, 'Rename the button.'));
+    if (taken) callbacks.sessionId('claude-1');
     swarm.stopAgent(quinn.id);
-    callbacks.finished({ ...DONE, ok: false, errors: ['Stopped by manager'], unheard });
+    callbacks.finished({ ...DONE, ok: false, errors: ['Stopped by manager'] });
     const { opts } = await started(() => swarm.message(quinn.id, 'And make it blue.'));
     expect(opts.prompt).toEqual(prompt);
     expect(quinn.unsaved).toBe(opts.prompt);
     expect(logOf(quinn.id)).toContain('▶ Manager: And make it blue.');
     expect(logOf(quinn.id).includes(GOES_ALONG)).toBe(opts.prompt !== 'And make it blue.');
-  });
-
-  it('sends a message along with the next one when it was stopped before it had a session', async () => {
-    const { swarm, internals, started, quinn } = await ready();
-    quinn.sessionCli = 'codex';
-    await started(() => swarm.message(quinn.id, 'Rename the button.'));
-    Object.assign(internals.agentRt.get(quinn.id) ?? {}, { session: null }); // held for a sign-in; what ran is the session before
-    swarm.stopAgent(quinn.id);
-    const { opts } = await started(() => swarm.message(quinn.id, 'And make it blue.'));
-    expect(opts.prompt).toMatch(BOTH);
   });
 
   it.each([
@@ -347,8 +338,7 @@ describe('a change of coding agent', () => {
     const { swarm, internals, backend, started, quinn } = await ready();
     quinn.cli = 'claude';
     const { callbacks } = await started(() => swarm.message(quinn.id, 'Rename the button.'));
-    callbacks.sessionId('claude-1');
-    expect(quinn.unsaved).toBeNull();
+    if (!unheard) callbacks.sessionId('claude-1');
     Object.assign(quinn, { host: 'box' });
     const signedOut = vi.spyOn(internals, 'signedOutMidTask').mockResolvedValue();
     callbacks.finished({ ...DONE, ok: false, signedOut: true, unheard });
