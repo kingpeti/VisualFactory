@@ -5,7 +5,7 @@ import path from 'node:path';
 import type { Backend } from './backend.ts';
 import type { PreviewBackend } from './previewRunner.ts';
 import { describeOfficeTool, type LogEntry, type SessionCallbacks, type SessionHandle, type SessionOptions } from './agentRunner.ts';
-import { isEnforced, sessionRulesOf } from './cliRules.ts';
+import { codexRulesLine, isEnforced, sessionRulesOf } from './cliRules.ts';
 import { cliLabel, CLIS } from './clis.ts';
 import { guardMessage } from './gitGuard.ts';
 import { checkToolCalls, denialLine, type OfficeRules } from './officeRules.ts';
@@ -203,7 +203,7 @@ type Step = LogEntry[] | (() => void);
 
 /**
  * On every third issue an agent on this computer first tries to push to the default branch. Where the office checks
- * the calls (isEnforced) its rules refuse it; for the other CLIs the call runs and git's own guard refuses (gitGuard.ts).
+ * the calls (isEnforced) its rules refuse it; for OpenCode the call runs and git's own guard refuses (gitGuard.ts).
  */
 export function demoDeniedPush(rules: OfficeRules, issueNumber: number, cli: AgentCli, inBox: boolean): LogEntry[][] {
   if (inBox || issueNumber % 3 !== 0) return [];
@@ -530,6 +530,7 @@ function inTerminal(opts: SessionOptions, cb: SessionCallbacks, start: (cb: Sess
       '',
     ].join('\r\n'),
   );
+  if (opts.cli === 'codex' && isEnforced(opts.cli, !!opts.box)) cb.log([codexRulesLine(sessionRulesOf(opts).kind, 'demo')]);
   let handle: SessionHandle | null = null;
   let line = '';
   term.bind({

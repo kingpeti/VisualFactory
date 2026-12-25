@@ -34,8 +34,9 @@ This checkout is VisualFactory, a fork: docs/fork.md has its decisions, import l
   `SWARM_CLIENT_PORT`.
 - Agents are ordinary coding-agent CLI sessions on the manager's own setup, today unsandboxed. The office's workflow
   rules (no pushes to the default branch, no merging, QA leaves GitHub alone) are checked on every tool call of a
-  Claude Code agent on this computer (the PreToolUse hook, plus static deny rules); a cloud (Box) agent's Claude Code
-  has only the static rules, and Codex and OpenCode agents still have them only in their prompts. Whatever the CLI, git
+  Claude Code or Codex agent on this computer (the PreToolUse hook, plus Claude Code's static deny rules); a cloud (Box)
+  agent's Claude Code has only the static rules, and OpenCode and cloud Codex agents still have them only in their
+  prompts. Whatever the CLI, git
   itself refuses a builder's pushes to the default branch (`server/gitGuard.ts`, git 2.54 or later), and every other
   session gets no GitHub login.
   VisualFactory decision (2026-11-14): these rules move into enforcement. Hooks, per-CLI permission rules and sandboxes
@@ -54,6 +55,7 @@ This checkout is VisualFactory, a fork: docs/fork.md has its decisions, import l
 | `node scripts/smoke-package.mjs` | after a build: packs the npm package, installs it into a temp folder and boots its demo |
 | `npm run bench -- --port <yours>` | after a build: the scale benchmark (`scripts/bench.mjs`): boots the big-company demo headless, visits the lobby and three floors, writes FPS, frame-time p95, CPU per frame, draw calls, triangles, heap, audio nodes and websocket traffic to a JSON report (`--help`) |
 | `node --import tsx server/index.ts --demo` | a demo office (see SAFETY for the env it needs) |
+| `node --import tsx scripts/codex-rules.ts` | the office rules on the real `codex` on your PATH, against a stand-in model (no login, no usage, folders of its own in temp): run it before trusting a new Codex version |
 
 CI (`.github/workflows/ci.yml`): Node 24, `npm ci` → `typecheck` → `test` → `build` → package smoke test, for every PR
 and push to `main`, with a throwaway `SWARM_HOME` and `SWARM_PORT=0`, on `ubuntu-latest` always and on `windows-latest`
@@ -78,8 +80,8 @@ Server (`server/`, Node + Express 5 + ws, run by tsx in development; esbuild bun
   terminal lines.
 - `cliRunner.ts`: the terminal runtime (the default): one agent as the real CLI in a node-pty, same session contract
   as `agentRunner.ts`. Claude Code reports through HTTP hooks (`POST /api/hooks/:token`; PreToolUse and
-  PreSkillShellCommand are answered by the office rules); Codex reports turn endings (notify) and, once the manager trusts them, its steps (`-c hooks.*`); OpenCode
-  only turn endings. Codex/OpenCode screenshots are collected from the session's Playwright output folder. Esc in a
+  PreSkillShellCommand are answered by the office rules); Codex reports turn endings (notify) and its steps (`-c hooks.*`, whose PreToolUse is answered too;
+  `codexHookTrust` in `clis.ts` trusts just the office's own; a cloud agent's only report, once the manager trusts them); OpenCode only turn endings. Codex/OpenCode screenshots are collected from the session's Playwright output folder. Esc in a
   terminal ends the session as `interrupted`. The CEO's office tools are served over MCP
   (`/api/mcp/:token`; Claude Code finds it in its `mcp.json`, Codex in `-c mcp_servers.office`).
 - `ptyHost.ts`: the terminal keeper, a detached process of its own (`launch` re-spawns it outside the office's process
@@ -135,9 +137,10 @@ Server (`server/`, Node + Express 5 + ws, run by tsx in development; esbuild bun
 - `officeRules.ts`: the office rules (#17), pure: `checkToolCalls(rules, calls)` judges `ToolCall`s for a kind
   (builder, tester, read-only, ceo); `sessionRules` makes builder, tester or CEO rules (no session is read-only yet);
   `officeRules.samples.ts` holds lines with their verdicts.
-- `cliRules.ts`: the office rules for Claude Code, in both runtimes: its tool calls as `ToolCall`s, the hooks'
-  answers (`claudeGuard`), the static `permissions.deny` backstop, `isEnforced(cli, inBox)`, `sessionRulesOf(opts)`; and
-  what keeps the CEO read-only (`CLAUDE_CEO_DENIED_TOOLS`, `codexCeoArgs`).
+- `cliRules.ts`: the office rules for Claude Code (both runtimes) and Codex: their tool calls as `ToolCall`s, the hooks'
+  answers (`toolGuard`), Claude Code's static `permissions.deny` backstop, Codex's flags (`codexAgentArgs`), `isEnforced(cli,
+  inBox)`, `sessionRulesOf(opts)`; and what keeps the CEO read-only (`CLAUDE_CEO_DENIED_TOOLS`, `codexCeoArgs`). Codex's
+  hook program is `CODEX_HOOK_SOURCE` in `clis.ts`.
 - `shellCommands.ts`: `splitCommands(text, shell)`: a bash, PowerShell or cmd line as the commands it runs (null when
   it can't be read safely), for officeRules.ts.
 - `log.ts`: `debugLog(scope, message, data?)`, verbose logs printed only when `SWARM_DEBUG` turns the scope on (`1` or

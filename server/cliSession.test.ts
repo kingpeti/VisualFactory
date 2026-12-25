@@ -93,16 +93,20 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+/** A `codex` in `folder` that says which hooks it runs (`hooks`), and answers anything else with `answer`. */
+const installCodex = (folder: string, answer: string, hooks = HOOKS) => {
+  if (process.platform !== 'win32') return fs.writeFileSync(path.join(folder, 'codex'), `#!/bin/sh\ncase "$*" in *app-server) echo '${hooks}';; *) echo '${answer}';; esac\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(folder, 'codex.js'), `console.log(process.argv.at(-1) === 'app-server' ? ${JSON.stringify(hooks)} : ${JSON.stringify(answer)})`);
+  fs.writeFileSync(path.join(folder, 'codex.cmd'), '@"%_prog%"  "%dp0%\\codex.js" %*\r\n'); // as npm's
+};
+const HOOKS = '{"id":1,"result":{"userAgent":"cubefarm/0.180.0"}}\n{"id":2,"result":{"data":[{"hooks":[{"key":"k","eventName":"preToolUse","source":"sessionFlags","currentHash":"sha256:1"}]}]}}';
+const TRUST = 'hooks.state={"k"={enabled=true,trusted_hash="sha256:1"}}';
+
 describe('a Codex CEO in a terminal', () => {
   let folder: string;
   let ceo: string;
   let handle: ReturnType<typeof start>;
-  /** A `codex` that answers everything with `answer`. */
-  const install = (answer: string) => {
-    if (process.platform !== 'win32') return fs.writeFileSync(path.join(folder, 'codex'), `#!/bin/sh\necho '${answer}'\n`, { mode: 0o755 });
-    fs.writeFileSync(path.join(folder, 'codex.js'), `console.log(${JSON.stringify(answer)})`);
-    fs.writeFileSync(path.join(folder, 'codex.cmd'), '@"%_prog%"  "%dp0%\\codex.js" %*\r\n'); // as npm's
-  };
+  const install = (answer: string) => installCodex(folder, answer);
   const long = `Read this.\n${'word '.repeat(2000)}`;
   const begin = (cb: ReturnType<typeof callbacks>) => {
     const terminal = new AgentTerminal();
@@ -127,6 +131,7 @@ describe('a Codex CEO in a terminal', () => {
     const { args } = keeper.started[0];
     expect(args[args.length - 1]).toMatch(/^Your task is in .*task-[0-9a-f-]{36}\.md/);
     expect(args[args.indexOf('-c') + 1]).toBe('mcp_servers={"mine"={enabled=false}}');
+    expect(args).toContain(TRUST);
     expect(args.find((arg) => arg.startsWith('mcp_servers.office='))).toMatch(/url="http:\/\/localhost:1\/api\/mcp\/[0-9a-f-]{36}"/);
     const files = fs.readdirSync(ceo).sort();
     expect(files).toEqual(['NOTES.md', expect.stringMatching(/^task-/)]);
@@ -205,6 +210,83 @@ describe('a Codex CEO in a terminal', () => {
     expect(cb.finished.mock.calls[0][0]).toMatchObject({ ok: false, errors: [expect.stringContaining('MCP servers')] });
     expect(keeper.started).toHaveLength(0);
     await vi.waitFor(() => expect(fs.readdirSync(ceo)).toEqual([]));
+  });
+});
+
+describe('a Codex agent in a terminal', () => {
+  const patch = (file: string) => ({ hook_event_name: 'PreToolUse', tool_name: 'apply_patch', tool_input: { command: `*** Begin Patch\n*** Add File: ${file}\n+x\n*** End Patch` }, cwd: process.cwd() });
+  const decision = (token: string, body: object) => (handleHook(token, body).hookSpecificOutput as { permissionDecision?: string } | undefined)?.permissionDecision;
+  const checked = (task: 'issue' | 'qa') => ({ ...kept(task), cli: 'codex', guard: `${gitGuardMark(rulesFor(task))} checked` });
+  let folder: string;
+
+  beforeEach(() => {
+    folder = fs.mkdtempSync(path.join(os.tmpdir(), 'fake-codex-'));
+    vi.stubEnv('PATH', `${folder}${path.delimiter}${process.env.PATH}`);
+  });
+  afterEach(() => fs.rmSync(folder, { recursive: true, force: true, maxRetries: 5 }));
+
+  it("runs with the office's hooks trusted, and its calls and patches are answered by its rules", async () => {
+    installCodex(folder, '');
+    const cb = callbacks();
+    const handle = start(new AgentTerminal(), cb, { cli: 'codex' });
+    await vi.waitFor(() => expect(keeper.started).toHaveLength(1), 20_000);
+    const { args, env, meta } = keeper.started[0];
+    expect(args[args.indexOf('-c') + 1]).toBe(TRUST);
+    expect(env.CUBEFARM_RULES).toBe('builder');
+    expect(cb.log).toHaveBeenCalledWith([{ kind: 'system', text: expect.stringContaining('Office rules (Codex 0.180.0)') }]);
+
+    expect(decisionOn(meta.token, 'git push origin topic')).toBe('allow');
+    expect(decisionOn(meta.token, 'git push origin main')).toBe('deny');
+    expect(decision(meta.token, patch('made.txt'))).toBe('allow');
+    expect(decision(meta.token, { ...patch('../made.txt'), agent_id: 'helper' })).toBe('deny');
+    const refusals = cb.log.mock.calls.flat(2).filter((entry) => entry.text.includes('⛔'));
+    expect(refusals.map((entry) => entry.text)).toEqual([expect.stringContaining("don't push to main"), expect.stringContaining('outside your checkout')]);
+    handle.stop();
+  });
+
+  it("does not start when Codex won't say how it runs the office's hooks", async () => {
+    installCodex(folder, '', 'no idea');
+    const cb = callbacks();
+    start(new AgentTerminal(), cb, { cli: 'codex' });
+    await vi.waitFor(() => expect(cb.finished).toHaveBeenCalled(), 20_000);
+    expect(cb.finished.mock.calls[0][0]).toMatchObject({ ok: false, errors: [expect.stringContaining("Could not start your Codex: it didn't say how it runs the office's hooks")] });
+    expect(keeper.started).toHaveLength(0);
+  });
+
+  it('is taken back after a restart when the office checked its calls, and goes on being checked', async () => {
+    const terminal = new AgentTerminal();
+    const refusals: string[] = [];
+    terminal.onIdleRefusal = (reason) => refusals.push(reason);
+    keeper.kept = [keptCli(checked('issue'))];
+    expect(await reconnectClis(() => terminal)).toMatchObject([{ agentId: 'agent-1', cli: 'codex', busy: false }]);
+    expect(decision('kept', patch('../made.txt'))).toBe('deny');
+    expect(refusals).toEqual([expect.stringContaining('outside your checkout')]);
+    const handle = start(terminal, callbacks(), { cli: 'codex', resumeSessionId: 'session-1' });
+    expect(keeper.killed).toBe(0);
+    expect(keeper.typed.join('')).toContain('go'); // the kept one, which gets the prompt
+    expect(decisionOn('kept', 'git push origin main')).toBe('deny');
+    handle.stop();
+  });
+
+  it('from before that is closed when it waits at its prompt, and finishes its turn when at work', async () => {
+    keeper.kept = [keptCli({ ...checked('issue'), ...kept('issue') })];
+    expect(await reconnectClis(() => new AgentTerminal())).toEqual([]);
+    expect(keeper.killed).toBe(1);
+
+    keeper.killed = 0;
+    const terminal = new AgentTerminal();
+    keeper.kept = [keptCli({ ...checked('issue'), ...kept('issue'), busy: true })];
+    expect(await reconnectClis(() => terminal)).toMatchObject([{ cli: 'codex', busy: true }]);
+    vi.useFakeTimers();
+    const cb = callbacks();
+    const handle = start(terminal, cb, { cli: 'codex', reattach: true, keepAlive: true, resumeSessionId: 'session-1' });
+    expect(cb.log).toHaveBeenCalledWith([{ kind: 'system', text: expect.stringContaining('take no message or typing') }]);
+    expect(() => handle.send('more')).toThrow('takes no new message');
+    expect(decisionOn('kept', 'git push origin main')).toBe('allow'); // its hook tells nobody: no refusal is shown for a call that ran
+    handleHook('kept', { hook_event_name: 'TurnComplete', session_id: 'session-1', last_assistant_message: 'done' });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(cb.finished).toHaveBeenCalledWith(expect.objectContaining({ ok: true, text: 'done' }));
+    expect(keeper.killed).toBe(1);
   });
 });
 

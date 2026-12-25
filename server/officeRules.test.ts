@@ -35,7 +35,7 @@ const winRules = (kind: RulesKind, overrides: Partial<OfficeRules> = {}): Office
   ...overrides,
 });
 
-const shell = (command: string, kind: RulesKind, shellName: 'bash' | 'powershell' = 'bash', overrides: Partial<OfficeRules> = {}): Verdict =>
+const shell = (command: string, kind: RulesKind, shellName: 'bash' | 'powershell' | 'windows' = 'bash', overrides: Partial<OfficeRules> = {}): Verdict =>
   checkToolCalls(posixRules(kind, overrides), [{ kind: 'shell', shell: shellName, command }], 'linux');
 
 const write = (rules: OfficeRules, target: string, platform: NodeJS.Platform): Verdict =>
@@ -689,6 +689,32 @@ describe('GraphQL queries', () => {
     const started = performance.now();
     expect(shell(`gh api graphql -f query='{ a(x: "${'\\"'.repeat(20_000)} ) }'`, 'tester').allow).toBe(true);
     expect(performance.now() - started).toBeLessThan(1000);
+  });
+});
+
+describe('a Windows line whose shell nobody told', () => {
+  const windows = (command: string, kind: RulesKind = 'builder') => shell(command, kind, 'windows');
+
+  it('is refused for what PowerShell, bash or cmd would run', () => {
+    expect(windows('git push origin main')).toMatchObject({ rule: 'R1' });
+    expect(windows('if ($?) { git push origin main }')).toMatchObject({ rule: 'R1' });
+    for (const command of ['GH_PROMPT_DISABLED=1 gh pr merge 5', 'test -f x && (gh pr merge 5)', 'for pr in 5 6; do gh pr merge $pr; done']) {
+      expect(windows(command), command).toMatchObject({ allow: false });
+    }
+    expect(shell('GH_PROMPT_DISABLED=1 gh pr merge 5', 'builder', 'powershell').allow).toBe(true); // what only bash gives away
+    expect(windows('call gh pr merge 5')).toMatchObject({ rule: 'R5' }); // and only cmd
+    expect(windows('X=1 git commit -m x', 'tester')).toMatchObject({ rule: 'tester' });
+    expect(windows('call git commit -m x', 'ceo')).toMatchObject({ rule: 'ceo' });
+  });
+
+  it("isn't refused for how bash or cmd would split PowerShell's variables", () => {
+    for (const command of ['git commit -m $message', 'git -C $env:REPO status', 'gh api repos/$owner/$repo/pulls', 'git log --format="%h %an %s" -5', "git commit -m @'\nfix: don't stop\n\n- see 100% of it\n'@"]) {
+      expect(windows(command), command).toEqual({ allow: true });
+    }
+  });
+
+  it('gets the verdict of PowerShell for every line of its own', () => {
+    for (const { command, kind, allow } of OFFICE_RULE_SAMPLES.filter((row) => row.shell === 'powershell')) expect(windows(command, kind).allow, `${kind}: ${command}`).toBe(allow);
   });
 });
 

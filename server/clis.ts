@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -6,14 +7,14 @@ import { run } from './exec.ts';
 import { ceoCliOf, localModel, type LocalProvider } from '../shared/models.ts';
 import { CEO_CLIS, type AgentCli, type AgentRole, type CliView, type EffortLevel } from '../shared/types.ts';
 import type { BoxVersions } from './boxScripts.ts';
-import { CLAUDE_CEO_DENIED_TOOLS, claudeAddDirs, codexCeoArgs } from './cliRules.ts';
-import type { OfficeRules } from './officeRules.ts';
+import { CLAUDE_CEO_DENIED_TOOLS, claudeAddDirs, codexAgentArgs, codexCeoArgs } from './cliRules.ts';
+import { GUARDED_COMMAND_SOURCE, type OfficeRules } from './officeRules.ts';
 import { parseVersion, versionAtLeast } from './versions.ts';
 
 // The coding-agent CLIs an agent can run in its terminal, how to find them on this machine, and how to start one on
-// a task. Claude Code is fully wired in: its hooks report every tool call to the office.
-// The others start on the same prompt and report only when a turn ends (Codex's notify program, an OpenCode plugin);
-// the office shows their task instead of their tool calls.
+// a task. Claude Code and Codex ask the office about every tool call through their hooks (a cloud agent's Codex only
+// reports them, once the manager trusts its hooks); Codex tells the end of a turn through its notify program. OpenCode
+// reports only when a turn ends (a plugin): the office shows its task instead of its tool calls.
 
 export interface CliDef {
   id: AgentCli;
@@ -24,7 +25,7 @@ export interface CliDef {
 
 export const CLIS: CliDef[] = [
   { id: 'claude', label: 'Claude Code', command: 'claude', integrated: true },
-  { id: 'codex', label: 'Codex', command: 'codex', integrated: false },
+  { id: 'codex', label: 'Codex', command: 'codex', integrated: true },
   { id: 'opencode', label: 'OpenCode', command: 'opencode', integrated: false },
 ];
 
@@ -127,14 +128,18 @@ type Command = { file: string; args: string[] };
 
 const VERSION_MS = 20_000; // a CLI's first start after an update can be slow
 
-/** What a CLI prints for a few arguments; rejects when it fails or never ends. */
-function ask({ file, args }: Command, question: string[], exec: typeof run, cwd?: string): Promise<string> {
-  // Node starts no batch file by itself (a shim unwrapCmdShim doesn't know, such as pnpm's), and cmd.exe finds one in its own folder whatever is in the path.
-  const batch = /\.(cmd|bat)$/i.test(file);
+/** How Node starts a CLI. It starts no batch file by itself (a shim unwrapCmdShim doesn't know, such as pnpm's), and cmd.exe finds one in its own folder whatever is in the path. */
+function starter({ file, args }: Command, cwd?: string): { program: string; first: string[]; cwd?: string } {
+  if (!/\.(cmd|bat)$/i.test(file)) return { program: file, first: args, cwd };
   const local = !file.startsWith('\\\\'); // cmd.exe can't work in a network folder
-  const [program, first] = batch ? ['cmd.exe', ['/d', '/c', local ? `.\\${path.win32.basename(file)}` : file]] : [file, args];
+  return { program: 'cmd.exe', first: ['/d', '/c', local ? `.\\${path.win32.basename(file)}` : file], cwd: local ? path.win32.dirname(file) : cwd };
+}
+
+/** What a CLI prints for a few arguments; rejects when it fails or never ends. */
+function ask(command: Command, question: string[], exec: typeof run, folder?: string): Promise<string> {
+  const { program, first, cwd } = starter(command, folder);
   return Promise.race([
-    exec(program, [...first, ...question], { cwd: batch && local ? path.win32.dirname(file) : cwd, timeoutMs: VERSION_MS }),
+    exec(program, [...first, ...question], { cwd, timeoutMs: VERSION_MS }),
     // Its timeout stops only the program itself: one that stays, or whose child does, would keep a session waiting.
     new Promise<never>((_resolve, reject) => setTimeout(() => reject(new Error('it never answered')), VERSION_MS + 1_000).unref()),
   ]);
@@ -228,6 +233,63 @@ export async function codexServersOff(command: Command, cwd: string, exec = run)
   return servers.length ? ['-c', `mcp_servers={${servers.map(({ name }) => `${JSON.stringify(name)}={enabled=false}`).join(',')}}`] : [];
 }
 
+const hookList = z.object({
+  data: z.array(z.object({ hooks: z.array(z.object({ key: z.string(), eventName: z.string(), source: z.string(), currentHash: z.string() })) })),
+});
+
+/**
+ * Flags that make Codex run the office's own hooks (`hookArgs`), with its version. It runs no hook nobody trusted, and
+ * `--dangerously-bypass-hook-trust` would run a repository's too, which may rewrite a call the office has just allowed.
+ * So Codex is asked what it calls each of them and their hashes, which its versions make differently.
+ */
+export function codexHookTrust(command: Command, hookArgs: string[], folder: string): Promise<{ version: string | null; args: string[] }> {
+  const { program, first, cwd } = starter(command, folder);
+  return new Promise((resolve, reject) => {
+    const server = spawn(program, [...first, ...hookArgs, 'app-server'], { cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
+    const end = (settle: () => void) => {
+      clearTimeout(timer);
+      server.stdin.end(); // it closes by itself then, which takes it a few seconds
+      settle();
+    };
+    const fail = (why: string) => end(() => reject(new Error(`it didn't say how it runs the office's hooks (${why})`)));
+    const timer = setTimeout(() => {
+      server.kill();
+      fail('it never answered');
+    }, VERSION_MS);
+    server.stdin.on('error', () => undefined); // gone already: 'close' says so
+    server.on('error', (error) => fail(error.message));
+    server.on('close', (code) => fail(`it exited with code ${code}`));
+    let version: string | null = null;
+    let printed = '';
+    server.stdout.setEncoding('utf8').on('data', (chunk: string) => {
+      const lines = (printed + chunk).split('\n');
+      printed = lines.pop() ?? '';
+      try {
+        for (const line of lines) {
+          const message = JSON.parse(line) as { id?: number; result?: unknown; error?: { message?: string } };
+          if (message.error) throw new Error(message.error.message);
+          if (message.id === 1) version = /\/(\d+\.\d+\.\d+)/.exec(String((message.result as { userAgent?: unknown }).userAgent))?.[1] ?? null;
+          if (message.id !== 2) continue;
+          const listed = hookList.safeParse(message.result).data;
+          if (!listed) throw new Error("its list of them can't be read");
+          const own = listed.data.flatMap(({ hooks }) => hooks).filter(({ source }) => source === 'sessionFlags');
+          if (!own.some(({ eventName }) => eventName === 'preToolUse')) throw new Error('it knows no hook before a tool call');
+          const state = own.map(({ key, currentHash }) => `${toml(key)}={enabled=true,trusted_hash=${toml(currentHash)}}`);
+          end(() => resolve({ version, args: ['-c', `hooks.state={${state.join(',')}}`] }));
+        }
+      } catch (error) {
+        fail((error as Error).message.split('\n')[0]);
+      }
+    });
+    const requests = [
+      { id: 1, method: 'initialize', params: { clientInfo: { name: 'cubefarm', version: '1' } } },
+      { method: 'initialized' },
+      { id: 2, method: 'hooks/list', params: { cwds: [folder] } },
+    ];
+    for (const request of requests) server.stdin.write(`${JSON.stringify(request)}\n`);
+  });
+}
+
 // ---------- starting one on a task ----------
 
 export interface LaunchContext {
@@ -298,8 +360,11 @@ export function localUrl(p: LocalProvider, env: NodeJS.ProcessEnv = process.env)
   return env[`CUBEFARM_${p.id.toUpperCase()}_URL`]?.trim() || p.url;
 }
 
+/** A string as Codex's -c takes it: a JSON string is a valid TOML basic string. */
+const toml = (text: string) => JSON.stringify(text);
+
 /** Codex on a local model: its own --oss for Ollama and LM Studio at their usual address, else a provider of the office's. */
-function codexLocal(model: string, toml: (s: string) => string): string[] {
+function codexLocal(model: string): string[] {
   const local = localModel(model);
   if (!local) return model ? ['-m', model] : [];
   const { provider } = local;
@@ -322,17 +387,30 @@ function opencodeLocal(local: ReturnType<typeof localModel>): Record<string, unk
 
 const EFFORT_CODEX: Record<EffortLevel, string> = { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'xhigh' };
 
-/** Codex hooks the office listens to: its steps, and Esc interrupting a turn. Turn endings come from notify. */
+/** Codex hooks the office listens to: its steps, and Esc interrupting a turn. Turn endings come from notify. It answers PreToolUse. */
 export const CODEX_HOOK_EVENTS = ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'Interrupt'];
 
 /**
- * The command Codex runs for each hook. It never changes (the office's address travels in CUBEFARM_HOOK_URL), so the
- * manager trusts the hooks once in Codex's /hooks and that holds for every session. On Windows, Codex runs it through
+ * The command Codex runs for each hook. It never changes (the office's address travels in CUBEFARM_HOOK_URL), so a cloud
+ * agent's hooks are trusted once in its Codex's /hooks and that holds for every session. On Windows, Codex runs it through
  * PowerShell or cmd depending on its version, and a command starting with a quote fails in both: plain `node` (on the
  * PATH the office gave it) and the script in double quotes work in either. Elsewhere it goes through the shell.
  */
 export function codexHookCommand(node: string, script: string, win = WIN): string {
   return win ? `node "${script}"` : [node, script].map((s) => `'${s.replaceAll("'", `'"'"'`)}'`).join(' ');
+}
+
+/**
+ * The office's hooks in Codex's flags. `checked`: a tool call waits for the office's answer, a little longer than the
+ * terminal keeper holds it, and doesn't run when the hook fails (from Codex 0.173 on). A repository's config could
+ * switch hooks off, but not over a flag.
+ */
+export function codexHookArgs(command: string, checked: boolean): string[] {
+  const options = (event: string) => (checked && event === 'PreToolUse' ? 'timeout=120,onFailure="block"' : 'timeout=10');
+  return [
+    ...(checked ? ['-c', 'features.hooks=true'] : []),
+    ...CODEX_HOOK_EVENTS.flatMap((event) => ['-c', `hooks.${event}=[{hooks=[{type="command",command=${toml(command)},${options(event)}}]}]`]),
+  ];
 }
 
 /**
@@ -373,24 +451,25 @@ export function launchArgs(id: AgentCli, ctx: LaunchContext): Launch {
       return { args, env: { DISABLE_AUTOUPDATER: '1' } }; // the office's own copy: agents mustn't each try to update it
     }
     case 'codex': {
-      const toml = (s: string) => JSON.stringify(s); // a JSON string is a valid TOML basic string
       const args = [
         '--no-alt-screen',
         '-c',
         `notify=[${[ctx.node ?? process.execPath, ctx.notify.script, ctx.notify.url].map(toml).join(',')}]`,
         '-c',
         `developer_instructions=${toml(ctx.systemAppend)}`,
-        ...codexLocal(ctx.model, toml),
+        ...codexLocal(ctx.model),
         ...(ctx.effort ? ['-c', `model_reasoning_effort=${toml(EFFORT_CODEX[ctx.effort])}`] : []),
         ...(ctx.browser ? ['-c', `mcp_servers.playwright={command=${toml(ctx.browser.command)},args=[${ctx.browser.args.map(toml).join(',')}]}`] : []),
-        ...CODEX_HOOK_EVENTS.flatMap((e) => ['-c', `hooks.${e}=[{hooks=[{type="command",command=${toml(codexHookCommand(ctx.node ?? process.execPath, ctx.codexHook, ctx.posix ? false : WIN))},timeout=10}]}]`]),
+        ...codexHookArgs(codexHookCommand(ctx.node ?? process.execPath, ctx.codexHook, ctx.posix ? false : WIN), !ctx.posix),
         // Codex asks before an MCP call, and refuses it where it may not ask, unless the server is approved.
         ...(ctx.office ? ['-c', `mcp_servers.office={url=${toml(ctx.office.url)},default_tools_approval_mode="approve"}`] : []),
-        // An agent's is like the manager's own Codex, but it can't stop to ask: no approvals and no sandbox (its sandbox
-        // can't reach the credential store, so git and gh fail in it).
-        ...(ctx.role === 'ceo' ? codexCeoArgs(ctx.posix ? false : WIN) : ['--dangerously-bypass-approvals-and-sandbox']),
+        // An agent's can't stop to ask either: no approvals. In a Box the office checks nothing yet.
+        ...(ctx.role === 'ceo' ? codexCeoArgs(ctx.posix ? false : WIN) : ctx.posix ? ['--dangerously-bypass-approvals-and-sandbox'] : codexAgentArgs(ctx.rules.kind, WIN)),
       ];
-      return { args: ctx.resumeId ? ['resume', ...args, ctx.resumeId, ctx.prompt] : [...args, '--', ctx.prompt], env: { CUBEFARM_HOOK_URL: ctx.notify.url } };
+      return {
+        args: ctx.resumeId ? ['resume', ...args, ctx.resumeId, ctx.prompt] : [...args, '--', ctx.prompt],
+        env: { CUBEFARM_HOOK_URL: ctx.notify.url, ...(!ctx.posix && { CUBEFARM_RULES: ctx.rules.kind }) },
+      };
     }
     case 'opencode': {
       const local = localModel(ctx.model);
@@ -504,8 +583,9 @@ function addDirKey(screen: string, addDirs: readonly string[]): 'enter' | 'down'
 }
 
 /**
- * Codex asks to review new hooks before it starts. They only show the office Codex's steps, so trusting them is the
- * manager's call (once, in /hooks): the office moves to "Continue without trusting" (Down) and takes it (Enter).
+ * Codex asks to review new hooks before it starts: a repository's or the manager's own (the office's are trusted by a
+ * flag, codexHookTrust), and in a Box the office's, which only show its steps. Trusting them is the manager's call (once,
+ * in /hooks): the office moves to "Continue without trusting" (Down) and takes it (Enter).
  */
 export function hookReviewKey(screen: string): 'enter' | 'down' | null {
   const at = lastAt(screen, /Hooks need review/);
@@ -629,18 +709,41 @@ if (event.type === 'agent-turn-complete') {
 }
 `;
 
-/** Codex's hook program: passes what Codex tells a hook on to the office and answers nothing, so Codex carries on as usual. */
-export const CODEX_HOOK_SOURCE = String.raw`// cubefarm: Codex's hooks. Tells the office what Codex is doing; never changes what it does.
-const url = process.env.CUBEFARM_HOOK_URL;
+/**
+ * Codex's hook program: passes what Codex tells a hook on to the office, and a refusal of a tool call back. Codex takes
+ * {} for a yes and fails a hook that says "allow". Without an answer (the terminal keeper gives {} for a call it held too
+ * long for an office that is away) only what the rules could refuse is refused, so that agents work on through a restart.
+ * It always exits with 0: Codex ignores a refusal that comes with another code. What it prints is ASCII, since Windows
+ * PowerShell runs it and may read other characters wrong.
+ */
+export const CODEX_HOOK_SOURCE = `// cubefarm: Codex's hooks. Tells the office what Codex does, and Codex which tool calls the office refuses.
+const GUARDED = new RegExp(${JSON.stringify(GUARDED_COMMAND_SOURCE)}, 'i');
+${String.raw`const url = process.env.CUBEFARM_HOOK_URL;
+const kind = process.env.CUBEFARM_RULES;
 const chunks = [];
-process.stdin.on('data', (c) => chunks.push(c));
+const refuse = (reason) => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } });
+const risky = ({ tool_name: tool, tool_input: input }) => {
+  if (kind === 'read-only' || kind === 'ceo' || typeof tool !== 'string' || tool.startsWith('mcp__')) return true;
+  return tool === 'Bash' && (typeof input?.command !== 'string' || GUARDED.test(input.command));
+};
+process.stdin.on('data', (chunk) => chunks.push(chunk));
 process.stdin.on('end', async () => {
+  let call = null;
+  let answer = null;
   try {
-    if (url) await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: Buffer.concat(chunks), signal: AbortSignal.timeout(5000) });
+    call = JSON.parse(Buffer.concat(chunks).toString('utf8'));
   } catch {}
-  process.stdout.write('{}');
+  const asks = !!kind && (call?.hook_event_name ?? 'PreToolUse') === 'PreToolUse';
+  try {
+    const response = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: Buffer.concat(chunks), signal: AbortSignal.timeout(asks ? 115000 : 5000) });
+    answer = (await response.json()).hookSpecificOutput;
+  } catch {}
+  let said = {};
+  if (asks && answer?.permissionDecision === 'deny' && answer.permissionDecisionReason) said = refuse(String(answer.permissionDecisionReason));
+  else if (asks && answer?.permissionDecision !== 'allow' && risky(call ?? {})) said = refuse("Office rule: the office didn't answer, so this call was refused. Try it again in a minute.");
+  process.stdout.write(JSON.stringify(said).replace(/[\u0080-\uffff]/g, (character) => '\\u' + character.charCodeAt(0).toString(16).padStart(4, '0')));
 });
-`;
+`}`;
 
 /** OpenCode plugin: reports its session and when it goes idle (a turn is complete). No imports: loaded from a file. */
 export const OPENCODE_PLUGIN_SOURCE = String.raw`// cubefarm: tells the office when OpenCode's session goes idle.

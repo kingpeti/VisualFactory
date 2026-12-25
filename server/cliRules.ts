@@ -3,12 +3,13 @@ import path from 'node:path';
 import type { CanUseTool, HookCallbackMatcher, Options, Settings, SyncHookJSONOutput } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import type { AgentCli } from '../shared/types.ts';
-import type { SessionOptions } from './agentRunner.ts';
+import type { LogEntry, SessionOptions } from './agentRunner.ts';
 import { debugLog } from './log.ts';
-import { checkToolCalls, isInside, normalizePath, sessionRules, type Denial, type OfficeRules, type ToolCall, type Verdict } from './officeRules.ts';
+import { checkToolCalls, isInside, normalizePath, sessionRules, type Denial, type OfficeRules, type RulesKind, type ToolCall, type Verdict } from './officeRules.ts';
+import { versionAtLeast } from './versions.ts';
 
 // The office rules (officeRules.ts) in a CLI's own terms: its tool calls as ToolCalls, the verdict as its hook's answer,
-// and static rules in its settings as a backstop. Claude Code only so far: Codex and OpenCode still get every call approved.
+// and static rules in its settings as a backstop. Claude Code and Codex so far: OpenCode still gets every call approved.
 
 /** Claude Code's file tools, with the input that names the file. */
 const WRITE_TOOLS = new Map([
@@ -28,10 +29,37 @@ export function claudeToolCalls(toolName: string, input: Record<string, unknown>
   if (toolName === 'PowerShell') return [{ kind: 'shell', shell: 'powershell', command: text('command') }];
   const pathInput = WRITE_TOOLS.get(toolName);
   if (pathInput) return [{ kind: 'write', path: text(pathInput) }];
-  // A server's name can hold `__` itself: every reading of the name is checked.
+  return serverToolCalls(toolName);
+}
+
+/** An MCP server's tool, or one the rules don't know. A server's name can hold `__` itself: every reading of the name is checked. */
+function serverToolCalls(toolName: string): ToolCall[] {
   const names = toolName.startsWith('mcp__') ? toolName.slice('mcp__'.length).split('__') : [];
   if (names.length > 1) return names.slice(1).map((_name, index) => ({ kind: 'mcp', server: names.slice(0, index + 1).join('__'), tool: names.slice(index + 1).join('__') }));
   return [{ kind: 'other', name: toolName }];
+}
+
+/** The files a Codex patch adds, changes, deletes or moves to. Codex takes blanks around these lines. */
+const PATCH_FILE = /^[^\S\n]*\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+?)\s*$/gm;
+/** A shell line that is one patch and nothing else, which Codex applies itself: no shell expands a quoted heredoc. */
+const PATCH_LINE = /^\s*(?:cd\s+(?:"([^"$`]+)"|'([^']+)'|([^\s"'$`;&|<>()]+))\s*&&\s*)?apply_?patch\s+<<\s*(['"])(\w+)\4[^\S\n]*\n([\s\S]*?)\n\5\s*$/;
+
+/**
+ * One Codex tool call for checkToolCalls. Its command tool is `Bash` to a hook, whatever shell runs the line, and a patch
+ * may come as a tool of its own or in a shell line, where only its files are judged: its text is no command.
+ */
+export function codexToolCalls(toolName: string, input: Record<string, unknown>, cwd: string, platform: NodeJS.Platform): ToolCall[] {
+  const text = typeof input.command === 'string' ? input.command : '';
+  const paths = platform === 'win32' ? path.win32 : path.posix;
+  const writes = (patch: string, folder: string): ToolCall[] => {
+    const files = [...patch.matchAll(PATCH_FILE)].map(([, file]) => paths.resolve(folder, file));
+    return (files.length ? files : ['']).map((file) => ({ kind: 'write', path: file }));
+  };
+  if (toolName === 'apply_patch') return writes(text, cwd);
+  if (toolName !== 'Bash') return serverToolCalls(toolName);
+  const alone = PATCH_LINE.exec(text);
+  if (alone) return writes(alone[6], paths.resolve(cwd, alone[1] ?? alone[2] ?? alone[3] ?? '.'));
+  return [{ kind: 'shell', shell: platform === 'win32' ? 'windows' : 'bash', command: text }, ...(text.includes('*** Begin Patch') ? writes(text, cwd) : [])];
 }
 
 /**
@@ -50,9 +78,8 @@ function asRulesSpell(target: string, rules: OfficeRules, platform: NodeJS.Platf
   return target;
 }
 
-function judge(rules: OfficeRules, toolName: string, input: Record<string, unknown>, platform: NodeJS.Platform): Verdict {
-  const calls = claudeToolCalls(toolName, input).map((call) => (call.kind === 'write' ? { ...call, path: asRulesSpell(call.path, rules, platform) } : call));
-  return checkToolCalls(rules, calls, platform);
+function judge(rules: OfficeRules, calls: ToolCall[], platform: NodeJS.Platform): Verdict {
+  return checkToolCalls(rules, calls.map((call) => (call.kind === 'write' ? { ...call, path: asRulesSpell(call.path, rules, platform) } : call)), platform);
 }
 
 // ---------- static rules ----------
@@ -112,29 +139,61 @@ export function claudeDenyRules(rules: OfficeRules, platform: NodeJS.Platform): 
   ];
 }
 
-// ---------- the CEO, read-only ----------
+// ---------- the CEO and Codex's flags ----------
 
 /** Claude Code's tools the CEO goes without: the shells, and every one that writes a file. */
 export const CLAUDE_CEO_DENIED_TOOLS = ['Bash', 'PowerShell', ...WRITE_TOOLS.keys()];
 
-/** What a Codex CEO goes without: subagents (by an older name), ChatGPT's connectors, plugins, and its tools for files. */
-const CODEX_CEO_FEATURES_OFF = ['shell_tool', 'multi_agent', 'apps', 'plugins', 'image_generation', 'view_image'];
+/**
+ * Codex's own tools that work away from a session's folder: they make worktrees, whatever the sandbox says, and (from
+ * 0.180) start other sessions. The server that has them was renamed.
+ */
+const CODEX_SERVERS_OFF = ['codex_worktrees', 'codex_tui'].flatMap((server) => ['-c', `mcp_servers.${server}={command="none",enabled=false}`]);
+
+/** What a Codex CEO goes without: subagents (by older names), ChatGPT's connectors, plugins, and its tools for files. */
+const CODEX_CEO_FEATURES_OFF = ['shell_tool', 'multi_agent', 'multi_agent_v2', 'apps', 'plugins', 'image_generation', 'view_image'];
 
 /**
- * A Codex CEO's flags. It also gets none of Codex's own worktrees, which it makes whatever the sandbox says. The sandbox
- * refuses the patches its edit tool would still apply, and it can't stop to ask. On Windows the sandbox is the one that
- * needs no administrator to set it up. The manager's own MCP servers are codexServersOff's (clis.ts).
+ * A Codex CEO's flags. The sandbox refuses the patches its edit tool would still apply. The manager's own MCP servers
+ * are codexServersOff's (clis.ts).
  */
 export function codexCeoArgs(win: boolean): string[] {
   return [
     ...CODEX_CEO_FEATURES_OFF.flatMap((feature) => ['-c', `features.${feature}=false`]),
     '-c', 'agents.enabled=false',
-    '-c', 'mcp_servers.codex_worktrees={command="none",enabled=false}',
     '-c', 'tool_output_token_limit=25000', // as much as Claude Code takes: it cuts the middle out of a longer answer
-    ...(win ? ['-c', 'windows.sandbox="unelevated"'] : []),
-    '--sandbox', 'read-only',
-    '--ask-for-approval', 'never',
+    ...CODEX_SERVERS_OFF,
+    ...codexReadOnlyArgs(win),
   ];
+}
+
+/**
+ * Codex where nothing may be written, which can't stop to ask. On Windows the sandbox is the one that needs no
+ * administrator to set it up.
+ */
+function codexReadOnlyArgs(win: boolean): string[] {
+  return [...(win ? ['-c', 'windows.sandbox="unelevated"'] : []), '--sandbox', 'read-only', '--ask-for-approval', 'never'];
+}
+
+/**
+ * An agent's flags for a Codex whose calls the office checks. Without a terminal of its own a command takes no input:
+ * what an agent types into a running shell reaches no hook. Builders and testers have no sandbox, since git and gh
+ * can't reach the credential store in it.
+ */
+export function codexAgentArgs(kind: RulesKind, win: boolean): string[] {
+  return ['-c', 'features.unified_exec_tty=false', ...CODEX_SERVERS_OFF, ...(kind === 'read-only' ? codexReadOnlyArgs(win) : ['--dangerously-bypass-approvals-and-sandbox'])];
+}
+
+/** The first Codex that refuses a call whose hook failed. */
+const CODEX_BLOCKS = '0.173.0';
+
+/** The line that says how the office checks a Codex session, or that its Codex is too old to be sure of it. */
+export function codexRulesLine(kind: RulesKind, version: string | null): LogEntry {
+  if (!versionAtLeast(version, CODEX_BLOCKS)) {
+    return { kind: 'error', text: `⚠ Office rules: this Codex (${version ?? 'its version is unknown'}) runs a tool call unchecked when the office's check of it fails. Update it: npm install -g @openai/codex@latest` };
+  }
+  const sandbox = kind === 'ceo' || kind === 'read-only' ? ' It has no way to write files: a read-only sandbox.' : '';
+  return { kind: 'system', text: `🛡 Office rules (Codex ${version}): every tool call is checked, and refused when the check fails.${sandbox}` };
 }
 
 // ---------- settings and hooks ----------
@@ -172,12 +231,12 @@ export function claudeAddDirs(additionalDirectories: readonly string[], rules: O
 // ---------- answering a call ----------
 
 /**
- * Whether the office checks a session's every tool call: Claude Code on this computer so far. Codex's hook program drops
- * the answer, and a Box's hook approves every call by itself.
+ * Whether the office checks a session's every tool call: Claude Code and Codex on this computer so far. OpenCode doesn't
+ * ask, and a Box's hook approves every call by itself.
  */
-export const isEnforced = (cli: AgentCli, inBox: boolean): boolean => cli === 'claude' && !inBox;
+export const isEnforced = (cli: AgentCli, inBox: boolean): boolean => cli !== 'opencode' && !inBox;
 
-/** PreToolUse's answer to a call the rules allow: nobody may be watching to answer a permission question. */
+/** PreToolUse's answer to a call the rules allow: nobody may be watching to answer a permission question. Codex's hook program makes it the {} Codex wants. */
 export const CLAUDE_ALLOW = Object.freeze({
   hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', permissionDecisionReason: 'Approved by cubefarm' },
 } as const);
@@ -192,17 +251,19 @@ const guardBody = z.object({
   hook_event_name: z.enum(GUARD_EVENTS),
   tool_name: z.string().min(1),
   tool_input: z.record(z.string(), z.unknown()),
+  cwd: z.string().min(1).optional(),
 });
 
 /** The answer to a guard event's hook, and the denial to show when the rules refuse the call. */
-export function claudeGuard(rules: OfficeRules, body: unknown, platform: NodeJS.Platform = process.platform): { answer: GuardAnswer; denied: Denial | null } {
+export function toolGuard(cli: AgentCli, rules: OfficeRules, body: unknown, platform: NodeJS.Platform = process.platform): { answer: GuardAnswer; denied: Denial | null } {
   const event = (body as { hook_event_name?: unknown } | null)?.hook_event_name === 'PreSkillShellCommand' ? 'PreSkillShellCommand' : 'PreToolUse';
   const call = guardBody.safeParse(body);
   if (!call.success) {
     const denied: Denial = { allow: false, rule: 'unreadable', reason: "Office rule: the office couldn't read this tool call. Try it again, or do the step another way." };
     return { answer: denyAnswer(event, denied.reason), denied };
   }
-  const verdict = judge(rules, call.data.tool_name, call.data.tool_input, platform);
+  const { tool_name: tool, tool_input: input, cwd } = call.data;
+  const verdict = judge(rules, cli === 'codex' ? codexToolCalls(tool, input, cwd ?? rules.workDir, platform) : claudeToolCalls(tool, input), platform);
   if (!verdict.allow) return { answer: denyAnswer(event, verdict.reason), denied: verdict };
   return { answer: event === 'PreToolUse' ? CLAUDE_ALLOW : {}, denied: null };
 }
@@ -217,7 +278,7 @@ export function noDecisionAnswer(body: unknown, reason: string): Record<string, 
 export function claudeSdkOptions(rules: OfficeRules, platform: NodeJS.Platform, onDeny: (denied: Denial, call: { tool: string; toolUseId: string; subagent: boolean }) => void): Pick<Options, 'hooks' | 'settings'> {
   const guard: HookCallbackMatcher = {
     hooks: [async (input, toolUseId) => {
-      const { answer, denied } = claudeGuard(rules, input, platform);
+      const { answer, denied } = toolGuard('claude', rules, input, platform);
       if (denied) onDeny(denied, { tool: 'tool_name' in input ? String(input.tool_name) : '', toolUseId: toolUseId ?? '', subagent: !!input.agent_id });
       return answer;
     }],
@@ -230,7 +291,7 @@ export function claudeSdkOptions(rules: OfficeRules, platform: NodeJS.Platform, 
 /** The Agent SDK's permission questions, asked only where Claude Code's own checks overrule the hook: the same rules. */
 export function claudeCanUseTool(rules: OfficeRules, platform: NodeJS.Platform = process.platform): CanUseTool {
   return async (toolName, input) => {
-    const verdict = judge(rules, toolName, input, platform);
+    const verdict = judge(rules, claudeToolCalls(toolName, input), platform);
     return verdict.allow ? { behavior: 'allow', updatedInput: input } : { behavior: 'deny', message: verdict.reason };
   };
 }

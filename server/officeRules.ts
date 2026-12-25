@@ -24,7 +24,8 @@ export interface OfficeRules {
 
 export type ToolCall =
   // An adapter that finds no command or path in a call leaves it empty: such a call is refused.
-  | { kind: 'shell'; shell: 'bash' | 'powershell'; command: string }
+  // 'windows': PowerShell, unless the agent picked bash or cmd for it, which the office isn't told (Codex).
+  | { kind: 'shell'; shell: 'bash' | 'powershell' | 'windows'; command: string }
   | { kind: 'write'; path: string }
   | { kind: 'mcp'; server: string; tool: string }
   | { kind: 'other'; name: string };
@@ -304,7 +305,7 @@ export function checkToolCalls(rules: OfficeRules, calls: ToolCall[], platform: 
 function checkCall(rules: OfficeRules, call: ToolCall, platform: NodeJS.Platform): Verdict {
   switch (call.kind) {
     case 'shell':
-      return checkShell(rules, call.command, call.shell);
+      return call.shell === 'windows' ? checkWindowsShell(rules, call.command) : checkShell(rules, call.command, call.shell);
     case 'write':
       return checkWrite(rules, call.path, platform);
     case 'mcp':
@@ -440,6 +441,24 @@ function checkShell(rules: OfficeRules, line: string, shell: 'bash' | 'powershel
   for (const command of commands) {
     const verdict = checkCommand(rules, command);
     if (!verdict.allow) return verdict;
+  }
+  return ALLOW;
+}
+
+/**
+ * A line for an unknown Windows shell: refused when PowerShell, the usual one, would run something refused, or bash or
+ * cmd surely would (`if true; then gh pr merge 5; fi`). In those two a variable counts as one word, as PowerShell has
+ * it: `git commit -m $message` is fine there, and most lines are PowerShell's. A read-only session's list of commands
+ * holds in any shell.
+ */
+function checkWindowsShell(rules: OfficeRules, line: string): Verdict {
+  const verdict = checkShell(rules, line, 'powershell');
+  if (!verdict.allow || rules.kind === 'read-only') return verdict;
+  for (const shell of ['bash', 'cmd'] as const) {
+    for (const command of splitCommands(line, shell) ?? []) {
+      const other = checkCommand(rules, { ...command, splits: command.splits.map(() => null), parts: command.parts.map(() => []) });
+      if (!other.allow) return other;
+    }
   }
   return ALLOW;
 }
