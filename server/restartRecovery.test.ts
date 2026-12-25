@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { followKeptCli, resumeNote, resumesAfterRestart, type RestartAgent } from './restartRecovery.ts';
+import { followKeptCli, resumeNote, resumesAfterRestart, sentAgain, type RestartAgent } from './restartRecovery.ts';
 
 const QA_SESSION = 'qa-session';
 const FIX_SESSION = 'fix-session';
@@ -50,6 +50,14 @@ describe('followKeptCli', () => {
   it('leaves idle CLIs and missing ones alone', () => {
     expect(followKeptCli(fixing, { busy: false, resumeId: FIX_SESSION })).toBe(false);
     expect(followKeptCli(fixing, undefined)).toBe(false);
+  });
+});
+
+describe('sentAgain', () => {
+  it("says once that a message may have been worked on, however often it's sent", () => {
+    const again = sentAgain('Rename the button.');
+    expect(again).toMatch(/^Rename the button\.\n\n\(The office restarted, so you get this message again\./);
+    expect(sentAgain(`${again}\n\nAnd make it blue.`).match(/The office restarted/g)).toHaveLength(1);
   });
 });
 

@@ -190,15 +190,12 @@ export function cliProblem(clis: CliView[], id: AgentCli): string | null {
  */
 export function nextSession(
   agent: { role: AgentRole; cli: AgentCli | ''; sessionCli: AgentCli | null },
-  defaultCli: AgentCli,
-  inTerminal: boolean,
-  resume: string | undefined,
-  keep: boolean,
+  { defaultCli, inTerminal, resume, keep }: { defaultCli: AgentCli; inTerminal: boolean; resume?: string; keep: boolean },
 ): { cli: AgentCli; resume?: string; dropped: AgentCli | null } {
   const picked = agent.role === 'ceo' ? ceoCliOf(agent.cli) : agent.cli || defaultCli;
-  const cli = !inTerminal ? 'claude' : keep && agent.sessionCli ? agent.sessionCli : picked;
-  if (resume && agent.sessionCli && agent.sessionCli !== cli) return { cli, dropped: agent.sessionCli };
-  return { cli, resume, dropped: null };
+  const cli = !inTerminal ? 'claude' : (keep && agent.sessionCli) || picked;
+  const last = agent.sessionCli ?? cli; // nobody noted whose it was: taken for this one's
+  return resume && last !== cli ? { cli, dropped: last } : { cli, resume, dropped: null };
 }
 
 /** Whose conversation an id from before the office kept that is: Codex numbers its threads with version 7 UUIDs, Claude Code's have version 4. */

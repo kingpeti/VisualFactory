@@ -12,6 +12,15 @@ const LIST_MAX = 200;
 
 const OUTSIDE = "That path is outside the floors' clones and your folder.";
 
+const inside = (file: string, folders: string[]) => folders.some((root) => contains(root, file, process.platform));
+
+/** Where an answer from `buffer` ends: not in the middle of a character, and UTF-8 has at most three continuation bytes. */
+function answerEnd(buffer: Buffer, bytesRead: number): number {
+  let end = Math.min(bytesRead, READ_BYTES);
+  if (bytesRead > READ_BYTES) while (end > READ_BYTES - 3 && (buffer[end] & 0xc0) === 0x80) end -= 1;
+  return end;
+}
+
 export interface OfficeReader {
   list(target: string): Promise<string>;
   read(target: string, offset?: number): Promise<string>;
@@ -23,7 +32,6 @@ export function officeReader(roots: () => string[]): OfficeReader {
   const resolve = async (target: string): Promise<string> => {
     const named = roots();
     const real = (await Promise.all(named.map((root) => fs.realpath(root).catch(() => null)))).filter((root) => root !== null);
-    const inside = (file: string, folders: string[]) => folders.some((root) => contains(root, file, process.platform));
     const full = path.resolve(named[0], target);
     // The path as asked for, before it is looked up: on Windows, asking for \\server\share signs in there.
     if (!inside(full, [...named, ...real])) throw new Error(OUTSIDE);
@@ -59,10 +67,8 @@ export function officeReader(roots: () => string[]): OfficeReader {
       const { size } = await handle.stat();
       const buffer = Buffer.alloc(READ_BYTES + 1);
       const { bytesRead } = await handle.read(buffer, 0, buffer.length, offset);
-      let end = Math.min(bytesRead, READ_BYTES);
+      const end = answerEnd(buffer, bytesRead);
       if (buffer.subarray(0, end).includes(0)) throw new Error(`${target} looks binary.`);
-      // Not in the middle of a character: UTF-8 has at most three continuation bytes.
-      if (bytesRead > READ_BYTES) while (end > READ_BYTES - 3 && (buffer[end] & 0xc0) === 0x80) end -= 1;
       const text = buffer.toString('utf8', 0, end);
       const next = offset + end;
       if (next < size) return `${text}\n[${size - next} more bytes: read_file with offset ${next}]`;

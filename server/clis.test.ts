@@ -412,32 +412,32 @@ describe('nextSession', () => {
   const ceo = { role: 'ceo', cli: 'codex', sessionCli: 'claude' } as const;
 
   it("runs an agent's own pick or the office's default, and the CEO's own pick only", () => {
-    expect(nextSession(worker, 'codex', true, undefined, false)).toEqual({ cli: 'codex', dropped: null });
-    expect(nextSession({ ...worker, cli: 'opencode' }, 'codex', true, undefined, false).cli).toBe('opencode');
-    expect(nextSession({ ...ceo, cli: '' }, 'codex', true, undefined, false).cli).toBe('claude');
-    expect(nextSession({ ...ceo, cli: 'opencode' }, 'codex', true, undefined, false).cli).toBe('claude');
+    expect(nextSession(worker, { defaultCli: 'codex', inTerminal: true, keep: false })).toEqual({ cli: 'codex', dropped: null });
+    expect(nextSession({ ...worker, cli: 'opencode' }, { defaultCli: 'codex', inTerminal: true, keep: false }).cli).toBe('opencode');
+    expect(nextSession({ ...ceo, cli: '' }, { defaultCli: 'codex', inTerminal: true, keep: false }).cli).toBe('claude');
+    expect(nextSession({ ...ceo, cli: 'opencode' }, { defaultCli: 'codex', inTerminal: true, keep: false }).cli).toBe('claude');
   });
 
   it('goes on with a conversation of the same coding agent, or of one nobody noted', () => {
-    expect(nextSession({ ...ceo, sessionCli: 'codex' }, 'claude', true, 'thread', false)).toEqual({ cli: 'codex', resume: 'thread', dropped: null });
-    expect(nextSession(worker, 'claude', true, 'old', false)).toEqual({ cli: 'claude', resume: 'old', dropped: null });
+    expect(nextSession({ ...ceo, sessionCli: 'codex' }, { defaultCli: 'claude', inTerminal: true, resume: 'thread', keep: false })).toEqual({ cli: 'codex', resume: 'thread', dropped: null });
+    expect(nextSession(worker, { defaultCli: 'claude', inTerminal: true, resume: 'old', keep: false })).toEqual({ cli: 'claude', resume: 'old', dropped: null });
   });
 
   it('begins a new one after a change of coding agent', () => {
-    expect(nextSession(ceo, 'claude', true, 'abc', false)).toEqual({ cli: 'codex', dropped: 'claude' });
-    expect(nextSession({ ...worker, sessionCli: 'claude' }, 'codex', true, 'abc', false)).toEqual({ cli: 'codex', dropped: 'claude' });
-    expect(nextSession(ceo, 'claude', true, undefined, false)).toEqual({ cli: 'codex', dropped: null }); // there was none to go on with
+    expect(nextSession(ceo, { defaultCli: 'claude', inTerminal: true, resume: 'abc', keep: false })).toEqual({ cli: 'codex', dropped: 'claude' });
+    expect(nextSession({ ...worker, sessionCli: 'claude' }, { defaultCli: 'codex', inTerminal: true, resume: 'abc', keep: false })).toEqual({ cli: 'codex', dropped: 'claude' });
+    expect(nextSession(ceo, { defaultCli: 'claude', inTerminal: true, keep: false })).toEqual({ cli: 'codex', dropped: null }); // there was none to go on with
   });
 
   it('keeps the coding agent of a conversation that has to go on', () => {
-    expect(nextSession({ ...worker, sessionCli: 'claude' }, 'codex', true, 'abc', true)).toEqual({ cli: 'claude', resume: 'abc', dropped: null });
-    expect(nextSession(worker, 'codex', true, undefined, true).cli).toBe('codex');
+    expect(nextSession({ ...worker, sessionCli: 'claude' }, { defaultCli: 'codex', inTerminal: true, resume: 'abc', keep: true })).toEqual({ cli: 'claude', resume: 'abc', dropped: null });
+    expect(nextSession(worker, { defaultCli: 'codex', inTerminal: true, keep: true }).cli).toBe('codex');
   });
 
   it('is Claude Code without a terminal, which goes on with its own conversations only', () => {
     for (const keep of [false, true]) {
-      expect(nextSession({ ...worker, cli: 'codex', sessionCli: 'claude' }, 'codex', false, 'abc', keep)).toEqual({ cli: 'claude', resume: 'abc', dropped: null });
-      expect(nextSession({ ...worker, sessionCli: 'codex' }, 'codex', false, 'thread', keep)).toEqual({ cli: 'claude', dropped: 'codex' });
+      expect(nextSession({ ...worker, cli: 'codex', sessionCli: 'claude' }, { defaultCli: 'codex', inTerminal: false, resume: 'abc', keep })).toEqual({ cli: 'claude', resume: 'abc', dropped: null });
+      expect(nextSession({ ...worker, sessionCli: 'codex' }, { defaultCli: 'codex', inTerminal: false, resume: 'thread', keep })).toEqual({ cli: 'claude', dropped: 'codex' });
     }
   });
 });

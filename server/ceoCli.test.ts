@@ -36,6 +36,7 @@ type Internals = {
   signedOutMidTask(agent: unknown, repo: unknown, result: SessionResult, cli: AgentCli, again: () => void): Promise<void>;
   activeAt(agent: unknown): number;
   recover(agents: unknown[], preparing: Set<unknown>): void;
+  reconcileRestart(alive: () => boolean): Promise<{ interrupted: unknown[]; preparing: Set<unknown>; requeue: Set<unknown> }>;
   reattachSession(agent: unknown, kept: object): void;
   startAgentSession(agent: unknown, repo: unknown, cwd: string, prompt: string, systemAppend: string, resume?: string, schema?: object, mode?: 'reattach'): void;
 };
@@ -67,7 +68,7 @@ async function office() {
   const started = async (begin: () => unknown) => {
     const before = startSession.mock.calls.length;
     await begin();
-    await vi.waitFor(() => expect(startSession.mock.calls).toHaveLength(before + 1));
+    await vi.waitFor(() => expect(startSession.mock.calls).toHaveLength(before + 1), 5_000); // a desk may be set up first
     const [opts, callbacks] = startSession.mock.calls[before];
     return { opts, callbacks };
   };
@@ -232,7 +233,7 @@ describe('a change of coding agent', () => {
   });
 
   it.each([
-    { told: null, resumes: { cli: 'codex', prompt: 'Rename the button.', resumeSessionId: undefined } },
+    { told: null, resumes: { cli: 'codex', prompt: expect.stringMatching(/^Rename the button\.\n\n\(The office restarted/), resumeSessionId: undefined } },
     { told: 'thread-1', resumes: { cli: 'codex', prompt: expect.stringContaining('restarted'), resumeSessionId: 'thread-1' } },
   ])("keeps the manager's message over a restart in the new one's first turn: $told", async ({ told, resumes }) => {
     const { swarm, internals, backend, started, quinn } = await ready();
@@ -263,10 +264,56 @@ describe('a change of coding agent', () => {
     if (runtime) runtime.session = null;
     quinn.status = 'stopped';
     const { opts, callbacks } = await started(() => internals.recover([quinn], new Set(cutOff === 'preparing' ? [quinn] : [])));
-    expect(opts).toMatchObject({ cli: 'codex', prompt: 'Rename the button.', resumeSessionId: undefined });
-    expect(quinn.unsaved).toBe('Rename the button.'); // for the next one
+    expect(opts).toMatchObject({ cli: 'codex', prompt: expect.stringMatching(/^Rename the button\.\n\n\(The office restarted/), resumeSessionId: undefined });
+    expect(quinn.unsaved).toBe(opts.prompt); // for the next one
     callbacks.sessionId('thread-1');
     expect(quinn.unsaved).toBeNull();
+  });
+
+  it.each(['a restart', 'a new sign-in'])("keeps every message of the new one's first turn over %s, long ones too", async (cutOff) => {
+    const { swarm, internals, backend, started, quinn } = await ready();
+    const long = 'word '.repeat(9_000).trim();
+    const { callbacks } = await started(() => swarm.message(quinn.id, long));
+    await swarm.message(quinn.id, 'And make it blue.');
+    await swarm.message(quinn.id, `Then ${long}`, 'terminal');
+    const runtime = internals.agentRt.get(quinn.id);
+    const begin = () => {
+      if (runtime) runtime.session = null;
+      if (cutOff === 'a restart') return internals.recover([Object.assign(quinn, { status: 'stopped' })], new Set());
+      Object.assign(quinn, { host: 'box' });
+      const signedOut = vi.spyOn(internals, 'signedOutMidTask').mockResolvedValue();
+      callbacks.finished({ ...DONE, ok: false, signedOut: true });
+      Object.assign(quinn, { host: 'local' });
+      signedOut.mock.calls[0][4]();
+    };
+    Object.assign(backend, { demo: false }); // the demo resumes nobody
+    const { opts } = await started(begin);
+    expect(opts.prompt.startsWith(`${long}\n\nAnd make it blue.\n\nThen ${long}`)).toBe(true);
+  });
+
+  it('sets a desk up again that a restart left half made, before a session starts there', async () => {
+    const { internals, backend, started, quinn } = await ready();
+    Object.assign(backend, { demo: false, issueState: async () => 'OPEN' });
+    Object.assign(quinn, { status: 'preparing', unsaved: 'Rename the button.' });
+    const { interrupted, preparing, requeue } = await internals.reconcileRestart(() => false);
+    expect({ interrupted, requeue: [...requeue] }).toEqual({ interrupted: [quinn], requeue: [] });
+    const prepareDesk = vi.spyOn(backend.machines, 'prepareDesk').mockResolvedValue('/demo/desk');
+    const { opts } = await started(() => internals.recover([quinn], preparing));
+    expect(prepareDesk).toHaveBeenCalledOnce();
+    expect(opts.prompt).toContain('Rename the button.');
+    expect(internals.agentRt.get(quinn.id)).toMatchObject({ halfDesk: false });
+  });
+
+  it.each([
+    { cutOff: 'waiting to sign in again in the middle of a task', needsSignIn: true, sessionId: 'claude-1', back: false },
+    { cutOff: 'waiting to sign in for a new task', needsSignIn: true, sessionId: null, back: true },
+    { cutOff: 'being given a new desk', needsSignIn: false, sessionId: 'claude-1', back: true },
+  ])('after a restart puts work back in line that had no session yet: $cutOff', async ({ needsSignIn, sessionId, back }) => {
+    const { internals, backend, quinn } = await ready();
+    Object.assign(backend, { demo: false, issueState: async () => 'OPEN' });
+    Object.assign(quinn, { host: 'box', status: 'preparing', needsSignIn, sessionId });
+    const { preparing, requeue } = await internals.reconcileRestart(() => false);
+    expect([preparing.has(quinn), requeue.has(quinn)]).toEqual([back, back]);
   });
 
   it("goes on with the manager's message after a sign-in, when a restart left no conversation", async () => {
@@ -280,7 +327,7 @@ describe('a change of coding agent', () => {
     const runtime = internals.agentRt.get(quinn.id);
     if (runtime) runtime.session = null; // as signedOutMidTask leaves it
     const { opts } = await started(() => signedOut.mock.calls[0][4]());
-    expect(opts).toMatchObject({ cli: 'codex', prompt: 'Rename the button.' });
+    expect(opts).toMatchObject({ cli: 'codex', prompt: expect.stringMatching(/^Rename the button\.\n\n\(The office restarted/) });
   });
 
   it("knows whose conversation an older PR's author had", async () => {

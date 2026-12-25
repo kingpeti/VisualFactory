@@ -6,7 +6,7 @@ export interface RestartAgent {
   status: string;
   task: 'issue' | 'qa' | 'fix' | null;
   sessionId: string | null;
-  /** The manager's message no conversation that can be resumed has yet (PersistedAgent.unsaved). */
+  /** What the manager wrote, for as long as no conversation that can be resumed has received it (PersistedAgent.unsaved). */
   unsaved?: string | null;
   branch: string | null;
   issueNumber: number | null;
@@ -33,6 +33,13 @@ export function followKeptCli(a: RestartAgent, cli: KeptCli | undefined): boolea
  */
 export function resumesAfterRestart(a: RestartAgent, preparing: boolean, demo: boolean): boolean {
   return !demo && a.task !== 'qa' && !!a.branch && (!!a.unsaved || (!preparing && !!a.sessionId));
+}
+
+const SENT_AGAIN = '\n\n(The office restarted, so you get this message again. It may be started or done already: look at your branch, worktree and pull request first. Uncommitted changes in your worktree are yours to finish.)';
+
+/** The manager's message for a conversation that begins over with it: an earlier one may have worked on it. */
+export function sentAgain(text: string): string {
+  return text.replace(SENT_AGAIN, '') + SENT_AGAIN;
 }
 
 /** What a resumed agent is told: the job it was on, not just "carry on". */

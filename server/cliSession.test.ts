@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WebSocket } from 'ws';
 import type { SessionCallbacks, SessionOptions } from './agentRunner.ts';
@@ -49,6 +50,9 @@ vi.mock('./ptyClient.ts', () => {
     },
   };
 });
+
+/** Stopping a Codex session would archive its thread in the Codex of whoever runs this. */
+vi.mock('./clis.ts', async (original) => ({ ...(await original<typeof import('./clis.ts')>()), codexThread: async () => undefined }));
 
 const hookBody = (event: 'PreToolUse' | 'PreSkillShellCommand', command: string) => ({ hook_event_name: event, tool_name: 'Bash', tool_use_id: 'call-1', tool_input: { command } });
 const decisionOn = (token: string, command: string, event: 'PreToolUse' | 'PreSkillShellCommand' = 'PreToolUse') =>
@@ -253,6 +257,18 @@ describe('a Claude Code session in a terminal', () => {
     handle.stop();
   });
 
+  it('is saved with the conversation it went over to, after a /clear', async () => {
+    const terminal = new AgentTerminal();
+    keeper.kept = [keptCli({ ...kept('issue'), busy: true })];
+    await reconnectClis(() => terminal);
+    const cb = callbacks();
+    const handle = start(terminal, cb, { reattach: true, resumeSessionId: 'session-1' });
+    handleHook('kept', { hook_event_name: 'UserPromptSubmit', prompt: 'go on', session_id: 'session-2', transcript_path: fileURLToPath(import.meta.url) });
+    expect(cb.sessionId).toHaveBeenLastCalledWith('session-2');
+    expect(keeper.adoptedMeta).toMatchObject({ resumeId: 'session-2' });
+    handle.stop();
+  });
+
   it('gives way to a fresh one for a task of another kind, whose environment it lacks', async () => {
     const terminal = new AgentTerminal();
     keeper.kept = [keptCli(kept('issue'))];
@@ -315,7 +331,7 @@ describe('a Claude Code session in a terminal', () => {
   });
 
   it("in its first turn is heard when that ends, not when one of Codex's side threads does", async () => {
-    const first = start(new AgentTerminal(), callbacks(), { cli: 'codex', prompt: 'Rename the button.' });
+    const first = start(new AgentTerminal(), callbacks(), { prompt: 'Rename the button.' });
     const { opening } = keeper.started[0].meta as { opening?: string };
     expect(opening).toBe('Rename the button.');
     first.stop();

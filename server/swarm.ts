@@ -27,7 +27,7 @@ import { orphanedQa } from './qaOrphans.ts';
 import { catchUp, failedRunId, logTail, noChangeReason, PR_LIMITS_VERSION, QA_STOPPED, unpushedFix } from './prOwnership.ts';
 import { conflictFixInstructions, MAX_QA_ROUNDS, qaGate, qaOutcome, type PreQa, type QaNext } from './qaOutcome.ts';
 import { linkedIssuesText, qaInstructions } from './qaPrompt.ts';
-import { followKeptCli, resumeNote, resumesAfterRestart } from './restartRecovery.ts';
+import { followKeptCli, resumeNote, resumesAfterRestart, sentAgain } from './restartRecovery.ts';
 import { reconcileStep, restartMessage, sessionStart, workState, type ReconcileStep, type RestartCounts, type WorkState } from './reconcile.ts';
 import { diagnose, finding, forget, NUDGE_WAIT_MS, nudgeText, QUIET_MS, triage, unclosedIssues, type Problem, type Remedy, type WatchAgent, type WatchMemory } from './watchdog.ts';
 import { sendBackPatch } from './sendBack.ts';
@@ -197,6 +197,9 @@ interface QaRecord extends Omit<QaView, 'ceoLooking'> {
   escalated: boolean; // needs-human and the manager has been told; cleared when it leaves needs-human
 }
 
+/** Their task's session never started. One held for a sign-in in the middle of a task has its id (beginTask clears the last task's). */
+const neverStarted = (agent: PersistedAgent) => agent.status === 'preparing' && !(agent.needsSignIn && agent.sessionId);
+
 /** The session a developer's next fix goes on with: their latest, if they have one. */
 const devSession = (dev: PersistedAgent | null | undefined, rec: Pick<QaRecord, 'devSessionId' | 'devSessionCli'>) =>
   dev?.sessionId ? { devSessionId: dev.sessionId, devSessionCli: dev.sessionCli } : { devSessionId: rec.devSessionId, devSessionCli: rec.devSessionCli };
@@ -268,6 +271,7 @@ interface AgentRuntime {
   shots: Shot[]; // every screenshot of the current session (QA evidence)
   terminal: AgentTerminal | null; // their terminal, once they've run in the terminal runtime
   qaResume?: { cwd: string; systemAppend: string } | null; // the QA run's one resume for a missing report, until used
+  halfDesk?: boolean; // the office stopped while their desk was being set up: that is done again before a session starts there
   ran?: { cli: AgentCli; saved: boolean }; // their latest session: its coding agent, and whether sessionId is its own yet (Codex says at a turn's end)
 }
 
@@ -402,6 +406,8 @@ class SignInNeeded extends Error {
 interface SignIn {
   cli: BoxCliId;
   held: (() => void) | null;
+  /** The held task goes on with this one's conversation, whatever they pick meanwhile. */
+  goesOnWith: BoxCliId | null;
   run: BoxSignIn | null;
   starting: boolean;
   poll: NodeJS.Timeout | null;
@@ -1022,7 +1028,7 @@ export class Swarm {
             // One being set up again for the manager's message is set up once more with it.
             deskExists: a.host === 'box' || (a.status === 'preparing' && !!a.unsaved) || this.backend.deskExists(this.deskOf(a, repo)),
             cliAlive: alive(a),
-            resumable: resumesAfterRestart(a, a.status === 'preparing', this.backend.demo),
+            resumable: resumesAfterRestart(a, neverStarted(a), this.backend.demo),
           }),
         );
       }),
@@ -1036,7 +1042,9 @@ export class Swarm {
         out.carryOn.push(a);
         continue;
       }
-      if (a.status === 'preparing') out.preparing.add(a);
+      if (neverStarted(a)) out.preparing.add(a);
+      const rt = this.agentRt.get(a.id);
+      if (rt && a.status === 'preparing' && a.host !== 'box') rt.halfDesk = true;
       a.status = 'stopped';
       a.lastError = 'The swarm server restarted while this agent was working.';
       out.interrupted.push(a);
@@ -1074,7 +1082,7 @@ export class Swarm {
       if (this.slotsFull()) continue; // stays 'stopped'; the manager can resume it later
       counts.resumed++;
       // What the manager wrote, if no conversation that can be resumed has it yet.
-      void this.message(a.id, a.unsaved ?? resumeNote(a, fix), a.unsaved ? 'manager' : 'office').catch((err) => console.warn(`could not resume ${a.name}`, err));
+      void (a.unsaved ? this.sendAgain(a, a.unsaved) : this.message(a.id, resumeNote(a, fix), 'office')).catch((err) => console.warn(`could not resume ${a.name}`, err));
     }
   }
 
@@ -2290,13 +2298,7 @@ export class Swarm {
     this.appendLog(a, [{ kind: 'system', text: `■ Stopped: ${why}.` }]);
     this.emitAgent(a);
     this.agentRt.get(a.id)?.session?.stop(); // no session yet (preparing): prepare() gives up and clears it
-    const sign = this.signIns.get(a.id);
-    if (sign?.held) {
-      // Waiting for their sign-in: there's no session to end, so it's given up now.
-      const { held } = sign;
-      sign.held = null;
-      held();
-    }
+    this.giveUpHeld(a); // waiting for their sign-in: there's no session to end
   }
 
   /** Clear the desk of an agent whose work closed, as ↺ Clear desk does. */
@@ -2584,11 +2586,13 @@ export class Swarm {
    * A cloud agent's CLI has no login in their Box (a new Box, or one that expired): they're marked as needing a sign-in
    * and take no work, the task they were starting (if any) waits, and the CLI's own sign-in starts in their terminal.
    */
-  private holdForSignIn(a: PersistedAgent, cli: BoxCliId, task: (() => void) | null, expired = false) {
+  private holdForSignIn(a: PersistedAgent, cli: BoxCliId, task: (() => void) | null, { expired = false, goesOn = false } = {}) {
     if (!this.state.agents.includes(a) || a.host !== 'box') return;
+    if (task && !goesOn && (a.cli || this.state.settings.defaultCli) !== cli) return task(); // another one was picked meanwhile: the task begins with that
     const s = this.signInOf(a, cli);
     const label = cliLabel(cli);
     if (task) {
+      s.goesOnWith = goesOn ? cli : null;
       a.status = 'preparing';
       const run = this.runOf(a);
       const prRun = this.prRunOf(a);
@@ -2617,7 +2621,7 @@ export class Swarm {
   private signInOf(a: PersistedAgent, cli: BoxCliId): SignIn {
     let s = this.signIns.get(a.id);
     if (!s) {
-      s = { cli, held: null, run: null, starting: false, poll: null };
+      s = { cli, held: null, goesOnWith: null, run: null, starting: false, poll: null };
       this.signIns.set(a.id, s);
     } else if (s.cli !== cli) {
       s.run?.stop();
@@ -2636,18 +2640,38 @@ export class Swarm {
     s.run?.stop();
   }
 
+  /** The coding agent to sign in: the one a held task's conversation is with, else their pick. */
+  private signInCli(a: PersistedAgent): AgentCli {
+    const sign = this.signIns.get(a.id);
+    return (sign?.held && sign.goesOnWith) || a.cli || this.state.settings.defaultCli;
+  }
+
+  /** At a task that waits for no sign-in: one in their terminal would end the CLI there. Their next session's check asks for it. */
+  private atWork(a: PersistedAgent) {
+    return BUSY.includes(a.status) && !this.signIns.get(a.id)?.held;
+  }
+
+  /** The task that waits for their sign-in is given up: from here on it's their pick that has to be signed in. */
+  private giveUpHeld(a: PersistedAgent) {
+    const sign = this.signIns.get(a.id);
+    const held = sign?.held;
+    if (!sign || !held) return;
+    sign.held = null;
+    held();
+    void this.checkSignIn(a, true);
+  }
+
   /** Start the CLI's own sign-in in their terminal, unless it's running already. */
   private async startSignIn(a: PersistedAgent) {
-    // A held task's conversation may be another coding agent's than their pick: that one is needed first.
-    const cli = this.signIns.get(a.id)?.cli ?? (a.cli || this.state.settings.defaultCli);
+    const cli = this.signInCli(a);
     const api = this.cloud.boxApi();
-    if (!a.needsSignIn || a.host !== 'box' || cli === 'opencode' || !api) return;
+    if (!a.needsSignIn || a.host !== 'box' || cli === 'opencode' || !api || this.atWork(a)) return;
     const s = this.signInOf(a, cli);
     if (s.run || s.starting) return;
     s.starting = true;
     try {
       const boxId = await this.boxMachines.ensure(this.machineOf(a), (text) => this.appendLog(a, [{ kind: 'system', text: `☁ ${text}` }]));
-      if (!a.needsSignIn || this.signIns.get(a.id) !== s || s.cli !== cli || !this.state.agents.includes(a)) return;
+      if (!a.needsSignIn || this.signIns.get(a.id) !== s || s.cli !== cli || !this.state.agents.includes(a) || this.atWork(a)) return;
       s.run = this.backend.cloud.signIn({ api, boxId, cli, term: this.terminalFor(a), agentId: a.id }, (code) => void this.signInEnded(a, s, code));
       this.emitAgent(a); // their terminal is there to open now
       this.pollSignIn(a, s);
@@ -2655,6 +2679,7 @@ export class Swarm {
       this.appendLog(a, [{ kind: 'error', text: `✗ Couldn't start signing in: ${redact(oneLine(err), this.secrets())}` }]);
     } finally {
       s.starting = false;
+      if (this.signIns.get(a.id) === s && s.cli !== cli) void this.startSignIn(a); // another one is needed since
     }
   }
 
@@ -2713,19 +2738,19 @@ export class Swarm {
    * change. `fresh`: their CLI changed, so a sign-in for the old one stops.
    */
   private async checkSignIn(a: PersistedAgent, fresh = false) {
-    const cli = a.cli || this.state.settings.defaultCli;
+    const cli = this.signInCli(a);
     if (a.host !== 'box' || a.role === 'ceo' || !this.cloud.boxApi()) return;
-    if (fresh) {
-      const s = this.signIns.get(a.id);
-      s?.run?.stop();
-      if (s) s.run = null;
+    const s = this.signIns.get(a.id);
+    if (fresh && s && s.cli !== cli) {
+      s.run?.stop();
+      s.run = null;
     }
     if (cli === 'opencode') return this.signedIn(a);
     const creds = await this.cloud.credentials(cli).catch(() => null);
     const ok = !creds ? null : creds.ownLogin ? await this.boxMachines.signedIn(this.machineOf(a), cli).catch(() => null) : true;
-    if (!this.state.agents.includes(a) || a.host !== 'box') return;
+    if (!this.state.agents.includes(a) || a.host !== 'box' || cli !== this.signInCli(a)) return;
     if (ok === true) this.signedIn(a);
-    else if (ok === false) this.holdForSignIn(a, cli, null);
+    else if (ok === false && !this.atWork(a)) this.holdForSignIn(a, cli, null);
   }
 
   /** POST /api/agents/:id/sign-in: start a cloud agent's sign-in (over) in their terminal: it ended, went stale or never started. */
@@ -2861,10 +2886,7 @@ export class Swarm {
     a.status = 'stopped';
     a.lastError = 'Stopped by manager';
     this.appendLog(a, [{ kind: 'manager', text: '■ Manager stopped this session.' }]);
-    const sign = this.signIns.get(id);
-    const held = sign?.held;
-    if (sign) sign.held = null;
-    held?.(); // the task waiting for their sign-in is given up
+    this.giveUpHeld(a);
     this.agentRt.get(id)?.session?.stop();
     this.emitAgent(a);
     this.save();
@@ -2958,7 +2980,7 @@ export class Swarm {
     const inTerminal = agent.host === 'box' || (this.state.settings.runtime === 'terminal' && this.backend.terminals);
     // One that can't start here any more (an OpenCode 1) would refuse to carry on: they begin again with their own.
     const goesOn = mode === 'carry-on' && !!resume && !!agent.sessionCli && (agent.host === 'box' || !this.cliTrouble(agent.sessionCli));
-    const { cli, resume: resumeSessionId, dropped } = nextSession(agent, this.state.settings.defaultCli, inTerminal, resume, goesOn || mode === 'typed' || mode === 'reattach');
+    const { cli, resume: resumeSessionId, dropped } = nextSession(agent, { defaultCli: this.state.settings.defaultCli, inTerminal, resume, keep: goesOn || mode === 'typed' || mode === 'reattach' });
     if (!inTerminal) return { dropped, how: { resumeSessionId } };
     const what = agent.role === 'ceo' ? agent.issueTitle : agent.task === 'qa' ? `QA · PR #${agent.prNumber}` : agent.task === 'fix' ? `fixing PR #${agent.prNumber}` : agent.issueNumber ? `#${agent.issueNumber} ${agent.issueTitle ?? ''}` : null;
     return { dropped, how: { terminal: this.terminalFor(agent), cli, label: `${agent.name}${what ? ` · ${what}` : ''}`.slice(0, 80).trim(), resumeSessionId } };
@@ -3158,6 +3180,7 @@ export class Swarm {
           },
         });
         this.deskAlerts.delete(a.id);
+        if (rt) rt.halfDesk = false;
         const head = base.head && (await this.machinesFor(a).head(this.machineOf(a), repo.fullName));
         if (!this.underWay(a, run)) return null;
         if (head !== base.head) throw new Error(`the desk is at commit ${head?.slice(0, 7)} instead of ${base.head?.slice(0, 7)}: the PR moved meanwhile`);
@@ -3336,11 +3359,13 @@ export class Swarm {
           if (!stillOn()) return letGo();
           const linked = await this.boxMachines.linkRepos(this.machineOf(a), this.linkedRepos(repo).map((r) => r.fullName), note).catch(() => []);
           if (!stillOn()) return letGo();
+          // Another coding agent was picked meanwhile: this one's credentials and sign-in check aren't theirs.
+          if ((this.sessionRuntime(a, resumeSessionId, mode).how.cli ?? 'claude') !== cli) return this.startAgentSession(a, repo, cwd, prompt, systemAppend, resumeSessionId, outputSchema, mode);
           this.launchSession(a, repo, cwd, prompt, systemAppend, resumeSessionId, outputSchema, mode, box, linked);
         })
         .catch((err) => {
           if (!stillOn()) return letGo();
-          if (err instanceof SignInNeeded) return this.holdForSignIn(a, err.cli, () => this.startAgentSession(a, repo, cwd, prompt, systemAppend, resumeSessionId, outputSchema, mode));
+          if (err instanceof SignInNeeded) return this.holdForSignIn(a, err.cli, () => this.startAgentSession(a, repo, cwd, prompt, systemAppend, resumeSessionId, outputSchema, mode), { goesOn: mode === 'carry-on' && a.sessionCli === err.cli });
           const why = redact(oneLine(err), this.secrets());
           this.appendLog(a, [{ kind: 'error', text: `✗ ${why}` }]);
           void this.onFinished(a, repo, { ok: false, text: '', costUsd: 0, turns: 0, errors: [why] });
@@ -3366,7 +3391,7 @@ export class Swarm {
     if (!rt || !this.state.agents.includes(a)) return; // let go meanwhile
     // A session started in a folder that's gone dies at once (Windows exit 267): set the desk up again first. (A Box's
     // desk is taken to be there: looking would wake it.)
-    if (a.host !== 'box' && sessionStart(this.backend.deskExists(cwd), mode === 'typed' || mode === 'reattach' ? mode : null) === 'prepare') {
+    if (a.host !== 'box' && sessionStart(!rt.halfDesk && this.backend.deskExists(cwd), mode === 'typed' || mode === 'reattach' ? mode : null) === 'prepare') {
       const machine = a.machine;
       // An agent who moved to their machine meanwhile can't resume a session from their old desk (machineOf).
       void this.restoreDesk(a, repo).then((dir) => dir && this.startAgentSession(a, repo, dir, prompt, systemAppend, a.machine === machine ? resumeSessionId : undefined, outputSchema, mode));
@@ -3380,7 +3405,7 @@ export class Swarm {
     this.noteFreshSession(a, dropped, how.cli);
     const ran = { cli: how.cli ?? 'claude', saved: !!how.resumeSessionId };
     rt.ran = ran;
-    if (ran.saved && mode !== 'reattach') a.unsaved = null; // it's in the conversation a restart resumes
+    if (ran.saved) a.unsaved = null; // it's in the conversation a restart resumes
     const linkedDirs = linked ?? (a.host === 'box' ? [] : this.linkedRepos(repo).map((linkedRepo) => this.backend.mainDir(linkedRepo.fullName)));
     const machineEnv = this.machineEnv(a);
     this.emitAgent(a);
@@ -3459,9 +3484,9 @@ export class Swarm {
           // conversation if it has one to resume yet.
           const again = () => {
             if (ran.saved && a.sessionId) return this.startAgentSession(a, repo, cwd, SIGNED_IN_AGAIN, systemAppend, a.sessionId, outputSchema, 'carry-on');
-            if (mode !== 'reattach') return this.startAgentSession(a, repo, cwd, prompt, systemAppend, resumeSessionId, outputSchema, mode);
+            if (mode !== 'reattach') return this.startAgentSession(a, repo, cwd, a.unsaved ?? prompt, systemAppend, resumeSessionId, outputSchema, mode);
             a.status = 'idle'; // followed after a restart, which knows no prompt but the manager's message
-            if (a.unsaved) return void this.message(a.id, a.unsaved).catch((err) => console.warn(`could not resume ${a.name}`, err));
+            if (a.unsaved) return void this.sendAgain(a, a.unsaved).catch((err) => console.warn(`could not resume ${a.name}`, err));
             this.requeue(a, 'signed in again, with no conversation to go on with');
           };
           if (a.host === 'box' && result.signedOut) void this.signedOutMidTask(a, repo, result, how.cli ?? 'claude', again);
@@ -3498,7 +3523,7 @@ export class Swarm {
     a.costUsd += result.costUsd;
     a.turns += result.turns;
     recordCost(this.state.ops, repo.id, result.costUsd, Date.now());
-    this.holdForSignIn(a, cli, again, true);
+    this.holdForSignIn(a, cli, again, { expired: true, goesOn: !!a.sessionId && a.sessionCli === cli });
   }
 
   private async onFinished(a: PersistedAgent, repo: PersistedRepo, result: SessionResult, followUp = false) {
@@ -4200,6 +4225,12 @@ export class Swarm {
     }
   }
 
+  /** The manager's message no conversation that can be resumed has: a new one begins with it. */
+  private sendAgain(a: PersistedAgent, text: string) {
+    a.unsaved = sentAgain(text);
+    return this.message(a.id, a.unsaved);
+  }
+
   /** A message for an agent: sent into their running session, or a follow-up that resumes it. terminal: the manager typed it at their CLI's prompt, where it's already running; office: the office's own, to go on with assigned work. */
   async message(id: string, text: string, from: 'manager' | 'terminal' | 'office' = 'manager') {
     const typed = from === 'terminal';
@@ -4207,19 +4238,22 @@ export class Swarm {
     if (a.role === 'ceo') return this.messageCeo(text);
     const repo = this.repo(a.repoId);
     // Typed at the CLI's prompt, it's already there whatever its length: only an empty one is nothing to log.
-    if (!typed) checkMessage(id, text);
+    if (!typed && text !== a.unsaved) checkMessage(id, text); // one sent again was checked, and may be several by now
     else if (!text.trim()) throw new HttpError(400, 'Empty message');
     text = text.trim();
     const rt = this.agentRt.get(id)!;
     if (rt.session) {
       if (!typed) rt.session.send(text);
+      if (a.unsaved && from !== 'office') a.unsaved += `\n\n${text}`; // the same conversation has it, which can't be resumed yet
       this.appendLog(a, [{ kind: 'manager', text: `▶ Manager: ${text}` }]);
       return;
     }
     if (BUSY.includes(a.status)) throw new HttpError(409, `${a.name} is still setting up; try again in a moment`);
-    // Typed at a CLI whose conversation has no id yet: sessionId is an earlier one's, which that CLI isn't in.
     // A manager's message that no conversation has yet can begin one.
-    if (!(a.sessionId || (a.unsaved && from === 'manager')) || !a.branch || a.task === 'qa' || (typed && rt.ran && !rt.ran.saved)) throw new HttpError(409, `${a.name} has no session to continue. Give them an issue or a PR to test instead.`);
+    const goesOn = !!a.sessionId || (from === 'manager' && !!a.unsaved);
+    // Typed at a CLI whose conversation has no id yet: sessionId is an earlier one's, which that CLI isn't in.
+    const elsewhere = typed && rt.ran?.saved === false;
+    if (!goesOn || elsewhere || !a.branch || a.task === 'qa') throw new HttpError(409, `${a.name} has no session to continue. Give them an issue or a PR to test instead.`);
     this.ensureSlot();
     this.appendLog(a, [{ kind: 'manager', text: `▶ Manager: ${text}` }]);
     const cwd = this.deskOf(a, repo);
@@ -5334,7 +5368,7 @@ export class Swarm {
   private async restoreDesk(a: PersistedAgent, repo: PersistedRepo): Promise<string | null> {
     const run = this.nextRun(a);
     a.status = 'preparing';
-    this.appendLog(a, [{ kind: 'system', text: 'Their desk folder is gone, so it is set up again first.' }]);
+    this.appendLog(a, [{ kind: 'system', text: this.agentRt.get(a.id)?.halfDesk ? 'The office stopped while their desk was being set up, so that is done again first.' : 'Their desk folder is gone, so it is set up again first.' }]);
     this.emitAgent(a);
     const rec = a.task === 'qa' ? this.state.qa.find((record) => record.repoId === repo.id && record.prNumber === a.prNumber && record.status === 'testing' && record.qaAgentId === a.id) : undefined;
     const job: PrepJob | undefined = rec && { rec, task: 'qa', queuedAt: rec.updatedAt };

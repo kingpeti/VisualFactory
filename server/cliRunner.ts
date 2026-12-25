@@ -536,6 +536,20 @@ export function promptFile(role: AgentRole, cwd: string, sessionDir: string, pat
   return role === 'ceo' ? pathApi.join(cwd, `task-${crypto.randomUUID()}.md`) : pathApi.join(sessionDir, 'task.md');
 }
 
+function dropTaskFiles(folder: string) {
+  for (const name of fs.readdirSync(folder).filter((entry) => CEO_TASK_FILE.test(entry))) quietly(() => fs.rmSync(path.join(folder, name)));
+}
+
+/**
+ * Before Codex starts: it won't resume a thread the office archived (see codexThread), so that is unarchived; and the
+ * flags that switch the manager's own MCP servers off, for the CEO.
+ */
+async function readyCodex(command: { file: string; args: string[] }, opts: SessionOptions): Promise<string[]> {
+  const unarchived = opts.resumeSessionId ? codexThread('unarchive', opts.resumeSessionId) : undefined;
+  const [serversOff] = await Promise.all([opts.role === 'ceo' ? codexServersOff(command, opts.cwd) : [], unarchived]);
+  return serversOff;
+}
+
 export function startCliSession(opts: SessionOptions, callbacks: SessionCallbacks): SessionHandle {
   const term = opts.terminal!;
   // A follow-up to the session a CLI is still waiting in picks that CLI up again, and so does an office that restarted
@@ -735,6 +749,10 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
       const id = resumableSession(b, inBox ? () => b.transcript_exists === true : fs.existsSync);
       if (id) {
         kept = id;
+        if (live && live.resumeId !== id) {
+          live.resumeId = id; // /clear and /resume change it
+          remember(live);
+        }
         cb.sessionId(id);
       }
     }
@@ -942,7 +960,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
       writeHelpers();
       fs.mkdirSync(dir, { recursive: true });
       // A session the office closed on (or that died with it) left its long prompt behind, where the CEO would find it.
-      if (opts.role === 'ceo') for (const name of fs.readdirSync(opts.cwd)) if (CEO_TASK_FILE.test(name)) quietly(() => fs.rmSync(path.join(opts.cwd, name)));
+      if (opts.role === 'ceo') dropTaskFiles(opts.cwd);
     }
     const boxHook = `node ${BOX_BIN}/hook.cjs ${events}`;
     // Only the office's own copy: an older Claude Code stops at an event it doesn't know.
@@ -1127,16 +1145,11 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
   };
 
   if (box) void beginInBox(box);
-  // Codex won't resume a thread the office archived (see codexThread): it's unarchived first.
   else if (cli === 'codex' && cmd && (opts.role === 'ceo' || opts.resumeSessionId)) {
-    const unarchived = opts.resumeSessionId ? codexThread('unarchive', opts.resumeSessionId) : undefined;
-    void Promise.all([opts.role === 'ceo' ? codexServersOff(cmd, opts.cwd) : [], unarchived]).then(
-      ([serversOff]) => begin(serversOff),
-      (error: Error) => {
-        finish({ ok: false, text: '', errors: [`Could not start the CEO on your Codex: ${clip(error.message, 240)}`] });
-        begin(); // which only tidies up after a session that is over
-      },
-    );
+    void readyCodex(cmd, opts).then(begin, (error: Error) => {
+      finish({ ok: false, text: '', errors: [`Could not start the CEO on your Codex: ${clip(error.message, 240)}`] });
+      begin(); // which only tidies up after a session that is over
+    });
   }
   // The office looked at its version when it started; another one may be installed since.
   else if (cli === 'opencode' && cmd) {
