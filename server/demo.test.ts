@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { SessionCallbacks, SessionOptions } from './agentRunner.ts';
 import { createDemoBackend, demoDeniedPush, demoGrow, demoPastWeek, demoShrink, demoTeam, demoUsage, fixPromptPull, qaPromptChecks, type DemoFloor } from './demo.ts';
 import { guardMessage } from './gitGuard.ts';
 import { KEEP_MS, opsView, startOfDay } from './metrics.ts';
 import { checkToolCalls, denialLine, sessionRules } from './officeRules.ts';
 import { qaInstructions } from './qaPrompt.ts';
 import { Swarm } from './swarm.ts';
+import { AgentTerminal } from './terminal.ts';
 
 describe('the demo office', () => {
   afterEach(() => {
@@ -144,6 +146,19 @@ describe("the demo CEO's team sizes", () => {
     expect(demoShrink(floor({ size: 5, free: 3 }, { issuesReadyToStart: 1 }))).toBeNull();
     expect(demoShrink(floor({ size: 5, free: 3 }, { prsAwaitingQa: 1 }))).toBeNull();
     expect(demoShrink(floor({ size: 5, free: 3, pendingLetGos: 2 }))).toBeNull(); // already on their way out
+  });
+});
+
+describe("a demo agent's coding agent", () => {
+  it('says how its calls are checked when it is a Codex on this computer', () => {
+    const said = (options: Partial<SessionOptions>) => {
+      const log = vi.fn();
+      const callbacks: SessionCallbacks = { log, tool: vi.fn(), sessionId: vi.fn(), browserUrl: vi.fn(), screenshot: vi.fn(), finished: vi.fn() };
+      createDemoBackend().startSession({ cwd: '/demo', prompt: 'go', systemAppend: '', model: '', effort: 'low', browserTesting: false, additionalDirectories: [], role: 'agent', terminal: new AgentTerminal(), ...options }, callbacks).stop();
+      return log.mock.calls.flat(2).filter(({ text }: { text: string }) => text.includes('Office rules')).length;
+    };
+    expect(said({ cli: 'codex' })).toBe(1);
+    expect(said({ cli: 'claude' })).toBe(0);
   });
 });
 

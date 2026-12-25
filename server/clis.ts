@@ -166,6 +166,16 @@ export function openCodeVersionProblem(line: string | null): string | null {
   return `OpenCode ${version.join('.')} is too old: cubefarm needs OpenCode 2, ${OPENCODE_MIN_VERSION} or later. Run ${install}.`;
 }
 
+/** The first Codex that says how it runs the office's hooks (codexHookTrust). */
+const CODEX_MIN_VERSION = '0.130.0';
+
+/** Why the office won't run a Codex with this version line; null when it will. One it can't read is asked as it starts. */
+export function codexVersionProblem(line: string | null): string | null {
+  const version = line === null ? null : parseVersion(line);
+  if (!version || versionAtLeast(line, CODEX_MIN_VERSION)) return null;
+  return `Codex ${version.join('.')} is too old for the office to check its tool calls: cubefarm needs ${CODEX_MIN_VERSION} or later. Run npm install -g @openai/codex@latest.`;
+}
+
 /** The same for the OpenCode that is on this computer now. */
 export const checkOpenCodeVersion = async (command: Command, exec = run) => openCodeVersionProblem(await versionLine(command, exec));
 
@@ -175,7 +185,7 @@ export async function detectClis(): Promise<CliView[]> {
     CLIS.map(async ({ id, label, integrated }) => {
       const command = commandFor(id);
       const version = command && (await versionLine(command, run));
-      const problem = command && id === 'opencode' ? openCodeVersionProblem(version) : null;
+      const problem = !command ? null : id === 'opencode' ? openCodeVersionProblem(version) : id === 'codex' ? codexVersionProblem(version) : null;
       return { id, label, installed: !!command, version, integrated, ...(problem && { problem: `${problem} Then restart the office.` }) }; // it looks only once
     }),
   );
@@ -710,21 +720,24 @@ if (event.type === 'agent-turn-complete') {
 `;
 
 /**
- * Codex's hook program: passes what Codex tells a hook on to the office, and a refusal of a tool call back. Codex takes
+ * Codex's hook program: passes what Codex tells a hook on to the office, and a refusal of a tool call or prompt back. Codex takes
  * {} for a yes and fails a hook that says "allow". Without an answer (the terminal keeper gives {} for a call it held too
- * long for an office that is away) only what the rules could refuse is refused, so that agents work on through a restart.
+ * long for an office that is away) only what the rules might refuse is refused: guarded commands, every gh and MCP call,
+ * and a patch that leaves the folder it runs in. Agents work on through a restart with the rest.
  * It always exits with 0: Codex ignores a refusal that comes with another code. What it prints is ASCII, since Windows
  * PowerShell runs it and may read other characters wrong.
  */
 export const CODEX_HOOK_SOURCE = `// cubefarm: Codex's hooks. Tells the office what Codex does, and Codex which tool calls the office refuses.
-const GUARDED = new RegExp(${JSON.stringify(GUARDED_COMMAND_SOURCE)}, 'i');
+const GUARDED = new RegExp(${JSON.stringify(String.raw`${GUARDED_COMMAND_SOURCE}|\bgh\b`)}, 'i');
 ${String.raw`const url = process.env.CUBEFARM_HOOK_URL;
 const kind = process.env.CUBEFARM_RULES;
+const OUTSIDE = /^[ \t]*\*\*\* (?:(?:Add|Update|Delete) File|Move to): *(?:[\\/~]|[A-Za-z]:|.*\.\.)/m;
 const chunks = [];
 const refuse = (reason) => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } });
 const risky = ({ tool_name: tool, tool_input: input }) => {
   if (kind === 'read-only' || kind === 'ceo' || typeof tool !== 'string' || tool.startsWith('mcp__')) return true;
-  return tool === 'Bash' && (typeof input?.command !== 'string' || GUARDED.test(input.command));
+  if (tool !== 'Bash' && tool !== 'apply_patch') return false;
+  return typeof input?.command !== 'string' || OUTSIDE.test(input.command) || (tool === 'Bash' && GUARDED.test(input.command));
 };
 process.stdin.on('data', (chunk) => chunks.push(chunk));
 process.stdin.on('end', async () => {
@@ -736,11 +749,13 @@ process.stdin.on('end', async () => {
   const asks = !!kind && (call?.hook_event_name ?? 'PreToolUse') === 'PreToolUse';
   try {
     const response = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: Buffer.concat(chunks), signal: AbortSignal.timeout(asks ? 115000 : 5000) });
-    answer = (await response.json()).hookSpecificOutput;
+    answer = await response.json();
   } catch {}
+  const verdict = answer?.hookSpecificOutput;
   let said = {};
-  if (asks && answer?.permissionDecision === 'deny' && answer.permissionDecisionReason) said = refuse(String(answer.permissionDecisionReason));
-  else if (asks && answer?.permissionDecision !== 'allow' && risky(call ?? {})) said = refuse("Office rule: the office didn't answer, so this call was refused. Try it again in a minute.");
+  if (kind && !asks && answer?.decision === 'block' && answer.reason) said = { decision: 'block', reason: String(answer.reason) };
+  else if (asks && verdict?.permissionDecision === 'deny' && verdict.permissionDecisionReason) said = refuse(String(verdict.permissionDecisionReason));
+  else if (asks && verdict?.permissionDecision !== 'allow' && risky(call ?? {})) said = refuse("Office rule: the office didn't answer, so this call was refused. Try it again in a minute.");
   process.stdout.write(JSON.stringify(said).replace(/[\u0080-\uffff]/g, (character) => '\\u' + character.charCodeAt(0).toString(16).padStart(4, '0')));
 });
 `}`;

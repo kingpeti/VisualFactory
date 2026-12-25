@@ -16,7 +16,7 @@ import { encode, PTY_PROTOCOL, readMessages, type FromHost, type HeldPty, type T
 
 /** Output kept per terminal while no office is listening. */
 const BACKLOG_BYTES = 2 * 1024 * 1024;
-/** A hook waits this long for an office (the CLIs are told 120 s). */
+/** A hook waits this long for an office (Codex's hook program goes on for 115 s, and the CLIs are told 120 s). */
 const HOOK_WAIT_MS = 110_000;
 /** With no office for this long, nobody is coming back: the terminals are stopped. */
 const ORPHAN_MS = 10 * 60_000;

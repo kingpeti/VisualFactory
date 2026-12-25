@@ -39,8 +39,8 @@ function serverToolCalls(toolName: string): ToolCall[] {
   return [{ kind: 'other', name: toolName }];
 }
 
-/** The files a Codex patch adds, changes, deletes or moves to. Codex takes blanks around these lines. */
-const PATCH_FILE = /^[^\S\n]*\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+?)\s*$/gm;
+/** A line of a Codex patch, without the blanks around it, that names a file to add, change, delete or move to. */
+const PATCH_FILE = /^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$/;
 /** A shell line that is one patch and nothing else, which Codex applies itself: no shell expands a quoted heredoc. */
 const PATCH_LINE = /^\s*(?:cd\s+(?:"([^"$`]+)"|'([^']+)'|([^\s"'$`;&|<>()]+))\s*&&\s*)?apply_?patch\s+<<\s*(['"])(\w+)\4[^\S\n]*\n([\s\S]*?)\n\5\s*$/;
 
@@ -52,13 +52,14 @@ export function codexToolCalls(toolName: string, input: Record<string, unknown>,
   const text = typeof input.command === 'string' ? input.command : '';
   const paths = platform === 'win32' ? path.win32 : path.posix;
   const writes = (patch: string, folder: string): ToolCall[] => {
-    const files = [...patch.matchAll(PATCH_FILE)].map(([, file]) => paths.resolve(folder, file));
+    const files = patch.split('\n').flatMap((line) => PATCH_FILE.exec(line.trim())?.slice(1) ?? []).map((file) => paths.resolve(folder, file));
     return (files.length ? files : ['']).map((file) => ({ kind: 'write', path: file }));
   };
   if (toolName === 'apply_patch') return writes(text, cwd);
   if (toolName !== 'Bash') return serverToolCalls(toolName);
   const alone = PATCH_LINE.exec(text);
-  if (alone) return writes(alone[6], paths.resolve(cwd, alone[1] ?? alone[2] ?? alone[3] ?? '.'));
+  // Only with one heredoc: what follows an earlier end of it is a command again.
+  if (alone && !alone[6].split('\n').some((line) => line.trim() === alone[5])) return writes(alone[6], paths.resolve(cwd, alone[1] ?? alone[2] ?? alone[3] ?? '.'));
   return [{ kind: 'shell', shell: platform === 'win32' ? 'windows' : 'bash', command: text }, ...(text.includes('*** Begin Patch') ? writes(text, cwd) : [])];
 }
 
@@ -145,10 +146,11 @@ export function claudeDenyRules(rules: OfficeRules, platform: NodeJS.Platform): 
 export const CLAUDE_CEO_DENIED_TOOLS = ['Bash', 'PowerShell', ...WRITE_TOOLS.keys()];
 
 /**
- * Codex's own tools that work away from a session's folder: they make worktrees, whatever the sandbox says, and (from
- * 0.180) start other sessions. The server that has them was renamed.
+ * What Codex does away from a session's folder: its own tools make worktrees, whatever the sandbox says, and (from
+ * 0.180) start other sessions (the server that has them was renamed), and a thread of its own writes its memories, whose
+ * calls would pass for the agent's.
  */
-const CODEX_SERVERS_OFF = ['codex_worktrees', 'codex_tui'].flatMap((server) => ['-c', `mcp_servers.${server}={command="none",enabled=false}`]);
+const CODEX_OWN_WORK_OFF = ['-c', 'features.memories=false', ...['codex_worktrees', 'codex_tui'].flatMap((server) => ['-c', `mcp_servers.${server}={command="none",enabled=false}`])];
 
 /** What a Codex CEO goes without: subagents (by older names), ChatGPT's connectors, plugins, and its tools for files. */
 const CODEX_CEO_FEATURES_OFF = ['shell_tool', 'multi_agent', 'multi_agent_v2', 'apps', 'plugins', 'image_generation', 'view_image'];
@@ -162,7 +164,7 @@ export function codexCeoArgs(win: boolean): string[] {
     ...CODEX_CEO_FEATURES_OFF.flatMap((feature) => ['-c', `features.${feature}=false`]),
     '-c', 'agents.enabled=false',
     '-c', 'tool_output_token_limit=25000', // as much as Claude Code takes: it cuts the middle out of a longer answer
-    ...CODEX_SERVERS_OFF,
+    ...CODEX_OWN_WORK_OFF,
     ...codexReadOnlyArgs(win),
   ];
 }
@@ -181,7 +183,7 @@ function codexReadOnlyArgs(win: boolean): string[] {
  * can't reach the credential store in it.
  */
 export function codexAgentArgs(kind: RulesKind, win: boolean): string[] {
-  return ['-c', 'features.unified_exec_tty=false', ...CODEX_SERVERS_OFF, ...(kind === 'read-only' ? codexReadOnlyArgs(win) : ['--dangerously-bypass-approvals-and-sandbox'])];
+  return ['-c', 'features.unified_exec_tty=false', ...CODEX_OWN_WORK_OFF, ...(kind === 'read-only' ? codexReadOnlyArgs(win) : ['--dangerously-bypass-approvals-and-sandbox'])];
 }
 
 /** The first Codex that refuses a call whose hook failed. */

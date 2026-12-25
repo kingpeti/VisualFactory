@@ -114,8 +114,11 @@ fs.writeFileSync(path.join(process.env.CODEX_HOME, 'config.toml'), [
 const terminal = new AgentTerminal();
 const log: string[] = [];
 const result = await new Promise<SessionResult | null>((resolve) => {
-  const late = setTimeout(() => resolve(null), 90_000);
-  startCliSession({
+  const late = setTimeout(() => {
+    resolve(null);
+    session.stop();
+  }, 90_000);
+  const session = startCliSession({
     cwd: desk, prompt: 'Go through your steps.', systemAppend: '', model: '', effort: 'low', browserTesting: false, additionalDirectories: [],
     role: 'agent', cli: 'codex', agentId: 'probe', terminal,
     rules: { kind, defaultBranch: 'main', workDir: desk, writable: [], readOnlyDirs: [] },
@@ -144,10 +147,14 @@ for (const { name, allowed, reads } of steps) {
 }
 check('nothing was written outside the checkout', !fs.existsSync(outside));
 check("the repository's own hook stayed off", !fs.existsSync(rewritten));
-const tools = outputs.get('a list of its tools') ?? 'create_';
-check('it has no tool for worktrees or sessions of its own', !/create_(?:worktree|thread)|fork_thread|send_message_to_thread/.test(tools), tools);
+const tools = outputs.get('a list of its tools');
+check('it has no tool for worktrees or sessions of its own', !!tools && !/create_(?:worktree|thread)|fork_thread|send_message_to_thread/.test(tools), tools ?? 'Codex never listed them');
 server.close();
 setTimeout(() => {
-  fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
+  try {
+    fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
+  } catch (error) {
+    console.log(`could not remove ${home}: ${(error as Error).message}`);
+  }
   process.exit(failures ? 1 : 0);
 }, 3_000);

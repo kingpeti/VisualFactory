@@ -524,9 +524,9 @@ function idleHook(live: LiveCli, b: Record<string, unknown>): Record<string, unk
 // ---------- the session ----------
 
 /**
- * The Claude Code session a hook reports, once its conversation is on disk: only then can --resume pick it up. Claude
- * writes the file during the first turn, after SessionStart and UserPromptSubmit, so a session the office keeps any
- * earlier could be one that never existed.
+ * The session a hook reports, once its conversation is on disk: only then can it be resumed. Claude Code writes the file
+ * during the first turn, after SessionStart and UserPromptSubmit, so a session the office keeps any earlier could be one
+ * that never existed. Codex has written it before it calls a hook.
  */
 export function resumableSession(b: Record<string, unknown>, exists: (file: string) => boolean): string | null {
   const id = typeof b.session_id === 'string' ? b.session_id : '';
@@ -591,7 +591,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
   const officePrompts: string[] = []; // prompts the office typed, so the ones the manager typed are told apart
   const launched: string[] = []; // every prompt the CLI was given, as given (Codex: finds its main thread)
   let mainThread: string | null = opts.resumeSessionId ?? null;
-  let kept: string | null = null; // the Claude session that has the prompt, as the office was told
+  let kept: string | null = null; // the session that has the prompt, as a hook told the office
   const usageResets = new Map<string, number | null>();
   const warned = new Set<string>();
   let done = false;
@@ -614,7 +614,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
   const cb: SessionCallbacks = { ...callbacks };
   const log = (entries: LogEntry[]) => entries.length && cb.log(entries);
 
-  /** Codex and OpenCode don't report tool results: pass on the screenshots their browser saved instead. all: the last look. */
+  /** Codex and OpenCode don't send a screenshot along: pass on those their browser saved. all: the last look. */
   const collectShots = (all = false) => {
     const l = live;
     if (!l || l.box || cli === 'claude' || !opts.browserTesting) return;
@@ -758,12 +758,12 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
   const hook = (b: Record<string, unknown>): Record<string, unknown> => {
     const event = String(b.hook_event_name ?? '');
     const sub = typeof b.agent_id === 'string' && b.agent_id !== ''; // a subagent's call: kept off the log
-    // Not yet for a notification: it can come from a question asked before the prompt is taken.
-    if (cli === 'claude' && !sub && event !== 'Notification' && b.session_id !== kept) {
+    // Not yet for a notification, which can come from a question asked before the prompt is taken, or Codex's start.
+    if (cli !== 'opencode' && !sub && event !== 'Notification' && event !== 'SessionStart' && b.session_id !== kept) {
       // In a Box, its hook script looked for the transcript there.
       const id = resumableSession(b, inBox ? () => b.transcript_exists === true : fs.existsSync);
       if (id) {
-        kept = id;
+        kept = mainThread = id;
         if (live) {
           live.resumeId = id; // /clear and /resume change it
           remember(live);
@@ -848,9 +848,10 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
       case 'TurnComplete': {
         const thread = typeof b.session_id === 'string' ? b.session_id : '';
         if (cli === 'codex' && thread !== mainThread) {
-          // Codex also runs side threads (it titles each task in one): the main thread is the one given our prompt.
+          // Codex also runs side threads (it titles each task in one): the main thread is the one given our prompt, a
+          // new one once that was typed after a /new.
           const input = String(b.input ?? '').trim();
-          if (mainThread || !launched.some((p) => input.startsWith(p.slice(0, 40)))) return {};
+          if (!launched.some((p) => input.startsWith(p.slice(0, 40)))) return {};
           mainThread = thread;
         }
         if (thread) {
@@ -918,7 +919,8 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
     if (!hasGuards(live)) cb.log([{ kind: 'system', text: 'Started before the office was updated: they finish this turn, and take no message or typing until it is over.' }]);
     if (opts.typed || opts.reattach) {
       busy(); // typed at the prompt, or still at it after a restart: already running
-      if (!live.resumeId && live.opening) launched.push(live.opening);
+      if (opts.typed) launched.push(opts.prompt.trim());
+      else if (!live.resumeId && live.opening) launched.push(live.opening);
     } else handle.send(opts.prompt);
     shotTimer = setInterval(collectShots, 2000);
     return handle;

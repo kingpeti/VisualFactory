@@ -38,7 +38,7 @@ function ago(t: number, now: number) {
 function Row({ a, now }: { a: Agent; now: number }) {
   const openOverlay = useStore((s) => s.openOverlay);
   const line = useStore((s) => s.latest[a.id]);
-  // CLIs that don't report each step (Codex, OpenCode…) have nothing new until their turn ends: show what they're on.
+  // CLIs that don't report each step (OpenCode, a cloud Codex) have nothing new until their turn ends: show what they're on.
   const found = latest(line);
   const last = found && (!a.startedAt || found.t >= a.startedAt) ? found : null;
   const task = doing(a);

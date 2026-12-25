@@ -289,7 +289,7 @@ describe("Codex's tool calls", () => {
     const alone = `apply_patch <<'EOF'\n${patch}\nEOF\n`;
     expect(codexToolCalls('Bash', { command: alone }, '/work/app', 'linux').map(({ kind }) => kind)).toEqual(['write', 'write', 'write', 'write']);
     expect(files(codexToolCalls('Bash', { command: `cd "sub dir" && ${alone}` }, '/work/app', 'linux'))[0]).toBe('/work/app/sub dir/src/new.ts');
-    for (const command of [`${alone}git push origin main`, `gh pr merge 5; ${alone}`, alone.replace("'EOF'", 'EOF'), `cd $(gh pr merge 5) && ${alone}`]) {
+    for (const command of [`${alone}git push origin main`, `gh pr merge 5; ${alone}`, `${alone}git push origin main\ncat <<'EOF'\nEOF`, alone.replace("'EOF'", 'EOF'), `cd $(gh pr merge 5) && ${alone}`]) {
       const calls = codexToolCalls('Bash', { command }, '/work/app', 'linux');
       expect(calls[0], command).toEqual({ kind: 'shell', shell: 'bash', command });
       expect(files(calls), command).toHaveLength(4);
@@ -328,9 +328,10 @@ describe("Codex's flags", () => {
     }
   });
 
-  it("let nobody trust every hook, type into a running shell, or use Codex's own worktrees and sessions", () => {
+  it("let nobody trust every hook, type into a running shell, or use Codex's own worktrees, sessions and memories", () => {
     for (const args of [codexAgentArgs('builder', true), codexAgentArgs('read-only', false), codexCeoArgs(true)]) {
       expect(args).not.toContain('--dangerously-bypass-hook-trust'); // a repository's hooks would run too, and rewrite calls
+      expect(args).toContain('features.memories=false');
       for (const server of ['codex_worktrees', 'codex_tui']) expect(args).toContain(`mcp_servers.${server}={command="none",enabled=false}`);
     }
     expect(codexAgentArgs('builder', true)).toContain('features.unified_exec_tty=false');

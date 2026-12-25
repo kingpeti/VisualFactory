@@ -12,6 +12,7 @@ import { boxHooksReady, type BoxCliRecord } from './boxCli.ts';
 import { gitGuardMark } from './gitGuard.ts';
 import { handleHook, reconnectBoxClis, reconnectClis, setOfficeUrl, startBoxSignIn, startCliSession } from './cliRunner.ts';
 import { bundledClaude } from './clis.ts';
+import { HOME_DIR } from './config.ts';
 import { sessionRules } from './officeRules.ts';
 import type { Pty } from './ptyClient.ts';
 import { AgentTerminal } from './terminal.ts';
@@ -19,7 +20,7 @@ import { AgentTerminal } from './terminal.ts';
 // The office rules in a running terminal session: settings, the hook's answers, the log, and a CLI kept over a restart.
 
 const keeper = vi.hoisted(() => ({
-  started: [] as { args: string[]; env: Record<string, string>; meta: { token: string; rules?: unknown } }[],
+  started: [] as { args: string[]; env: Record<string, string>; meta: { token: string; rules?: unknown; guard?: string } }[],
   kept: [] as unknown[],
   typed: [] as string[],
   killed: 0,
@@ -43,10 +44,10 @@ vi.mock('./ptyClient.ts', () => {
     discardPty: () => undefined,
     startKeeper: async () => keeper.kept,
     adoptPty: () => pty((meta) => { keeper.adoptedMeta = meta as { rules?: unknown }; }),
-    spawnPty: (_file: string, args: string[], options: { env: Record<string, string> }, meta: { token: string; rules?: unknown }) => {
+    spawnPty: (_file: string, args: string[], options: { env: Record<string, string> }, meta: { token: string; rules?: unknown; guard?: string }) => {
       const cli = { args, env: options.env, meta };
       keeper.started.push(cli);
-      return pty((next) => { cli.meta = next as { token: string; rules?: unknown }; });
+      return pty((next) => { cli.meta = next as { token: string; rules?: unknown; guard?: string }; });
     },
   };
 });
@@ -93,10 +94,15 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-/** A `codex` in `folder` that says which hooks it runs (`hooks`), and answers anything else with `answer`. */
+/**
+ * A `codex` in `folder` that says which hooks it runs (`hooks`), and answers anything else with `answer`. Asked for its
+ * hooks, it notes where and how it was started in asked.txt.
+ */
 const installCodex = (folder: string, answer: string, hooks = HOOKS) => {
-  if (process.platform !== 'win32') return fs.writeFileSync(path.join(folder, 'codex'), `#!/bin/sh\ncase "$*" in *app-server) echo '${hooks}';; *) echo '${answer}';; esac\n`, { mode: 0o755 });
-  fs.writeFileSync(path.join(folder, 'codex.js'), `console.log(process.argv.at(-1) === 'app-server' ? ${JSON.stringify(hooks)} : ${JSON.stringify(answer)})`);
+  if (process.platform !== 'win32') return fs.writeFileSync(path.join(folder, 'codex'), `#!/bin/sh\ncase "$*" in *app-server) printf '%s\\n' "$PWD" "$@" > '${path.join(folder, 'asked.txt')}'; echo '${hooks}';; *) echo '${answer}';; esac\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(folder, 'codex.js'), `const asked = process.argv.at(-1) === 'app-server';
+if (asked) require('fs').writeFileSync(${JSON.stringify(path.join(folder, 'asked.txt'))}, [process.cwd(), ...process.argv.slice(2)].join('\\n'));
+console.log(asked ? ${JSON.stringify(hooks)} : ${JSON.stringify(answer)});`);
   fs.writeFileSync(path.join(folder, 'codex.cmd'), '@"%_prog%"  "%dp0%\\codex.js" %*\r\n'); // as npm's
 };
 const HOOKS = '{"id":1,"result":{"userAgent":"cubefarm/0.180.0"}}\n{"id":2,"result":{"data":[{"hooks":[{"key":"k","eventName":"preToolUse","source":"sessionFlags","currentHash":"sha256:1"}]}]}}';
@@ -232,6 +238,12 @@ describe('a Codex agent in a terminal', () => {
     await vi.waitFor(() => expect(keeper.started).toHaveLength(1), 20_000);
     const { args, env, meta } = keeper.started[0];
     expect(args[args.indexOf('-c') + 1]).toBe(TRUST);
+    expect(meta.guard).toBe(checked('issue').guard);
+    expect(() => handle.send('more')).not.toThrow();
+    const [askedIn, ...askedWith] = fs.readFileSync(path.join(folder, 'asked.txt'), 'utf8').trim().split('\n');
+    expect(fs.realpathSync(askedIn)).toBe(fs.realpathSync(path.join(HOME_DIR, 'bin'))); // no repository's config has a say there
+    expect(askedWith.filter((flag) => flag.startsWith('hooks.'))).toHaveLength(5);
+    expect(args.join('\n')).toContain(askedWith.slice(0, -1).join('\n')); // the hooks it trusts are the ones it runs
     expect(env.CUBEFARM_RULES).toBe('builder');
     expect(cb.log).toHaveBeenCalledWith([{ kind: 'system', text: expect.stringContaining('Office rules (Codex 0.180.0)') }]);
 
@@ -242,6 +254,56 @@ describe('a Codex agent in a terminal', () => {
     const refusals = cb.log.mock.calls.flat(2).filter((entry) => entry.text.includes('⛔'));
     expect(refusals.map((entry) => entry.text)).toEqual([expect.stringContaining("don't push to main"), expect.stringContaining('outside your checkout')]);
     handle.stop();
+  });
+
+  it("says whose hooks stay off, and that it hasn't started when it waits at a question", async () => {
+    installCodex(folder, '');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'setInterval', 'clearTimeout', 'clearInterval', 'Date'] });
+    const terminal = new AgentTerminal();
+    const cb = callbacks();
+    const handle = start(terminal, cb, { cli: 'codex' });
+    while (!keeper.started.length) await new Promise((resolve) => setImmediate(resolve));
+    terminal.write("  Hooks need review\r\n  5 hooks are new or changed.\r\n  1. Review hooks\r\n  2. Trust all and continue\r\n› 3. Continue without trusting (hooks won't run)\r\n");
+    await vi.advanceTimersByTimeAsync(61_000);
+    const said = cb.log.mock.calls.flat(2).map((entry) => entry.text).join('\n');
+    expect(said).toContain("Codex has hooks, yours or the repository's, that you haven't reviewed: they stay off.");
+    expect(said).toContain("Codex hasn't started on the task yet.");
+    handle.stop();
+  });
+
+  it('is known by its thread from its first prompt on, not only once a turn is over', async () => {
+    installCodex(folder, '');
+    const cb = callbacks();
+    const handle = start(new AgentTerminal(), cb, { cli: 'codex' });
+    await vi.waitFor(() => expect(keeper.started).toHaveLength(1), 20_000);
+    const { token } = keeper.started[0].meta;
+    const transcript = path.join(folder, 'rollout.jsonl');
+    fs.writeFileSync(transcript, '');
+    handleHook(token, { hook_event_name: 'UserPromptSubmit', prompt: 'review it', session_id: 'child', agent_id: 'helper', transcript_path: transcript });
+    handleHook(token, { hook_event_name: 'SessionStart', session_id: 'thread-1', transcript_path: transcript });
+    expect(cb.sessionId).not.toHaveBeenCalled(); // a conversation without the prompt is nothing to go on with
+    handleHook(token, { hook_event_name: 'UserPromptSubmit', prompt: 'go', session_id: 'thread-1', transcript_path: transcript });
+    expect(cb.sessionId.mock.calls).toEqual([['thread-1']]);
+    handleHook(token, { hook_event_name: 'Interrupt', session_id: 'thread-1' }); // what is typed next goes on with it
+    expect(cb.finished).toHaveBeenCalledWith(expect.objectContaining({ interrupted: true }));
+    handle.stop();
+  });
+
+  it('is followed into a new thread that got the prompt typed at it, and not into a side thread', async () => {
+    const terminal = new AgentTerminal();
+    keeper.kept = [keptCli(checked('issue'))];
+    await reconnectClis(() => terminal);
+    vi.useFakeTimers();
+    const cb = callbacks();
+    start(terminal, cb, { cli: 'codex', typed: true, prompt: 'now the docs', resumeSessionId: 'session-1' }); // after a /new
+    const end = (thread: string, input: string) => handleHook('kept', { hook_event_name: 'TurnComplete', session_id: thread, input, last_assistant_message: `the end of ${thread}` });
+    end('titles', 'Write a title for: now the docs');
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(cb.finished).not.toHaveBeenCalled();
+    end('thread-2', 'now the docs');
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(cb.sessionId.mock.calls).toEqual([['thread-2']]);
+    expect(cb.finished).toHaveBeenCalledWith(expect.objectContaining({ ok: true, text: 'the end of thread-2' }));
   });
 
   it("does not start when Codex won't say how it runs the office's hooks", async () => {
@@ -282,6 +344,8 @@ describe('a Codex agent in a terminal', () => {
     const handle = start(terminal, cb, { cli: 'codex', reattach: true, keepAlive: true, resumeSessionId: 'session-1' });
     expect(cb.log).toHaveBeenCalledWith([{ kind: 'system', text: expect.stringContaining('take no message or typing') }]);
     expect(() => handle.send('more')).toThrow('takes no new message');
+    typist(terminal)('x');
+    expect(keeper.typed).toEqual([]);
     expect(decisionOn('kept', 'git push origin main')).toBe('allow'); // its hook tells nobody: no refusal is shown for a call that ran
     handleHook('kept', { hook_event_name: 'TurnComplete', session_id: 'session-1', last_assistant_message: 'done' });
     await vi.advanceTimersByTimeAsync(60_000);

@@ -1,8 +1,8 @@
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
-import { describe, expect, it, vi } from 'vitest';
-import { boxVersions, ceoCliChoice, CLIS, CODEX_HOOK_EVENTS, codexFailure, codexHookArgs, codexHookCommand, codexHookTrust, codexServersOff, conversationCli, CROSS_TURN_TOOLS, hookReviewKey, interruptions, launchArgs, localUrl, managerQuestion, nextSession, oneAtATime, screenSince, signedOutScreen, startupKey, trustKey, unwrapCmdShim, type LaunchContext } from './clis.ts';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { boxVersions, ceoCliChoice, CLIS, CODEX_HOOK_EVENTS, codexFailure, codexHookArgs, codexHookCommand, codexHookTrust, codexServersOff, codexVersionProblem, conversationCli, CROSS_TURN_TOOLS, hookReviewKey, interruptions, launchArgs, localUrl, managerQuestion, nextSession, oneAtATime, screenSince, signedOutScreen, startupKey, trustKey, unwrapCmdShim, type LaunchContext } from './clis.ts';
 import { CLAUDE_CEO_DENIED_TOOLS, codexAgentArgs, codexCeoArgs } from './cliRules.ts';
 import { sessionRules } from './officeRules.ts';
 import { LOCAL_PROVIDERS } from '../shared/models.ts';
@@ -273,8 +273,17 @@ describe('signedOutScreen', () => {
   });
 });
 
+describe('codexVersionProblem', () => {
+  it('names a Codex too old to run with the office, and lets any other start', () => {
+    expect(codexVersionProblem('codex-cli 0.128.1')).toMatch(/^Codex 0\.128\.1 is too old .* 0\.130\.0 or later\. Run npm install -g @openai\/codex@latest\.$/);
+    for (const line of ['codex-cli 0.130.0', 'codex-cli 0.166.0', 'codex-cli 1.0.0', 'nonsense', null]) expect(codexVersionProblem(line), String(line)).toBeNull();
+  });
+});
+
 describe('codexHookTrust', () => {
-  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-trust-'));
+  let folder: string;
+  beforeAll(() => void (folder = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-trust-'))));
+  afterAll(() => fs.rmSync(folder, { recursive: true, force: true, maxRetries: 5 }));
   const hook = (event: string, source = 'sessionFlags') => ({ key: `C:\\<session-flags>\\config.toml:${event}`, eventName: event, source, currentHash: `sha256:${event}` });
   const listed = (...hooks: object[]) => `answer({ id: 2, result: { data: [{ cwd: 'x', hooks: ${JSON.stringify(hooks)} }] } });`;
   /** A `codex app-server` that says who it is, then does `rest` when asked for the hooks. */
@@ -310,6 +319,27 @@ describe('codexHookTrust', () => {
     ['one that gives up', 'process.exit(3);', 'exited with code 3'],
   ])('fails for %s', async (_name, rest, why) => {
     await expect(ask(rest)).rejects.toThrow(why);
+  });
+
+  it('stops one that never answers', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const started = path.join(folder, 'started');
+      const asked = ask(`require('fs').writeFileSync(${JSON.stringify(started)}, String(process.pid)); setInterval(() => undefined, 1000);`).catch((error: Error) => error.message);
+      while (!fs.existsSync(started) || !fs.readFileSync(started, 'utf8')) await new Promise((resolve) => setImmediate(resolve));
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(await asked).toContain('it never answered');
+      const gone = () => {
+        try {
+          return !process.kill(Number(fs.readFileSync(started, 'utf8')), 0);
+        } catch {
+          return true;
+        }
+      };
+      while (!gone()) await new Promise((resolve) => setImmediate(resolve));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("fails when it can't be started", async () => {

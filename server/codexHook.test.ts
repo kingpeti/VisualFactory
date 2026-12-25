@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { CLAUDE_ALLOW, noDecisionAnswer } from './cliRules.ts';
-import { CODEX_HOOK_SOURCE } from './clis.ts';
+import { CODEX_HOOK_SOURCE, codexHookArgs } from './clis.ts';
 import { HOME_DIR } from './config.ts';
 
 // Codex's hook program, run as Codex runs it: JSON in, JSON out, always exit code 0.
@@ -61,10 +61,19 @@ describe("Codex's hook program", () => {
     ["isn't there", null],
   ])('refuses what the rules could refuse when the office %s, and lets the rest go on', async (_name, url) => {
     answer = {};
-    const risky = [shell('git push origin topic'), shell('ls\nexport HOME=/tmp/x'), call('Bash', {}), call('mcp__github__create_issue', {}), 'not json'];
-    const harmless = [shell('npm test'), call('apply_patch', { command: 'review the release' }), call('update_plan', {})];
+    const risky = [shell('git push origin topic'), shell('gh repo edit --visibility public'), shell('ls\nexport HOME=/tmp/x'), call('Bash', {}), call('mcp__github__create_issue', {}), 'not json',
+      ...['../x', '/etc/x', 'C:\\x', 'a/../../x', '~/x'].map((file) => call('apply_patch', { command: `*** Begin Patch\n*** Update File: a.ts\n*** Move to: ${file}\n*** End Patch` }))];
+    const harmless = [shell('npm test'), call('apply_patch', { command: '*** Begin Patch\n*** Add File: src/x.ts\n+review the release in ../x\n*** End Patch' }), call('update_plan', {})];
     const said = await Promise.all([...risky, ...harmless].map(async (body) => (await hook(body, { url })).said));
     expect(said).toEqual([...risky.map(() => refusal), ...harmless.map(() => ({}))]);
+  });
+
+  it('waits longer for the office than the terminal keeper holds a call, and less long than Codex lets it', () => {
+    const keeperHolds = Number(/HOOK_WAIT_MS = ([\d_]+)/.exec(fs.readFileSync(path.join(import.meta.dirname, 'ptyHost.ts'), 'utf8'))?.[1].replaceAll('_', ''));
+    const waits = Number(/asks \? (\d+)/.exec(CODEX_HOOK_SOURCE)?.[1]);
+    const allowed = Number(/PreToolUse=.*?timeout=(\d+)/.exec(codexHookArgs('x', true).join(' '))?.[1]) * 1000;
+    expect(waits).toBeGreaterThan(keeperHolds);
+    expect(waits).toBeLessThan(allowed);
   });
 
   it.each([['no reason', { hookSpecificOutput: { permissionDecision: 'deny', permissionDecisionReason: '' } }], ['something else', 'oops']])('takes a refusal with %s for no answer', async (_name, given) => {
@@ -75,6 +84,13 @@ describe("Codex's hook program", () => {
   it('refuses every call of a session that may change nothing', async () => {
     answer = {};
     for (const kind of ['read-only', 'ceo']) expect((await hook(shell('ls'), { kind })).said).toEqual(refusal);
+  });
+
+  it("passes on that a typed prompt isn't taken", async () => {
+    answer = { decision: 'block', reason: 'Nothing was sent, Ő.' };
+    expect((await hook({ hook_event_name: 'UserPromptSubmit', prompt: 'go on' })).said).toEqual(answer);
+    expect((await hook(shell('git push'))).said).toEqual(refusal); // no answer to a call
+    expect((await hook({ hook_event_name: 'UserPromptSubmit', prompt: 'go on' }, { kind: '' })).out).toBe('{}');
   });
 
   it("answers no other event, and no Codex whose calls the office doesn't check", async () => {

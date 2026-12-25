@@ -695,20 +695,28 @@ describe('GraphQL queries', () => {
 describe('a Windows line whose shell nobody told', () => {
   const windows = (command: string, kind: RulesKind = 'builder') => shell(command, kind, 'windows');
 
-  it('is refused for what PowerShell, bash or cmd would run', () => {
+  it('is refused for what PowerShell or bash would run', () => {
     expect(windows('git push origin main')).toMatchObject({ rule: 'R1' });
     expect(windows('if ($?) { git push origin main }')).toMatchObject({ rule: 'R1' });
     for (const command of ['GH_PROMPT_DISABLED=1 gh pr merge 5', 'test -f x && (gh pr merge 5)', 'for pr in 5 6; do gh pr merge $pr; done']) {
       expect(windows(command), command).toMatchObject({ allow: false });
     }
     expect(shell('GH_PROMPT_DISABLED=1 gh pr merge 5', 'builder', 'powershell').allow).toBe(true); // what only bash gives away
-    expect(windows('call gh pr merge 5')).toMatchObject({ rule: 'R5' }); // and only cmd
     expect(windows('X=1 git commit -m x', 'tester')).toMatchObject({ rule: 'tester' });
-    expect(windows('call git commit -m x', 'ceo')).toMatchObject({ rule: 'ceo' });
   });
 
-  it("isn't refused for how bash or cmd would split PowerShell's variables", () => {
-    for (const command of ['git commit -m $message', 'git -C $env:REPO status', 'gh api repos/$owner/$repo/pulls', 'git log --format="%h %an %s" -5', "git commit -m @'\nfix: don't stop\n\n- see 100% of it\n'@"]) {
+  it("isn't refused for how another shell would read what only PowerShell has", () => {
+    for (const command of [
+      'git commit -m $message',
+      'git -C $env:REPO status',
+      'gh api repos/$owner/$repo/pulls',
+      'git log --format="%h %an %s" -5',
+      "git commit -m 'add a -n flag | git push --force & co'",
+      "git commit -m @'\nfix: don't stop\n\ngit push --force dropped it, so it isn't used\n'@",
+      'gh pr create --title Docs --body @"\r\nIt\'s this:\r\n\r\ngh pr merge 5\r\n"@',
+      "gh api --method POST `\n  /repos/acme/todo/issues/42/comments `\n  -f body='Done'",
+      'gh api graphql -F n=57 -f query="query(`$n: Int!) { viewer { login } }"',
+    ]) {
       expect(windows(command), command).toEqual({ allow: true });
     }
   });
