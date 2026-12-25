@@ -366,6 +366,18 @@ describe('a Codex agent in a terminal', () => {
     expect(fs.readFileSync(program, 'utf8')).toBe(CODEX_HOOK_SOURCE);
   });
 
+  it("is taken back when that program can't be written, which the office's log says", async () => {
+    const warned = vi.spyOn(console, 'warn').mockReturnValue();
+    vi.resetModules();
+    const { reconnectClis: reconnect } = await import('./cliRunner.ts');
+    vi.spyOn(fs, 'writeFileSync').mockImplementationOnce(() => {
+      throw new Error('EBUSY');
+    });
+    keeper.kept = [keptCli(checked('issue'))];
+    expect(await reconnect(() => new AgentTerminal())).toMatchObject([{ cli: 'codex' }]);
+    expect(warned).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('could not write the programs'), expect.objectContaining({ message: 'EBUSY' }));
+  });
+
   it('from before that is closed when it waits at its prompt, and finishes its turn when at work', async () => {
     keeper.kept = [keptCli({ ...checked('issue'), ...kept('issue') })];
     expect(await reconnectClis(() => new AgentTerminal())).toEqual([]);
