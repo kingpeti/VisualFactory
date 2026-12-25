@@ -35,7 +35,7 @@ export function resumesAfterRestart(a: RestartAgent, preparing: boolean, demo: b
   return !demo && a.task !== 'qa' && !!a.branch && (!!a.unsaved || (!preparing && !!a.sessionId));
 }
 
-const SENT_AGAIN = '\n\n(The office restarted, so you get this message again. It may be started or done already: look at your branch, worktree and pull request first. Uncommitted changes in your worktree are yours to finish.)';
+const SENT_AGAIN = '\n\n(You may have had this message before, in a session that was cut off. It may be started or done already: look at your branch, worktree and pull request first. Uncommitted changes in your worktree are yours to finish.)';
 
 /** The manager's message for a conversation that begins over with it: an earlier one may have worked on it. */
 export function sentAgain(text: string): string {

@@ -234,7 +234,7 @@ describe('a change of coding agent', () => {
   });
 
   it.each([
-    { told: null, resumes: { cli: 'codex', prompt: expect.stringMatching(/^Rename the button\.\n\n\(The office restarted/), resumeSessionId: undefined } },
+    { told: null, resumes: { cli: 'codex', prompt: expect.stringMatching(/^Rename the button\.\n\n\(You may have had this message before/), resumeSessionId: undefined } },
     { told: 'thread-1', resumes: { cli: 'codex', prompt: expect.stringContaining('restarted'), resumeSessionId: 'thread-1' } },
   ])("keeps the manager's message over a restart in the new one's first turn: $told", async ({ told, resumes }) => {
     const { swarm, internals, backend, started, quinn } = await ready();
@@ -265,7 +265,7 @@ describe('a change of coding agent', () => {
     if (runtime) runtime.session = null;
     quinn.status = 'stopped';
     const { opts, callbacks } = await started(() => internals.recover([quinn], new Set(cutOff === 'preparing' ? [quinn] : [])));
-    expect(opts).toMatchObject({ cli: 'codex', prompt: expect.stringMatching(/^Rename the button\.\n\n\(The office restarted/), resumeSessionId: undefined });
+    expect(opts).toMatchObject({ cli: 'codex', prompt: expect.stringMatching(/^Rename the button\.\n\n\(You may have had this message before/), resumeSessionId: undefined });
     expect(quinn.unsaved).toBe(opts.prompt); // for the next one
     callbacks.sessionId('thread-1');
     expect(quinn.unsaved).toBeNull();
@@ -290,6 +290,38 @@ describe('a change of coding agent', () => {
     Object.assign(backend, { demo: false }); // the demo resumes nobody
     const { opts } = await started(begin);
     expect(opts.prompt.startsWith(`${long}\n\nAnd make it blue.\n\nThen ${long}`)).toBe(true);
+  });
+
+  it.each([
+    { cut: 'the office, with no room to go on after a restart', cli: 'claude' as const, sessionCli: 'claude' as const, along: true },
+    { cut: 'the manager in a new conversation, which is gone with it', cli: 'codex' as const, sessionCli: 'claude' as const, along: true },
+    { cut: 'the manager in one that goes on', cli: 'codex' as const, sessionCli: 'codex' as const, along: false },
+    { cut: 'the manager before Claude Code said it has it', cli: 'claude' as const, sessionCli: 'claude' as const, along: true },
+    { cut: 'the manager before it had a session, after one that went on', cli: 'codex' as const, sessionCli: 'codex' as const, along: true },
+  ])('sends a message along with the next one when it was cut off by $cut', async ({ cut, cli, sessionCli, along }) => {
+    const { swarm, internals, backend, started, quinn, logOf } = await ready();
+    Object.assign(quinn, { cli, sessionCli });
+    await started(() => swarm.message(quinn.id, 'Rename the button.'));
+    const runtime = internals.agentRt.get(quinn.id);
+    if (cut.startsWith('the office')) {
+      if (runtime) runtime.session = null;
+      Object.assign(backend, { demo: false }); // the demo resumes nobody
+      swarm.updateSettings({ sessionLimit: 1 });
+      const other = internals.state.agents.find(({ id }) => id !== quinn.id && id !== CEO_ID);
+      Object.assign(other ?? {}, { status: 'working' });
+      internals.recover([Object.assign(quinn, { status: 'stopped' })], new Set());
+      expect(quinn).toMatchObject({ status: 'stopped', unsaved: 'Rename the button.' });
+      swarm.updateSettings({ sessionLimit: 0 });
+    } else {
+      if (runtime && cut.includes('before it had a session')) runtime.session = null;
+      swarm.stopAgent(quinn.id);
+      if (runtime) runtime.session = null;
+    }
+    const { opts } = await started(() => swarm.message(quinn.id, 'And make it blue.'));
+    expect(opts.prompt).toEqual(along ? expect.stringMatching(/^Rename the button\.\n\n\(You may have had this message before.*\)\n\nAnd make it blue\.$/s) : 'And make it blue.');
+    expect(logOf(quinn.id)).toContain('▶ Manager: And make it blue.');
+    expect(logOf(quinn.id).includes('Your message before goes along with it: they may not have had that.')).toBe(along);
+    expect(quinn.unsaved).toBe(opts.prompt);
   });
 
   it.each([
@@ -352,7 +384,7 @@ describe('a change of coding agent', () => {
     const runtime = internals.agentRt.get(quinn.id);
     if (runtime) runtime.session = null; // as signedOutMidTask leaves it
     const { opts } = await started(() => signedOut.mock.calls[0][4]());
-    expect(opts).toMatchObject({ cli: 'codex', prompt: expect.stringMatching(/^Rename the button\.\n\n\(The office restarted/) });
+    expect(opts).toMatchObject({ cli: 'codex', prompt: expect.stringMatching(/^Rename the button\.\n\n\(You may have had this message before/) });
   });
 
   it("knows whose conversation an older PR's author had", async () => {

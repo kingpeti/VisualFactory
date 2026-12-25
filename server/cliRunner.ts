@@ -59,6 +59,8 @@ const FINISH_GRACE_MS = 3000;
 const BOOT_MS = 60_000;
 /** How long Codex's screen has to stay the same before the office takes its error for the end of the turn. */
 const FAILED_QUIET_MS = 15_000;
+/** Codex has long read its config by then: time to see whether that changed after the office looked at it. */
+const SERVERS_AGAIN_MS = 10_000;
 /** Claude's usage warning, the way the SDK's allowed_warning is used: pace new work from here. */
 const USAGE_WARN_PCT = 90;
 /** Prompts longer than this go in a file: Windows caps a command line at 32K characters. */
@@ -592,6 +594,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
   let bootTimer: NodeJS.Timeout | undefined;
   let screenTimer: NodeJS.Timeout | undefined;
   let failureTimer: NodeJS.Timeout | undefined;
+  let serversTimer: NodeJS.Timeout | undefined;
   let shotTimer: NodeJS.Timeout | undefined;
   const nudged = new Set<string>();
   let trustKeys = 0; // keys pressed on a folder-trust question (a few at most)
@@ -644,6 +647,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
     for (const t of [finishTimer, bootTimer]) clearTimeout(t);
     clearInterval(screenTimer);
     clearInterval(failureTimer);
+    clearTimeout(serversTimer);
     clearInterval(shotTimer);
     collectShots(true);
     if (term.onInput === watchKeys) term.onInput = null;
@@ -904,8 +908,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
     if (!hasGitGuard(live.guard)) cb.log([{ kind: 'system', text: 'Started before the office was updated: they finish this turn, and take no message or typing until it is over.' }]);
     if (opts.typed || opts.reattach) {
       busy(); // typed at the prompt, or still at it after a restart: already running
-      if (live.resumeId) cb.sessionId(live.resumeId);
-      else if (live.opening) launched.push(live.opening);
+      if (!live.resumeId && live.opening) launched.push(live.opening);
     } else handle.send(opts.prompt);
     shotTimer = setInterval(collectShots, 2000);
     return handle;
@@ -1105,6 +1108,19 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
     }, 5_000);
   };
 
+  /**
+   * Codex has no way to run with the office's MCP server alone: one added since the office looked, as it started, would
+   * be on. This narrows that gap, it doesn't close it: a session that is over sooner isn't looked at again.
+   */
+  const watchServers = (command: { file: string; args: string[] }, serversOff: string[]) => {
+    serversTimer = setTimeout(() => {
+      const look = () => codexServersOff(command, opts.cwd).catch(() => null);
+      void look().then((now) => now ?? look()).then((now) => {
+        if (now?.join() !== serversOff.join()) finish({ ok: false, text: lastText, errors: ["The MCP servers of your Codex changed while the CEO started, or it doesn't say which there are, so they were stopped."] });
+      });
+    }, SERVERS_AGAIN_MS);
+  };
+
   /** No CLI came of this session, so none will remove its folder when it closes. */
   const dropFiles = () => fs.rm(dir, { recursive: true, force: true, maxRetries: 5 }, () => undefined);
 
@@ -1147,7 +1163,10 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
 
   if (box) void beginInBox(box);
   else if (cli === 'codex' && cmd && (opts.role === 'ceo' || opts.resumeSessionId)) {
-    void readyCodex(cmd, opts).then(begin, (error: Error) => {
+    void readyCodex(cmd, opts).then((serversOff) => {
+      begin(serversOff);
+      if (opts.role === 'ceo' && !done) watchServers(cmd, serversOff);
+    }, (error: Error) => {
       finish({ ok: false, text: '', errors: [`Could not start the CEO on your Codex: ${clip(error.message, 240)}`] });
       begin(); // which only tidies up after a session that is over
     });

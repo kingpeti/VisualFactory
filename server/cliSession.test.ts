@@ -90,6 +90,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllEnvs();
+  vi.restoreAllMocks();
 });
 
 describe('a Codex CEO in a terminal', () => {
@@ -158,6 +159,31 @@ describe('a Codex CEO in a terminal', () => {
     expect(cb.finished).not.toHaveBeenCalled();
     vi.advanceTimersByTime(10_000);
     expect(cb.finished).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(ends));
+  });
+
+  it.each([
+    { now: 'the same', answers: ['[{"name":"mine"}]'], ends: false },
+    { now: 'the same, told at the second try', answers: ['no idea', '[{"name":"mine"}]'], ends: false },
+    { now: 'one more', answers: ['[{"name":"mine"},{"name":"added"}]'], ends: true },
+    { now: 'none told, twice', answers: ['no idea', 'no idea'], ends: true },
+  ])('is stopped when the servers of the manager changed as it started: $now', async ({ answers, ends }) => {
+    install('[{"name":"mine"}]');
+    const cb = callbacks();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    begin(cb);
+    await vi.waitUntil(() => keeper.started.length === 1, { timeout: 20_000, interval: 50 });
+    const { parse } = JSON;
+    let looks = 0;
+    vi.spyOn(JSON, 'parse').mockImplementation((text: string, ...rest) => {
+      if (text.includes(answers[looks]) && ++looks < answers.length) install(answers[looks]);
+      return parse(text, ...rest);
+    });
+    install(answers[0]);
+    vi.advanceTimersByTime(11_000);
+    vi.useRealTimers();
+    await vi.waitFor(() => expect(looks).toBe(answers.length), 20_000);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(cb.finished.mock.calls.map(([{ errors }]) => errors[0])).toEqual(ends ? [expect.stringContaining('changed while the CEO started')] : []);
   });
 
   it.runIf(process.platform === 'win32')("does not start from a batch file that isn't npm's, which would run a task's words", async () => {
@@ -269,14 +295,14 @@ describe('a Claude Code session in a terminal', () => {
     handle.stop();
   });
 
-  it.each(['started', 'waiting at its prompt'])('has the message in the conversation it resumes once it takes it, not before: %s', async (cli) => {
+  it.each(['started', 'waiting at its prompt', 'at a question when the office came back'])('has the message in the conversation it resumes once it takes it, not before: %s', async (cli) => {
     const terminal = new AgentTerminal();
     if (cli !== 'started') {
-      keeper.kept = [keptCli(kept('issue'))];
+      keeper.kept = [keptCli({ ...kept('issue'), busy: cli !== 'waiting at its prompt' })];
       await reconnectClis(() => terminal);
     }
     const cb = callbacks();
-    const handle = start(terminal, cb, { resumeSessionId: 'session-1' });
+    const handle = start(terminal, cb, { resumeSessionId: 'session-1', reattach: cli === 'at a question when the office came back' });
     const token = cli === 'started' ? keeper.started[0].meta.token : 'kept';
     const conversation = { session_id: 'session-1', transcript_path: fileURLToPath(import.meta.url) };
     handleHook(token, { hook_event_name: 'Notification', message: 'Resume this idle conversation?', ...conversation });

@@ -56,8 +56,8 @@ describe('followKeptCli', () => {
 describe('sentAgain', () => {
   it("says once that a message may have been worked on, however often it's sent", () => {
     const again = sentAgain('Rename the button.');
-    expect(again).toMatch(/^Rename the button\.\n\n\(The office restarted, so you get this message again\./);
-    expect(sentAgain(`${again}\n\nAnd make it blue.`).match(/The office restarted/g)).toHaveLength(1);
+    expect(again).toMatch(/^Rename the button\.\n\n\(You may have had this message before,/);
+    expect(sentAgain(`${again}\n\nAnd make it blue.`).match(/You may have had this/g)).toHaveLength(1);
   });
 });
 

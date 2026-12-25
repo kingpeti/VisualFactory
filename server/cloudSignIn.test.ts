@@ -219,6 +219,26 @@ describe('signing cloud agents in', () => {
     await swarm.setCloudToken('openai', '');
   });
 
+  it.each(['a look at the sign-in', 'the end of the sign-in'])("takes nothing from %s that began for the coding agent before", async (late) => {
+    const { swarm, repo, agent } = await office();
+    swarm.updateSettings({ defaultCli: 'claude' });
+    const ada = swarm.hireAgent(repo.id, { name: 'Ada', host: 'box', strict: true });
+    await vi.advanceTimersByTimeAsync(10_000);
+    const internals = swarm as unknown as { boxMachines: { signedIn(machine: string, cli: string): Promise<boolean> }; signIns: Map<string, { run: unknown }>; signInEnded(them: unknown, sign: unknown, code: number): Promise<void>; state: { agents: { id: string }[] } };
+    let answer: (ok: boolean) => void = () => undefined;
+    // Codex's own answer is still on its way: it would hide what the late one does.
+    const look = vi.spyOn(internals.boxMachines, 'signedIn').mockImplementation((_machine, cli) => new Promise<boolean>((resolve) => { if (cli === 'claude') answer = resolve; }));
+    const sign = internals.signIns.get(ada.id);
+    if (late === 'the end of the sign-in') void internals.signInEnded(internals.state.agents.find(({ id }) => id === ada.id), sign, 0);
+    else await vi.advanceTimersByTimeAsync(60_000);
+    swarm.updateSettings({ defaultCli: 'codex' });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(look.mock.calls.map(([, cli]) => cli)).toEqual(['claude', 'codex']);
+    answer(true); // Claude Code is signed in, a moment too late
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(agent(ada.id).needsSignIn).toBe(true);
+  });
+
   it('starts the sign-in that is needed now when another was still waking their Box', async () => {
     const { swarm, repo } = await office();
     const ada = swarm.hireAgent(repo.id, { name: 'Ada', host: 'box', cli: 'claude', strict: true });
