@@ -43,6 +43,7 @@ describe('signInFor', () => {
   it('names the coding agent a cloud agent waits to have signed in, whatever the runtime', () => {
     expect(signInFor(agent({ host: 'box', needsSignIn: true }), { defaultCli: 'claude' })).toBe('Claude Code');
     expect(signInFor(agent({ host: 'box', needsSignIn: true, cli: 'codex' }), { defaultCli: 'claude' })).toBe('Codex');
+    expect(signInFor(agent({ host: 'box', needsSignIn: true, cli: 'codex', signInCli: 'claude' }), { defaultCli: 'codex' })).toBe('Claude Code'); // its conversation waits
     expect(signInFor(agent({ host: 'box', needsSignIn: false }), { defaultCli: 'claude' })).toBeNull();
     expect(signInFor(agent({ host: 'local', needsSignIn: true }), { defaultCli: 'claude' })).toBeNull(); // a stale flag from before a move
   });

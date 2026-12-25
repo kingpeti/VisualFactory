@@ -133,7 +133,7 @@ describe('signing cloud agents in', () => {
     await vi.advanceTimersByTimeAsync(1_000);
     swarm.updateAgent(ada.id, { cli: 'codex' });
     await vi.advanceTimersByTimeAsync(1_000);
-    expect(agent(ada.id)).toMatchObject({ status: 'preparing', needsSignIn: true });
+    expect(agent(ada.id)).toMatchObject({ status: 'preparing', needsSignIn: true, cli: 'codex', signInCli: 'claude' });
     terminal.type('code again\r');
     await vi.advanceTimersByTimeAsync(5_000);
     expect(signIn.mock.calls.map(([{ cli }]) => cli)).toEqual(['claude']);
@@ -174,7 +174,7 @@ describe('signing cloud agents in', () => {
     swarm.stopAgent(ada.id);
     if (order === 'after') swarm.updateAgent(ada.id, { cli: 'codex' });
     await vi.advanceTimersByTimeAsync(1_000);
-    expect(agent(ada.id)).toMatchObject({ status: 'stopped', needsSignIn: false });
+    expect(agent(ada.id)).toMatchObject({ status: 'stopped', needsSignIn: false, signInCli: null });
     await swarm.setCloudToken('openai', '');
   });
 
@@ -200,6 +200,20 @@ describe('signing cloud agents in', () => {
     expect(Object.keys(startSession.mock.calls[0][0].box?.env ?? {}).filter((name) => name.includes('ANTHROPIC'))).toEqual([]);
     expect(signIn).not.toHaveBeenCalled();
     expect(agent(ada.id)).toMatchObject({ status: 'working', needsSignIn: false });
+    await swarm.setCloudToken('openai', '');
+  });
+
+  it("follows the office's default for who has no pick of their own", async () => {
+    const { swarm, repo, agent } = await office();
+    swarm.updateSettings({ defaultCli: 'claude' });
+    const ada = swarm.hireAgent(repo.id, { name: 'Ada', host: 'box', strict: true });
+    const lin = swarm.hireAgent(repo.id, { name: 'Lin', host: 'box', cli: 'claude', strict: true });
+    await vi.advanceTimersByTimeAsync(10_000);
+    await swarm.setCloudToken('openai', 'sk-demo-key');
+    expect([agent(ada.id).needsSignIn, agent(lin.id).needsSignIn]).toEqual([true, true]);
+    swarm.updateSettings({ defaultCli: 'codex' });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect([agent(ada.id).needsSignIn, agent(lin.id).needsSignIn]).toEqual([false, true]);
     await swarm.setCloudToken('openai', '');
   });
 

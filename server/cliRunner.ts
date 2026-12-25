@@ -749,7 +749,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
       const id = resumableSession(b, inBox ? () => b.transcript_exists === true : fs.existsSync);
       if (id) {
         kept = id;
-        if (live && live.resumeId !== id) {
+        if (live) {
           live.resumeId = id; // /clear and /resume change it
           remember(live);
         }

@@ -1155,7 +1155,7 @@ export class Swarm {
       effort: a.effort,
       cli: a.cli,
       host: a.host === 'box' ? 'box' : 'local',
-      ...(a.host === 'box' ? { cloud: this.boxMachines.stateOf(a.machine ?? machineName(a.id)), needsSignIn: !!a.needsSignIn } : {}),
+      ...(a.host === 'box' ? { cloud: this.boxMachines.stateOf(a.machine ?? machineName(a.id)), needsSignIn: !!a.needsSignIn, signInCli: this.heldCli(a) } : {}),
       terminal: !!rt.terminal,
       status: a.status,
       issueNumber: a.issueNumber,
@@ -2642,8 +2642,13 @@ export class Swarm {
 
   /** The coding agent to sign in: the one a held task's conversation is with, else their pick. */
   private signInCli(a: PersistedAgent): AgentCli {
+    return this.heldCli(a) || a.cli || this.state.settings.defaultCli;
+  }
+
+  /** The coding agent whose conversation the task held for a sign-in goes on with. */
+  private heldCli(a: PersistedAgent): BoxCliId | null {
     const sign = this.signIns.get(a.id);
-    return (sign?.held && sign.goesOnWith) || a.cli || this.state.settings.defaultCli;
+    return sign?.held ? sign.goesOnWith : null;
   }
 
   /** At a task that waits for no sign-in: one in their terminal would end the CLI there. Their next session's check asks for it. */
@@ -4277,6 +4282,7 @@ export class Swarm {
     if (patch.defaultEffort !== undefined && EFFORTS.includes(patch.defaultEffort)) s.defaultEffort = patch.defaultEffort;
     if (patch.runtime === 'terminal' || patch.runtime === 'sdk') s.runtime = patch.runtime;
     if (s.defaultCli !== defaultCli || s.runtime !== runtime) this.tellWhoCannotStart();
+    if (s.defaultCli !== defaultCli) for (const a of this.state.agents) if (a.host === 'box' && !a.cli && a.needsSignIn) void this.checkSignIn(a, true);
     if (patch.scaling === 'approve' || patch.scaling === 'auto') s.scaling = patch.scaling;
     if (patch.maxAgents !== undefined) s.maxAgents = clampMaxAgents(patch.maxAgents);
     if (patch.ceoHeartbeatMin !== undefined) s.ceoHeartbeatMin = Math.max(0, Math.min(1440, Math.round(Number(patch.ceoHeartbeatMin)) || 0));

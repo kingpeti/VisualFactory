@@ -57,12 +57,16 @@ export function officeReader(roots: () => string[]): OfficeReader {
     return [...names.slice(0, LIST_MAX), ...(names.length > LIST_MAX ? [`... and ${names.length - LIST_MAX} more`] : [])].join('\n');
   };
 
-  const read = async (target: string, offset: number) => {
+  const regularFile = async (target: string) => {
     const file = await resolve(target);
     const kind = await fs.stat(file);
     if (kind.isDirectory()) throw new Error(`${target} is a folder: use list_directory.`);
     if (!kind.isFile()) throw new Error(`${target} isn't a regular file.`); // opening a named pipe could wait for ever
-    const handle = await fs.open(file, 'r');
+    return file;
+  };
+
+  const read = async (target: string, offset: number) => {
+    const handle = await fs.open(await regularFile(target), 'r');
     try {
       const { size } = await handle.stat();
       const buffer = Buffer.alloc(READ_BYTES + 1);

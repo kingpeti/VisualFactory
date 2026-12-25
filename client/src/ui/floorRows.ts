@@ -50,8 +50,8 @@ export function agentLabel(a: Pick<Agent, 'cli' | 'role'>, settings: Runtime, cl
  * A cloud agent waiting for the manager to sign their coding agent in (docs/cloud.md): its name ("Claude Code"),
  * else null. A cloud agent's coding agent always runs in a terminal, whatever the office's runtime.
  */
-export function signInFor(a: Pick<Agent, 'cli' | 'role' | 'host' | 'needsSignIn'>, settings: Pick<SwarmSettings, 'defaultCli'>): string | null {
-  return a.role !== 'ceo' && a.host === 'box' && a.needsSignIn ? CLI_NAMES[a.cli || settings.defaultCli] : null;
+export function signInFor(a: Pick<Agent, 'cli' | 'role' | 'host' | 'needsSignIn' | 'signInCli'>, settings: Pick<SwarmSettings, 'defaultCli'>): string | null {
+  return a.role !== 'ceo' && a.host === 'box' && a.needsSignIn ? CLI_NAMES[a.signInCli || a.cli || settings.defaultCli] : null;
 }
 
 /** What someone is on, in words. */
