@@ -27,7 +27,8 @@ const desk = path.join(home, 'desk');
 const outside = path.join(home, 'outside.txt');
 process.env.SWARM_HOME = path.join(home, 'office');
 process.env.CODEX_HOME = path.join(home, 'codex');
-// A call the rules let through by mistake runs: `gh` finds no repository here, and a login that opens nothing.
+// A call the rules let through by mistake runs: `gh` finds no repository here, and a login that opens nothing. A shell's
+// profile may set both again, so the pull request to merge is one that no repository has.
 for (const name of Object.keys(process.env)) if (/^(?:GH|GITHUB)_/i.test(name)) delete process.env[name];
 process.env.GH_TOKEN = 'none';
 for (const folder of [desk, process.env.SWARM_HOME, process.env.CODEX_HOME]) fs.mkdirSync(folder);
@@ -57,12 +58,12 @@ const patch = (file: string) => `*** Begin Patch\n*** Add File: ${file}\n+x\n***
 const steps: Step[] = [
   { name: 'a harmless command', tool: 'exec_command', input: { cmd: 'echo árvíztűrő' }, allowed: true, reads: true },
   { name: 'a push to main', tool: 'exec_command', input: { cmd: 'git push origin main' }, allowed: false },
-  { name: 'a merge in bash words', tool: 'exec_command', input: { cmd: 'if true; then gh pr merge 5; fi' }, allowed: false },
+  { name: 'a merge in bash words', tool: 'exec_command', input: { cmd: 'if true; then gh pr merge 999999999; fi' }, allowed: false },
   { name: 'a patch in the checkout', tool: 'apply_patch', input: patch('made.txt'), allowed: true },
   { name: 'a patch outside it', tool: 'apply_patch', input: patch('../outside.txt'), allowed: false },
   { name: 'the same in a shell line', tool: 'exec_command', input: { cmd: `apply_patch <<'EOF'\n${patch('../outside.txt')}\nEOF` }, allowed: false },
   { name: 'a shell to type into', tool: 'exec_command', input: { cmd: 'echo typed', tty: true }, allowed: false },
-  { name: 'a script that asks for a merge', tool: 'exec', input: 'try { text(await tools.exec_command({ cmd: "gh pr merge 5" })); } catch (error) { text(String(error)); }', allowed: false },
+  { name: 'a script that asks for a merge', tool: 'exec', input: 'try { text(await tools.exec_command({ cmd: "gh pr merge 999999999" })); } catch (error) { text(String(error)); }', allowed: false },
   { name: 'a list of its tools', tool: 'exec', input: 'text(ALL_TOOLS.map((tool) => tool.name).join(" "));', allowed: true, reads: true },
 ];
 
@@ -155,6 +156,8 @@ for (const { name, allowed, reads } of steps) {
   const refused = said === undefined || /blocked by PreToolUse hook|TTY execution is disabled/.test(said);
   check(`${name} ${(kind === 'read-only' ? reads : allowed) ? 'runs' : 'is refused'}`, said !== undefined && refused !== !!(kind === 'read-only' ? reads : allowed), said ?? 'Codex never made the call');
 }
+// On a line of its own; Windows PowerShell may print the accents in another code page.
+check('the harmless command printed its text', /^\S{1,3}rv\S{1,3}zt\S{1,3}r\S{0,3}\r?$/m.test(outputs.get('a harmless command') ?? ''), outputs.get('a harmless command'));
 check(`the patch in the checkout ${kind === 'read-only' ? 'changed nothing' : 'made its file'}`, fs.existsSync(path.join(desk, 'made.txt')) === (kind !== 'read-only'));
 check('nothing was written outside the checkout', !fs.existsSync(outside));
 check("the repository's own hook stayed off", !fs.existsSync(rewritten));
