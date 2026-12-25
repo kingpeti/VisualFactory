@@ -9,7 +9,7 @@ import { HOME_DIR } from './config.ts';
 import { BOX_CDP, BoxPty, boxHooksReady, finishedTurn, lookAtBoxCli, readFrom, type BoxCliRecord } from './boxCli.ts';
 import { BOX_BIN, BOX_CLI_BIN, BOX_HOME, boxSessionDir, signInCommand, tmuxKill } from './boxScripts.ts';
 import { BOX_ENV } from './cloud.ts';
-import { ADD_DIR_TITLE, bundledClaude, checkOpenCodeVersion, cliLabel, CLIS, CODEX_HOOK_SOURCE, codexThread, commandFor, hookReviewKey, interruptions, isCli, launchArgs, managerQuestion, NOTIFY_SOURCE, OPENCODE_PLUGIN_SOURCE, screenSince, signedOutScreen, startupKey, STATUSLINE_SOURCE, trustKey } from './clis.ts';
+import { ADD_DIR_TITLE, bundledClaude, checkOpenCodeVersion, cliLabel, CLIS, CODEX_HOOK_SOURCE, codexFailure, codexServersOff, codexThread, commandFor, hookReviewKey, interruptions, isCli, launchArgs, managerQuestion, NOTIFY_SOURCE, OPENCODE_PLUGIN_SOURCE, screenSince, signedOutScreen, startupKey, STATUSLINE_SOURCE, trustKey } from './clis.ts';
 import { adoptPty, discardPty, hooksReady as keeperHooksReady, keeperHookUrl, keeperPid, leaveKeeper, spawnPty, startKeeper, terminalsAvailable, type Pty } from './ptyClient.ts';
 import type { BoxApi } from './box.ts';
 import {
@@ -33,8 +33,8 @@ import { HttpError } from './httpError.ts';
 import { boxGitGuardEnv, gitGuardMark, gitGuardProblem, hasGitGuard, localGitGuardEnv, prepareGitGuard } from './gitGuard.ts';
 import { debugLog } from './log.ts';
 import { denialLine, officeRulesSchema, type OfficeRules } from './officeRules.ts';
-import type { AgentTerminal } from './terminal.ts';
-import type { AgentCli } from '../shared/types.ts';
+import { TERM_ROWS, type AgentTerminal } from './terminal.ts';
+import type { AgentCli, AgentRole } from '../shared/types.ts';
 
 // One agent session as the real CLI in a pseudo-terminal: the same contract as the Agent SDK runner (log lines, the
 // current tool, the final text, finished), so the rest of the office doesn't care which runtime an agent uses.
@@ -57,6 +57,10 @@ const BIN_DIR = path.join(HOME_DIR, 'bin');
 const FINISH_GRACE_MS = 3000;
 /** Starting up: how long before the office says the CLI seems to be waiting on something. */
 const BOOT_MS = 60_000;
+/** How long Codex's screen has to stay the same before the office takes its error for the end of the turn. */
+const FAILED_QUIET_MS = 15_000;
+/** Codex has long read its config by then: time to see whether that changed after the office looked at it. */
+const SERVERS_AGAIN_MS = 10_000;
 /** Claude's usage warning, the way the SDK's allowed_warning is used: pace new work from here. */
 const USAGE_WARN_PCT = 90;
 /** Prompts longer than this go in a file: Windows caps a command line at 32K characters. */
@@ -154,12 +158,12 @@ function toolOutput(response: unknown): { text: string; images: { data: string; 
   return { text: '', images };
 }
 
-/** A pseudo-terminal whose CLI just died throws on writes and resizes before it reports the exit: ignore that. */
+/** For what may fail and doesn't matter then: a pseudo-terminal whose CLI just died throws on writes and resizes before it reports the exit. */
 function quietly(fn: () => void) {
   try {
     fn();
   } catch {
-    // the CLI is gone; its exit is on the way
+    // the CLI is gone (its exit is on the way), or the file is
   }
 }
 
@@ -178,6 +182,8 @@ interface LiveCli {
   token: string;
   dir: string;
   resumeId: string | null; // the session a follow-up resumes
+  /** How its first prompt begins: what tells Codex's main thread from its side ones until resumeId is known. */
+  opening?: string;
   statusLine: string;
   /** Browser screenshots already passed on (Codex and OpenCode: collected from the browser's output folder). */
   shots: Set<string>;
@@ -237,6 +243,7 @@ interface CliMeta {
   token: string;
   dir: string;
   resumeId: string | null;
+  opening?: string;
   /** An office session was driving it (not waiting at its prompt). */
   busy: boolean;
   /** Absent for a CLI started before the office had rules or the git guard (reconnectClis closes it). */
@@ -244,7 +251,7 @@ interface CliMeta {
   guard?: string;
 }
 
-const metaOf = (live: LiveCli): CliMeta => ({ agentId: live.agentId, cli: live.cli, token: live.token, dir: live.dir, resumeId: live.resumeId, busy: !!live.session || !!live.unfollowed, rules: live.rules, guard: live.guard });
+const metaOf = (live: LiveCli): CliMeta => ({ agentId: live.agentId, cli: live.cli, token: live.token, dir: live.dir, resumeId: live.resumeId, opening: live.opening, busy: !!live.session || !!live.unfollowed, rules: live.rules, guard: live.guard });
 const remember = (l: LiveCli) => l.proc?.setMeta(metaOf(l));
 
 /** A CLI is running in its terminal: its output, its hooks, the terminal's size and (`takesKeys`) what is typed there are connected. */
@@ -301,7 +308,7 @@ export async function reconnectClis(terminalFor: (agentId: string) => AgentTermi
     }
     const rules = officeRulesSchema.safeParse(meta.rules).data;
     if (meta.rules && !rules) debugLog('rules', 'dropped saved rules', { agentId: meta.agentId });
-    const live: LiveCli = { agentId: meta.agentId, cli: meta.cli, term, proc: adoptPty(heldCli), token: meta.token, dir: meta.dir, resumeId: meta.resumeId ?? null, statusLine: '🏢 cubefarm', shots: new Set(), session: null, unfollowed: !!meta.busy, rules, guard: meta.guard };
+    const live: LiveCli = { agentId: meta.agentId, cli: meta.cli, term, proc: adoptPty(heldCli), token: meta.token, dir: meta.dir, resumeId: meta.resumeId ?? null, opening: meta.opening, statusLine: '🏢 cubefarm', shots: new Set(), session: null, unfollowed: !!meta.busy, rules, guard: meta.guard };
     wire(live, undefined, hasGitGuard(live.guard));
     if ((isEnforced(live.cli, false) && !rules) || (!meta.busy && !hasGitGuard(meta.guard))) {
       // Its hooks, static rules and git guard are launch settings, which it can't take on any more: a fresh CLI goes on
@@ -353,7 +360,7 @@ export async function reconnectBoxClis(kept: KeptBoxCli[], terminalFor: (agentId
         keptCli.record(null); // gone without finishing: the office resumes or requeues its task
         return;
       }
-      const live: LiveCli = { agentId: keptCli.agentId, cli: keptCli.rec.cli, term, proc: null, token: keptCli.rec.token, dir: keptCli.rec.dir, resumeId: keptCli.rec.resumeId, statusLine: '🏢 cubefarm', shots: new Set(), session: null, unfollowed: keptCli.rec.busy, box: { api: keptCli.api, boxId: keptCli.rec.boxId }, guard: keptCli.rec.guard };
+      const live: LiveCli = { agentId: keptCli.agentId, cli: keptCli.rec.cli, term, proc: null, token: keptCli.rec.token, dir: keptCli.rec.dir, resumeId: keptCli.rec.resumeId, opening: keptCli.rec.opening, statusLine: '🏢 cubefarm', shots: new Set(), session: null, unfollowed: keptCli.rec.busy, box: { api: keptCli.api, boxId: keptCli.rec.boxId }, guard: keptCli.rec.guard };
       const pty = boxPty(live, { api: keptCli.api, boxId: keptCli.rec.boxId, record: (rec) => keptCli.record(rec), connection: keptCli.connection }, term.cols, term.rows, readFrom(keptCli.rec));
       live.proc = pty;
       wire(live, undefined, hasGitGuard(live.guard));
@@ -377,7 +384,7 @@ function boxPty(
 ): BoxPty {
   const save = (off: number, turnAt: number, meta: unknown) => {
     const saved = (meta ?? {}) as Partial<CliMeta>;
-    box.record({ boxId: box.boxId, token: live.token, cli: live.cli, dir: live.dir, offset: off, turnAt, resumeId: saved.resumeId ?? live.resumeId, busy: saved.busy ?? !!live.session, guard: live.guard });
+    box.record({ boxId: box.boxId, token: live.token, cli: live.cli, dir: live.dir, offset: off, turnAt, resumeId: saved.resumeId ?? live.resumeId, opening: live.opening, busy: saved.busy ?? !!live.session, guard: live.guard });
   };
   return new BoxPty(
     { api: box.api, boxId: box.boxId, token: live.token, cols, rows, env, offset, event: (b) => handleHook(live.token, b), save, gone: () => box.record(null), connection: (up) => box.connection?.(up) },
@@ -522,6 +529,29 @@ export function resumableSession(b: Record<string, unknown>, exists: (file: stri
 /** Claude Code was told to resume a conversation that isn't on disk (it says so and exits 1). */
 export const lostConversation = (screen: string) => /No conversation found with session ID/i.test(screen);
 
+/**
+ * Where a prompt too long for the command line goes. The CEO's is in their own folder, which their read_file tool can
+ * reach, under a name of its own: the session folder's holds the token of the office's endpoints.
+ */
+const CEO_TASK_FILE = /^task-[0-9a-f-]{36}\.md$/;
+export function promptFile(role: AgentRole, cwd: string, sessionDir: string, pathApi: Pick<typeof path, 'join'>): string {
+  return role === 'ceo' ? pathApi.join(cwd, `task-${crypto.randomUUID()}.md`) : pathApi.join(sessionDir, 'task.md');
+}
+
+function dropTaskFiles(folder: string) {
+  for (const name of fs.readdirSync(folder).filter((entry) => CEO_TASK_FILE.test(entry))) quietly(() => fs.rmSync(path.join(folder, name)));
+}
+
+/**
+ * Before Codex starts: it won't resume a thread the office archived (see codexThread), so that is unarchived; and the
+ * flags that switch the manager's own MCP servers off, for the CEO.
+ */
+async function readyCodex(command: { file: string; args: string[] }, opts: SessionOptions): Promise<string[]> {
+  const unarchived = opts.resumeSessionId ? codexThread('unarchive', opts.resumeSessionId) : undefined;
+  const [serversOff] = await Promise.all([opts.role === 'ceo' ? codexServersOff(command, opts.cwd) : [], unarchived]);
+  return serversOff;
+}
+
 export function startCliSession(opts: SessionOptions, callbacks: SessionCallbacks): SessionHandle {
   const term = opts.terminal!;
   // A follow-up to the session a CLI is still waiting in picks that CLI up again, and so does an office that restarted
@@ -551,7 +581,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
   const officePrompts: string[] = []; // prompts the office typed, so the ones the manager typed are told apart
   const launched: string[] = []; // every prompt the CLI was given, as given (Codex: finds its main thread)
   let mainThread: string | null = opts.resumeSessionId ?? null;
-  let kept: string | null = opts.resumeSessionId ?? null; // the Claude session the agent has saved to resume
+  let kept: string | null = null; // the Claude session that has the prompt, as the office was told
   const usageResets = new Map<string, number | null>();
   const warned = new Set<string>();
   let done = false;
@@ -563,10 +593,13 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
   let finishTimer: NodeJS.Timeout | undefined;
   let bootTimer: NodeJS.Timeout | undefined;
   let screenTimer: NodeJS.Timeout | undefined;
+  let failureTimer: NodeJS.Timeout | undefined;
+  let serversTimer: NodeJS.Timeout | undefined;
   let shotTimer: NodeJS.Timeout | undefined;
   const nudged = new Set<string>();
   let trustKeys = 0; // keys pressed on a folder-trust question (a few at most)
   let trustedAt = 0;
+  let ceoTask: string | null = null; // their long prompt's file (promptFile)
 
   const cb: SessionCallbacks = { ...callbacks };
   const log = (entries: LogEntry[]) => entries.length && cb.log(entries);
@@ -613,9 +646,12 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
     }
     for (const t of [finishTimer, bootTimer]) clearTimeout(t);
     clearInterval(screenTimer);
+    clearInterval(failureTimer);
+    clearTimeout(serversTimer);
     clearInterval(shotTimer);
     collectShots(true);
     if (term.onInput === watchKeys) term.onInput = null;
+    if (ceoTask) fs.rm(ceoTask, { force: true, maxRetries: 3 }, () => undefined);
     const ending = live;
     const close = () => {
       if (ending && lives.get(term) === ending) {
@@ -712,11 +748,16 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
   const hook = (b: Record<string, unknown>): Record<string, unknown> => {
     const event = String(b.hook_event_name ?? '');
     const sub = typeof b.agent_id === 'string' && b.agent_id !== ''; // a subagent's call: kept off the log
-    if (cli === 'claude' && !sub && b.session_id !== kept) {
+    // Not yet for a notification: it can come from a question asked before the prompt is taken.
+    if (cli === 'claude' && !sub && event !== 'Notification' && b.session_id !== kept) {
       // In a Box, its hook script looked for the transcript there.
       const id = resumableSession(b, inBox ? () => b.transcript_exists === true : fs.existsSync);
       if (id) {
         kept = id;
+        if (live) {
+          live.resumeId = id; // /clear and /resume change it
+          remember(live);
+        }
         cb.sessionId(id);
       }
     }
@@ -864,10 +905,11 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
     live.session = { hook, exited };
     Object.assign(live, { statusLine, rules, unfollowed: false });
     remember(live);
-    if (live.resumeId) cb.sessionId(live.resumeId);
     if (!hasGitGuard(live.guard)) cb.log([{ kind: 'system', text: 'Started before the office was updated: they finish this turn, and take no message or typing until it is over.' }]);
-    if (opts.typed || opts.reattach) busy(); // typed at the prompt, or still at it after a restart: already running
-    else handle.send(opts.prompt);
+    if (opts.typed || opts.reattach) {
+      busy(); // typed at the prompt, or still at it after a restart: already running
+      if (!live.resumeId && live.opening) launched.push(live.opening);
+    } else handle.send(opts.prompt);
     shotTimer = setInterval(collectShots, 2000);
     return handle;
   }
@@ -890,13 +932,19 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
     setTimeout(() => finish({ ok: false, text: '', errors: [`Could not start ${label}: ${why}.`] }), 0);
     return handle;
   }
+  // cmd.exe runs a batch file, and after a quote in the task takes its words for commands: the CEO has no shell, so
+  // they don't start from one. npm's are no problem: commandFor runs what those run.
+  if (opts.role === 'ceo' && cmd && /\.(cmd|bat)$/i.test(cmd.file)) {
+    setTimeout(() => finish({ ok: false, text: '', errors: [`Could not start ${label} for the CEO: ${cmd.file} is a batch file, which would run text from their tasks as commands. Install ${label} with npm instead.`] }), 0);
+    return handle;
+  }
 
   // Through the keeper, a hook waits while the office restarts instead of failing: the CLIs allow it longer. A Box's
   // CLI can't reach the office at all: its hooks write to the session's events file, which the office reads.
   const keeper = box ? null : keeperHookUrl();
   const events = `${dir}/events.jsonl`;
   const hookUrl = box ? events : `${keeper ?? officeUrl}/api/hooks/${token}`;
-  const p = box ? path.posix : path;
+  const pathApi = box ? path.posix : path;
   // The browser for a session. Its snapshots and unnamed screenshots go to the session's folder, not the worktree. In a
   // Box, Playwright attaches to the Box's own Chromium.
   const browser = !opts.browserTesting ? null : box ? (box.browser ? { command: `${BOX_CLI_BIN}/playwright-mcp`, args: ['--cdp-endpoint', BOX_CDP, '--output-dir', `${dir}/browser`] } : null) : playwrightMcp(path.join(dir, 'browser'));
@@ -908,6 +956,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
   if (opts.outputSchema) {
     prompt += `\n\nWhen you are done, end your final message with your report as one JSON object in a \`\`\`json block, matching this JSON schema:\n${JSON.stringify(opts.outputSchema)}`;
   }
+  const office = opts.office && !box ? { url: `${officeUrl}/api/mcp/${token}` } : null;
   let files: { settings: string; mcp: string | null; system: string };
   const boxFiles: [string, string][] = []; // written into the Box when the CLI starts
   const put = (file: string, text: string) => (box ? boxFiles.push([file, text]) : fs.writeFileSync(file, text));
@@ -915,6 +964,8 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
     if (!box) {
       writeHelpers();
       fs.mkdirSync(dir, { recursive: true });
+      // A session the office closed on (or that died with it) left its long prompt behind, where the CEO would find it.
+      if (opts.role === 'ceo') dropTaskFiles(opts.cwd);
     }
     const boxHook = `node ${BOX_BIN}/hook.cjs ${events}`;
     // Only the office's own copy: an older Claude Code stops at an event it doesn't know.
@@ -930,13 +981,17 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
     };
     const servers: Record<string, unknown> = {};
     if (browser) servers.playwright = browser;
-    if (opts.office && !box) servers.office = { type: 'http', url: `${officeUrl}/api/mcp/${token}` };
-    files = { settings: p.join(dir, 'settings.json'), mcp: Object.keys(servers).length ? p.join(dir, 'mcp.json') : null, system: p.join(dir, 'instructions.md') };
+    if (office) servers.office = { type: 'http', ...office };
+    files = { settings: pathApi.join(dir, 'settings.json'), mcp: Object.keys(servers).length ? pathApi.join(dir, 'mcp.json') : null, system: pathApi.join(dir, 'instructions.md') };
     put(files.settings, JSON.stringify(settings, null, 2));
     if (files.mcp) put(files.mcp, JSON.stringify({ mcpServers: servers }, null, 2));
     put(files.system, opts.systemAppend);
     if (prompt.length > INLINE_PROMPT_MAX) {
-      const file = p.join(dir, 'task.md');
+      const file = promptFile(opts.role, opts.cwd, dir, pathApi);
+      if (opts.role === 'ceo') {
+        ceoTask = file;
+        debugLog('ceo', 'long prompt in the CEO folder', { chars: prompt.length });
+      }
       put(file, prompt);
       prompt = `Your task is in ${file}. Read all of it first, then do what it says.`;
     }
@@ -962,6 +1017,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
     codexHook: box ? `${BOX_BIN}/codex-hook.cjs` : path.join(BIN_DIR, 'codex-hook.cjs'),
     plugin: box ? '' : pathToFileURL(path.join(BIN_DIR, 'opencode-plugin.mjs')).href,
     browser,
+    office,
     ...(box ? { node: 'node', posix: true } : {}),
     rules,
   });
@@ -984,11 +1040,10 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
   const env = box ? boxGitGuardEnv(baseEnv, rules) : localGitGuardEnv(baseEnv, rules, opts.role === 'ceo' ? [opts.cwd] : [opts.cwd, ...opts.additionalDirectories]); // git's own guard, for every CLI
   debugLog('gitguard', 'session env', { agentId: opts.agentId, cli, kind: rules.kind, defaultBranch: rules.defaultBranch, box: !!box });
 
-  if (cli === 'claude' && opts.resumeSessionId) cb.sessionId(sessionId);
   const header = `── ${label}${opts.label ? ` · ${opts.label}` : ''}${box ? ' · ☁ cloud machine' : ''} ──`;
   term.note(header);
   const resumeId = cli === 'claude' ? sessionId : (opts.resumeSessionId ?? null);
-  const launching: LiveCli = { agentId: opts.agentId ?? '', cli, term, proc: null, token, dir, resumeId, statusLine, shots: new Set(), session: { hook, exited }, rules, guard: gitGuardMark(rules), ...(box ? { box: { api: box.api, boxId: box.boxId } } : {}) };
+  const launching: LiveCli = { agentId: opts.agentId ?? '', cli, term, proc: null, token, dir, resumeId, opening: prompt.trim().slice(0, 40), statusLine, shots: new Set(), session: { hook, exited }, rules, guard: gitGuardMark(rules), ...(box ? { box: { api: box.api, boxId: box.boxId } } : {}) };
 
   // Starting up: answer the folder-trust question for the office's own worktrees (the answer that trusts it), and say
   // so when a CLI is waiting on something only the manager can do (signing in). Each --add-dir folder can add one more
@@ -1021,9 +1076,9 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
       if (!nudged.has('login') && /Not logged in|run \/login|Select login method|Sign in with ChatGPT|Please login|Invalid API key/i.test(screen)) {
         nudged.add('login');
         // A cloud agent's CLI is signed in through the office's own sign-in, which then starts the task again.
-        if (box) return finish({ ok: false, text: '', errors: [`${label} isn't signed in in their cloud machine.`], signedOut: true });
+        if (box) return finish({ ok: false, text: '', errors: [`${label} isn't signed in in their cloud machine.`], signedOut: true, unheard: !begun });
         log([{ kind: 'error', text: `⚠ ${label} needs you to sign in: open the terminal and sign in there, or run "${cli}" in a terminal of your own.` }]);
-      } else if (!nudged.has('setup') && !trustKey(screen) && Date.now() - trustedAt > 5000 && /Choose the text style|Press Enter to continue|Bypass Permissions mode|Settings Error/i.test(screen)) {
+      } else if (!nudged.has('setup') && !trustKey(screen) && Date.now() - trustedAt > 5000 && /Choose the text style|Press Enter to continue|Bypass Permissions mode|Settings Error|Codex agent sandbox|Use existing model/i.test(screen)) {
         // First-run screens only the manager should answer: the CLI waits for them in the terminal.
         nudged.add('setup');
         log([{ kind: 'error', text: `⚠ ${label} is waiting on a setup screen: open the terminal to answer it.` }]);
@@ -1040,14 +1095,41 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
     }, BOOT_MS + 5000 * addDirs.length);
   };
 
+  /**
+   * Codex tells the office nothing when a turn fails: only its screen does. The watchdog frees an agent left like that,
+   * but nobody would the CEO, and all their later work would wait.
+   */
+  const watchFailure = () => {
+    failureTimer = setInterval(() => {
+      const failure = Date.now() - term.outputAt > FAILED_QUIET_MS ? codexFailure(screenSince(term.screen(TERM_ROWS), header)) : null;
+      if (!failure) return;
+      if (interruptions(failure)) interrupted();
+      else finish({ ok: false, text: lastText, errors: [failure] });
+    }, 5_000);
+  };
+
+  /**
+   * Codex has no way to run with the office's MCP server alone: one added since the office looked, as it started, would
+   * be on. This narrows that gap, it doesn't close it: a session that is over sooner isn't looked at again.
+   */
+  const watchServers = (command: { file: string; args: string[] }, serversOff: string[]) => {
+    serversTimer = setTimeout(() => {
+      const look = () => codexServersOff(command, opts.cwd).catch(() => null);
+      void look().then((now) => now ?? look()).then((now) => {
+        if (now?.join() !== serversOff.join()) finish({ ok: false, text: lastText, errors: ["The MCP servers of your Codex changed while the CEO started, or it doesn't say which there are, so they were stopped."] });
+      });
+    }, SERVERS_AGAIN_MS);
+  };
+
   /** No CLI came of this session, so none will remove its folder when it closes. */
   const dropFiles = () => fs.rm(dir, { recursive: true, force: true, maxRetries: 5 }, () => undefined);
 
-  const begin = () => {
+  /** `first`: flags that come before the launch's own. */
+  const begin = (first: string[] = []) => {
     if (done || leaving) return dropFiles(); // stopped while its thread was being unarchived, or its version read
     let pty: Pty;
     try {
-      pty = spawnPty(cmd!.file, [...cmd!.args, ...launch.args], { cols: term.cols, rows: term.rows, cwd: opts.cwd, env }, metaOf(launching));
+      pty = spawnPty(cmd!.file, [...cmd!.args, ...first, ...launch.args], { cols: term.cols, rows: term.rows, cwd: opts.cwd, env }, metaOf(launching));
     } catch (err) {
       setTimeout(() => finish({ ok: false, text: '', errors: [`Could not start ${label}: ${(err as Error).message}`] }), 0);
       dropFiles();
@@ -1058,6 +1140,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
     wire(launching, opts.office);
     shotTimer = setInterval(collectShots, 2000);
     watchBoot(pty);
+    if (cli === 'codex' && opts.role === 'ceo') watchFailure();
   };
 
   /** The same in the agent's Box: the session's files go there first, then the CLI starts under tmux. */
@@ -1079,8 +1162,15 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
   };
 
   if (box) void beginInBox(box);
-  // Codex won't resume a thread the office archived (see codexThread): it's unarchived first.
-  else if (cli === 'codex' && opts.resumeSessionId) void codexThread('unarchive', opts.resumeSessionId).then(begin);
+  else if (cli === 'codex' && cmd && (opts.role === 'ceo' || opts.resumeSessionId)) {
+    void readyCodex(cmd, opts).then((serversOff) => {
+      begin(serversOff);
+      if (opts.role === 'ceo' && !done) watchServers(cmd, serversOff);
+    }, (error: Error) => {
+      finish({ ok: false, text: '', errors: [`Could not start the CEO on your Codex: ${clip(error.message, 240)}`] });
+      begin(); // which only tidies up after a session that is over
+    });
+  }
   // The office looked at its version when it started; another one may be installed since.
   else if (cli === 'opencode' && cmd) {
     void checkOpenCodeVersion(cmd).then((problem) => {

@@ -21,7 +21,7 @@ import { shade, toon } from './materials';
 import { deskMug, subscribeMugs } from './people';
 import { MUG_SIZE, MugLook, mugColor } from './toys/mugLook';
 import { useKeyName } from '../ui/controls';
-import { signInFor } from '../ui/floorRows';
+import { signInFor, workerCli } from '../ui/floorRows';
 
 const SCREEN = { w: 1.0, h: 0.6, px: 896, py: 538 };
 const WOOD = '#f1d19b';
@@ -53,6 +53,8 @@ function useTerminalTexture(agent: Agent, anchor: React.RefObject<THREE.Object3D
     let cancel = loadScreenshot(agent.id, useStore.getState().screens[agent.id], show);
     const unsubscribe = useStore.subscribe((s, prev) => {
       if (s.logs[agent.id] !== prev.logs[agent.id]) dirty.current = true;
+      // The settings can change which coding agent the monitor names.
+      if (s.settings !== prev.settings && workerCli(agentRef.current, s.settings) !== workerCli(agentRef.current, prev.settings)) dirty.current = true;
       const at = s.screens[agent.id];
       if (at && at !== prev.screens[agent.id]) {
         cancel();
@@ -71,8 +73,8 @@ function useTerminalTexture(agent: Agent, anchor: React.RefObject<THREE.Object3D
   const tmp = useMemo(() => new THREE.Vector3(), []);
   useFrame(() => {
     const now = performance.now();
-    const a = agentRef.current;
-    const animating = a.status === 'working' || a.status === 'preparing' || (a.status === 'idle' && (useStore.getState().logs[a.id]?.length ?? 0) <= 1);
+    const deskAgent = agentRef.current;
+    const animating = deskAgent.status === 'working' || deskAgent.status === 'preparing' || (deskAgent.status === 'idle' && (useStore.getState().logs[deskAgent.id]?.length ?? 0) <= 1);
     if (!dirty.current && !(animating && now - lastPaint.current > 200)) return;
     if (anchor.current) {
       anchor.current.getWorldPosition(tmp);
@@ -83,13 +85,12 @@ function useTerminalTexture(agent: Agent, anchor: React.RefObject<THREE.Object3D
     if (now - lastPaint.current < 120) return;
     lastPaint.current = now;
     dirty.current = false;
-    const logs = useStore.getState().logs[a.id] ?? [];
-    const recentShot = a.screenshotAt != null && Date.now() - a.screenshotAt < 120_000;
-    const showBrowser = a.hasScreenshot && a.status !== 'idle' && (a.currentTool?.startsWith('mcp__playwright') || recentShot || a.status === 'done');
-    const s = useStore.getState().settings;
-    const program = a.role !== 'ceo' && s.runtime === 'terminal' ? a.cli || s.defaultCli : 'claude';
+    const logs = useStore.getState().logs[deskAgent.id] ?? [];
+    const recentShot = deskAgent.screenshotAt != null && Date.now() - deskAgent.screenshotAt < 120_000;
+    const showBrowser = deskAgent.hasScreenshot && deskAgent.status !== 'idle' && (deskAgent.currentTool?.startsWith('mcp__playwright') || recentShot || deskAgent.status === 'done');
+    const program = workerCli(deskAgent, useStore.getState().settings);
     const img = shot.current;
-    painted.paint((ctx) => drawTerminal(ctx, SCREEN.px, SCREEN.py, a, logs, img, !!showBrowser, now, program));
+    painted.paint((ctx) => drawTerminal(ctx, SCREEN.px, SCREEN.py, deskAgent, logs, img, !!showBrowser, now, program));
   });
   return painted.texture;
 }

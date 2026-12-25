@@ -80,7 +80,8 @@ Server (`server/`, Node + Express 5 + ws, run by tsx in development; esbuild bun
   as `agentRunner.ts`. Claude Code reports through HTTP hooks (`POST /api/hooks/:token`; PreToolUse and
   PreSkillShellCommand are answered by the office rules); Codex reports turn endings (notify) and, once the manager trusts them, its steps (`-c hooks.*`); OpenCode
   only turn endings. Codex/OpenCode screenshots are collected from the session's Playwright output folder. Esc in a
-  terminal ends the session as `interrupted`. The CEO's office tools are served over MCP (`/api/mcp/:token`).
+  terminal ends the session as `interrupted`. The CEO's office tools are served over MCP
+  (`/api/mcp/:token`; Claude Code finds it in its `mcp.json`, Codex in `-c mcp_servers.office`).
 - `ptyHost.ts`: the terminal keeper, a detached process of its own (`launch` re-spawns it outside the office's process
   tree) holding the CLIs' pseudo-terminals and relaying their hooks, so agents keep working through office restarts.
   `ptyClient.ts` is the office's side (start/connect, spawn, adopt after a restart, local fallback); `ptyProtocol.ts`
@@ -91,7 +92,10 @@ Server (`server/`, Node + Express 5 + ws, run by tsx in development; esbuild bun
 - `terminal.ts`: `AgentTerminal`, a headless xterm mirror per agent (replay for late viewers, saved to disk), its
   `/ws/term` viewers, and keystrokes/resizes to the running CLI.
 - `ceo.ts`: the CEO's office MCP tools (`createOfficeTools`, zod-validated: `scale_team`, `configure_agent`, issues,
-  triage), `scalePlan` (team-size arithmetic), `ceoSystemPrompt`, `ceoJobPrompt`.
+  triage, `list_directory`, `read_file`, `save_notes`), `scalePlan` (team-size arithmetic), `ceoSystemPrompt` (by coding
+  agent), `ceoJobPrompt`.
+- `ceoFiles.ts`: `officeReader(roots)`: what `list_directory` and `read_file` show, only inside the floors' clones and the
+  CEO's folder (`<SWARM_HOME>/ceo`, the demo's `demo-ceo`), links resolved.
 - `backend.ts`: the `Backend` interface (everything touching GitHub, git, disk and sessions) and `realBackend`.
 - `machines.ts`: agents' machines, `MachineProvider`: each agent's own clone, worktree and temp folder (the local
   provider is folders under `<SWARM_HOME>/machines/<machine>/`, in `workspace.ts`; cloud agents' are Upstash Boxes).
@@ -132,7 +136,8 @@ Server (`server/`, Node + Express 5 + ws, run by tsx in development; esbuild bun
   (builder, tester, read-only, ceo); `sessionRules` makes builder, tester or CEO rules (no session is read-only yet);
   `officeRules.samples.ts` holds lines with their verdicts.
 - `cliRules.ts`: the office rules for Claude Code, in both runtimes: its tool calls as `ToolCall`s, the hooks'
-  answers (`claudeGuard`), the static `permissions.deny` backstop, `isEnforced(cli, inBox)`, `sessionRulesOf(opts)`.
+  answers (`claudeGuard`), the static `permissions.deny` backstop, `isEnforced(cli, inBox)`, `sessionRulesOf(opts)`; and
+  what keeps the CEO read-only (`CLAUDE_CEO_DENIED_TOOLS`, `codexCeoArgs`).
 - `shellCommands.ts`: `splitCommands(text, shell)`: a bash, PowerShell or cmd line as the commands it runs (null when
   it can't be read safely), for officeRules.ts.
 - `log.ts`: `debugLog(scope, message, data?)`, verbose logs printed only when `SWARM_DEBUG` turns the scope on (`1` or

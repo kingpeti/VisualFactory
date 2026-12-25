@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { CliView } from '../../../shared/types';
 import type { Agent } from '../store';
-import { agentLabel, doingText, floorRows, signInFor } from './floorRows';
+import { agentLabel, doingText, floorRows, signInFor, workerCli } from './floorRows';
 
 const agent = (p: Partial<Agent>): Agent =>
   ({ id: 'a', name: 'Ada', role: 'agent', cli: '', status: 'idle', task: null, issueNumber: null, issueTitle: null, prNumber: null, desk: 0, ...p }) as Agent;
@@ -29,10 +29,21 @@ describe('agentLabel', () => {
   });
 });
 
+describe('workerCli', () => {
+  it("is the CEO's own pick in Real terminals, whatever the office's default", () => {
+    const office = { runtime: 'terminal', defaultCli: 'codex' } as const;
+    expect(workerCli(agent({ role: 'ceo', cli: 'codex' }), terminals)).toBe('codex');
+    for (const cli of ['', 'opencode'] as const) expect(workerCli(agent({ role: 'ceo', cli }), office)).toBe('claude');
+    expect(workerCli(agent({}), office)).toBe('codex');
+    expect(workerCli(agent({ role: 'ceo', cli: 'codex' }), { ...office, runtime: 'sdk' })).toBe('claude');
+  });
+});
+
 describe('signInFor', () => {
   it('names the coding agent a cloud agent waits to have signed in, whatever the runtime', () => {
     expect(signInFor(agent({ host: 'box', needsSignIn: true }), { defaultCli: 'claude' })).toBe('Claude Code');
     expect(signInFor(agent({ host: 'box', needsSignIn: true, cli: 'codex' }), { defaultCli: 'claude' })).toBe('Codex');
+    expect(signInFor(agent({ host: 'box', needsSignIn: true, cli: 'codex', signInCli: 'claude' }), { defaultCli: 'codex' })).toBe('Claude Code'); // its conversation waits
     expect(signInFor(agent({ host: 'box', needsSignIn: false }), { defaultCli: 'claude' })).toBeNull();
     expect(signInFor(agent({ host: 'local', needsSignIn: true }), { defaultCli: 'claude' })).toBeNull(); // a stale flag from before a move
   });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { effectiveModel, isClaudeModel, localModel, modelSuggestions } from './models.ts';
+import { ceoCliOf, ceoModel, effectiveModel, isClaudeModel, localModel, modelSuggestions } from './models.ts';
 
 const claudeOffice = { defaultCli: 'claude' as const, defaultModel: 'claude-sonnet-5' };
 const codexOffice = { defaultCli: 'codex' as const, defaultModel: 'gpt-5.5-codex' };
@@ -49,6 +49,25 @@ describe('effectiveModel', () => {
   it("knows Claude Code's names and aliases", () => {
     expect(['claude-fable-5-1', 'Opus', 'sonnet', 'haiku', 'opusplan'].every(isClaudeModel)).toBe(true);
     expect(['gpt-5.5', 'opencode/big-pickle', 'o3', 'opencode/claude-sonnet-5'].some(isClaudeModel)).toBe(false);
+  });
+});
+
+describe('the CEO', () => {
+  it("runs their own pick, never the office's default, and only what the CEO can run", () => {
+    expect(ceoCliOf('codex')).toBe('codex');
+    for (const cli of ['', 'claude', 'opencode'] as const) expect(ceoCliOf(cli)).toBe('claude');
+  });
+
+  it("never falls back to the agents' default model on Claude Code", () => {
+    expect(ceoModel('', 'claude', claudeOffice, 'claude-opus-5-5')).toBe('claude-opus-5-5');
+    expect(ceoModel('gpt-5.5', 'claude', claudeOffice, 'claude-opus-5-5')).toBe('claude-opus-5-5');
+    expect(ceoModel('claude-fable-5-1', 'claude', claudeOffice, 'claude-opus-5-5')).toBe('claude-fable-5-1');
+  });
+
+  it("gives Codex a name it knows, the office's default for it, or none", () => {
+    expect(ceoModel('claude-opus-5-5', 'codex', claudeOffice, 'claude-opus-5-5')).toBe('');
+    expect(ceoModel('claude-opus-5-5', 'codex', codexOffice, 'claude-opus-5-5')).toBe('gpt-5.5-codex');
+    expect(ceoModel('ollama/gpt-oss:20b', 'codex', claudeOffice, 'claude-opus-5-5')).toBe('ollama/gpt-oss:20b');
   });
 });
 

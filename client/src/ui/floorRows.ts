@@ -1,6 +1,7 @@
 // The floor as a list (FloorList.tsx), for anyone who can't use the 3D view: one row per person with their status in
 // words and its shape, the coding agent they run, and what they're doing. Pure, so the wording is tested.
 
+import { ceoCliOf } from '../../../shared/models';
 import type { AgentCli, AgentStatus, CliView, SwarmSettings } from '../../../shared/types';
 import type { Agent } from '../store';
 import { KIND_ICON, STATUS_KIND, type StatusKind } from './statusLook';
@@ -33,8 +34,10 @@ const CLI_NAMES: Record<AgentCli, string> = { claude: 'Claude Code', codex: 'Cod
 type Runtime = Pick<SwarmSettings, 'runtime' | 'defaultCli'>;
 
 /** The coding agent someone runs: their own pick in Real terminals; the Agent SDK is Claude Code for everyone. */
-export const workerCli = (a: Pick<Agent, 'cli' | 'role'>, settings: Runtime): AgentCli =>
-  a.role === 'ceo' || settings.runtime !== 'terminal' ? 'claude' : a.cli || settings.defaultCli;
+export function workerCli(agent: Pick<Agent, 'cli' | 'role'>, settings: Runtime): AgentCli {
+  if (settings.runtime !== 'terminal') return 'claude';
+  return agent.role === 'ceo' ? ceoCliOf(agent.cli) : agent.cli || settings.defaultCli;
+}
 
 /** What someone is, in a word or two: the CEO, or the coding agent they run. */
 export function agentLabel(a: Pick<Agent, 'cli' | 'role'>, settings: Runtime, clis: CliView[]): string {
@@ -47,8 +50,8 @@ export function agentLabel(a: Pick<Agent, 'cli' | 'role'>, settings: Runtime, cl
  * A cloud agent waiting for the manager to sign their coding agent in (docs/cloud.md): its name ("Claude Code"),
  * else null. A cloud agent's coding agent always runs in a terminal, whatever the office's runtime.
  */
-export function signInFor(a: Pick<Agent, 'cli' | 'role' | 'host' | 'needsSignIn'>, settings: Pick<SwarmSettings, 'defaultCli'>): string | null {
-  return a.role !== 'ceo' && a.host === 'box' && a.needsSignIn ? CLI_NAMES[a.cli || settings.defaultCli] : null;
+export function signInFor(a: Pick<Agent, 'cli' | 'role' | 'host' | 'needsSignIn' | 'signInCli'>, settings: Pick<SwarmSettings, 'defaultCli'>): string | null {
+  return a.role !== 'ceo' && a.host === 'box' && a.needsSignIn ? CLI_NAMES[a.signInCli || a.cli || settings.defaultCli] : null;
 }
 
 /** What someone is on, in words. */

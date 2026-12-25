@@ -71,19 +71,21 @@ function FloorBrief({ repo }: { repo: RepoView }) {
   );
 }
 
-/** The CEO's name, model, effort and prompt: the settings half of the CEO tab (the dashboard's CEO panel mounts it too). */
+/** The CEO's name, coding agent, model, effort and prompt: the settings half of the CEO tab (the dashboard's CEO panel mounts it too). */
 export function CeoSettingsCard() {
   const ceo = useStore((s) => s.agents[CEO_ID]);
+  const terminal = useStore((state) => state.settings.runtime === 'terminal');
   if (!ceo) return null;
   return (
     <div className="card ceo-settings">
-      <div className="row">
+      <div className="row wrap">
         <span className="avatar" style={{ background: ceo.color }}>
           {ceo.name[0]}
         </span>
         <NameInput agent={ceo} style={{ maxWidth: 140, fontWeight: 700 }} />
         <span className="muted small">CEO</span>
         <span className="spacer" />
+        {terminal && <CliSelect agent={ceo} style={{ width: 'auto' }} />}
         <ModelInput agent={ceo} style={{ maxWidth: 150 }} />
         <EffortSelect agent={ceo} style={{ width: 'auto' }} />
       </div>
@@ -95,6 +97,7 @@ export function CeoSettingsCard() {
 /** The CEO tab. `onOpenPhone` adds the "Open the phone" button (the 3D office's phone; the dashboard has none). */
 export function CeoTab({ onOpenPhone }: { onOpenPhone?: () => void }) {
   const ceo = useStore((s) => s.agents[CEO_ID]);
+  const terminal = useStore((state) => state.settings.runtime === 'terminal');
   const log = useStore((s) => s.logs[CEO_ID]) ?? [];
   const info = useStore((s) => s.ceo);
   const repos = useStore((s) => s.repos);
@@ -126,7 +129,7 @@ export function CeoTab({ onOpenPhone }: { onOpenPhone?: () => void }) {
     <div className="tab-grid">
       <div>
         <div className="card">
-          <div className="row">
+          <div className="row wrap">
             <span className="avatar" style={{ background: ceo.color }}>
               {ceo.name[0]}
             </span>
@@ -134,6 +137,7 @@ export function CeoTab({ onOpenPhone }: { onOpenPhone?: () => void }) {
             <span className="muted small">CEO</span>
             <StatusPill status={ceo.status} />
             <span className="spacer" />
+            {terminal && <CliSelect agent={ceo} style={{ width: 'auto' }} />}
             <ModelInput agent={ceo} style={{ maxWidth: 150 }} />
             <EffortSelect agent={ceo} style={{ width: 'auto' }} />
           </div>
@@ -823,7 +827,7 @@ export function SettingsCards({ tour = false }: { tour?: boolean }) {
       </label>
       <p className="muted small">
         {terminal
-          ? 'Each agent can use their own coding agent, model and effort (Team tab); the CEO always runs Claude Code. Claude Code reports every step; Codex and OpenCode are experimental: the office sees their task rather than each step. They can also run a model on this computer: name it ollama/…, lmstudio/…, llamacpp/… or omlx/….'
+          ? 'Each agent can use their own coding agent, model and effort (Team tab); the CEO runs Claude Code or Codex (CEO tab). Claude Code reports every step; Codex and OpenCode are experimental: the office sees their task rather than each step. They can also run a model on this computer: name it ollama/…, lmstudio/…, llamacpp/… or omlx/….'
           : 'The Agent SDK runs Claude Code. Each agent can use their own model and effort (Team tab).'}
       </p>
       <label className="field">
@@ -884,7 +888,7 @@ export function SettingsCards({ tour = false }: { tour?: boolean }) {
         <span>Company review every (minutes, 0 = off)</span>
         <input type="number" min={0} max={1440} defaultValue={settings.ceoHeartbeatMin} onBlur={(e) => set({ ceoHeartbeatMin: Number(e.target.value) })} />
       </label>
-      <p className="muted small">A review checks team sizes, stuck PRs and floor profiles, and is skipped when nothing changed since the last one. It never files issues: new work only comes from you. The CEO's own model and effort are on the CEO tab.</p>
+      <p className="muted small">A review checks team sizes, stuck PRs and floor profiles, and is skipped when nothing changed since the last one. It never files issues: new work only comes from you. The CEO's own setup is on the CEO tab.</p>
     </div>
     <div className="card">
       <h3>⌨️ How agents run</h3>

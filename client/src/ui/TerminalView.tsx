@@ -4,7 +4,7 @@ import { isBusy, kanbanFor, agentsOnRepo, useStore, type Agent } from '../store'
 import { AgentSetup } from './AgentSettings';
 import { confirmDialog } from './Confirm';
 import { LiveTerminal } from './LiveTerminal';
-import { effectiveModel } from '../../../shared/models';
+import { ceoModel, effectiveModel } from '../../../shared/models';
 import { messageProblem } from '../../../shared/message';
 import { assignChoices } from '../pocket/pocketData';
 import { agentLabel, signInFor, workerCli } from './floorRows';
@@ -221,7 +221,7 @@ export function TerminalView({
         )}
         {agent.branch && <code>{agent.branch}</code>}
         <span className="muted">
-          {(agent.role === 'ceo' ? agent.model : effectiveModel(agent.model, cli, settings, 'claude-opus-5-5')) || 'default model'} ·{' '}
+          {(agent.role === 'ceo' ? ceoModel : effectiveModel)(agent.model, cli, settings, 'claude-opus-5-5') || 'default model'} ·{' '}
           {agent.effort || settings.defaultEffort} effort
         </span>
         {agent.startedAt && <span className="muted">⏱ {elapsed(agent.startedAt, working ? null : agent.endedAt)}</span>}

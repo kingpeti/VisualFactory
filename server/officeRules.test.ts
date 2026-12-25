@@ -23,7 +23,6 @@ const posixRules = (kind: RulesKind, overrides: Partial<OfficeRules> = {}): Offi
   workDir: '/work/app',
   writable: kind === 'builder' || kind === 'tester' ? ['/tmp/machine'] : [],
   readOnlyDirs: ['/work/app/vendor-main'],
-  notesFile: kind === 'ceo' ? '/office/NOTES.md' : null,
   ...overrides,
 });
 
@@ -33,7 +32,6 @@ const winRules = (kind: RulesKind, overrides: Partial<OfficeRules> = {}): Office
   workDir: 'C:\\Desk\\app',
   writable: kind === 'builder' || kind === 'tester' ? ['C:\\Temp\\machine'] : [],
   readOnlyDirs: ['C:\\Desk\\app\\linked-main'],
-  notesFile: kind === 'ceo' ? 'C:\\Office\\NOTES.md' : null,
   ...overrides,
 });
 
@@ -61,11 +59,11 @@ describe('rulesFor', () => {
 });
 
 describe('sessionRules', () => {
-  const base = { defaultBranch: 'main', workDir: '/work/app', temp: '/tmp/machine', readOnlyDirs: ['/work/linked'], notesFile: '/office/NOTES.md' };
+  const base = { defaultBranch: 'main', workDir: '/work/app', temp: '/tmp/machine', readOnlyDirs: ['/work/linked'] };
 
-  it('gives builders the temp folder and no notes file', () => {
+  it('gives builders the temp folder', () => {
     expect(sessionRules({ ...base, role: 'agent', task: 'issue' })).toEqual({
-      kind: 'builder', defaultBranch: 'main', workDir: '/work/app', writable: ['/tmp/machine'], readOnlyDirs: ['/work/linked'], notesFile: null,
+      kind: 'builder', defaultBranch: 'main', workDir: '/work/app', writable: ['/tmp/machine'], readOnlyDirs: ['/work/linked'],
     });
   });
 
@@ -73,28 +71,30 @@ describe('sessionRules', () => {
     const rules = sessionRules({ ...base, role: 'agent', task: 'qa' });
     expect(rules.kind).toBe('tester');
     expect(rules.writable).toEqual(['/tmp/machine']);
-    expect(rules.notesFile).toBeNull();
   });
 
   it('leaves writable empty without a temp folder', () => {
     expect(sessionRules({ ...base, role: 'agent', task: null, temp: null }).writable).toEqual([]);
   });
 
-  it('keeps the notes file for the CEO only, with nothing writable', () => {
-    const rules = sessionRules({ ...base, role: 'ceo' });
-    expect(rules).toMatchObject({ kind: 'ceo', writable: [], notesFile: '/office/NOTES.md' });
-    expect(sessionRules({ ...base, role: 'ceo', notesFile: undefined }).notesFile).toBeNull();
+  it('gives the CEO nothing writable', () => {
+    expect(sessionRules({ ...base, role: 'ceo' })).toMatchObject({ kind: 'ceo', writable: [] });
   });
 });
 
 describe('officeRulesSchema', () => {
-  const shared = { defaultBranch: 'main', workDir: 'C:\\Desk\\app', temp: 'C:\\Temp\\m', readOnlyDirs: ['C:\\Desk\\linked'], notesFile: 'C:\\Office\\NOTES.md' };
+  const shared = { defaultBranch: 'main', workDir: 'C:\\Desk\\app', temp: 'C:\\Temp\\m', readOnlyDirs: ['C:\\Desk\\linked'] };
   const kinds: OfficeRules[] = [
     sessionRules({ ...shared, role: 'agent', task: 'issue' }),
     sessionRules({ ...shared, role: 'agent', task: 'qa' }),
-    { kind: 'read-only', defaultBranch: '', workDir: '/work/app', writable: [], readOnlyDirs: [], notesFile: null },
+    { kind: 'read-only', defaultBranch: '', workDir: '/work/app', writable: [], readOnlyDirs: [] },
     sessionRules({ ...shared, role: 'ceo' }),
   ];
+
+  it('takes the rules saved with a CLI while the CEO still had a notes file of its own', () => {
+    const [, , , ceo] = kinds;
+    expect(officeRulesSchema.parse({ ...ceo, notesFile: 'C:\\Office\\NOTES.md' })).toEqual(ceo);
+  });
 
   it.each(kinds)('round-trips the $kind rules', (rules) => {
     expect(officeRulesSchema.parse(JSON.parse(JSON.stringify(rules)))).toEqual(rules);
@@ -186,18 +186,10 @@ describe('writes', () => {
     expect(write(winRules('read-only'), 'src\\app.ts', 'win32')).toMatchObject({ allow: false, rule: 'read-only' });
   });
 
-  it("matches the CEO's notes file exactly", () => {
-    const win = winRules('ceo');
-    expect(write(win, 'C:\\Office\\NOTES.md', 'win32').allow).toBe(true);
-    expect(write(win, 'c:\\office\\notes.md', 'win32').allow).toBe(true);
-    expect(write(win, '/c/Office/NOTES.md', 'win32').allow).toBe(true);
-    expect(write(win, 'C:\\Office\\NOTES.md.bak', 'win32')).toMatchObject({ allow: false, rule: 'ceo' });
-    expect(write(win, 'C:\\Office\\notes\\NOTES.md', 'win32')).toMatchObject({ allow: false, rule: 'ceo' });
-    const posix = posixRules('ceo');
-    expect(write(posix, '/office/NOTES.md', 'linux').allow).toBe(true);
-    expect(write(posix, '/office/notes.md', 'linux')).toMatchObject({ allow: false, rule: 'ceo' });
-    expect(write(posix, '/work/app/x', 'linux')).toMatchObject({ allow: false, rule: 'ceo' });
-    expect(write(posixRules('ceo', { notesFile: null }), '/office/NOTES.md', 'linux')).toMatchObject({ allow: false, rule: 'ceo' });
+  it('lets the CEO write nothing, their notes included', () => {
+    for (const target of ['C:\\Desk\\app\\NOTES.md', 'NOTES.md', 'C:\\Temp\\machine\\x', '']) expect(write(winRules('ceo'), target, 'win32')).toMatchObject({ allow: false, rule: 'ceo' });
+    const denied = write(posixRules('ceo'), '/work/app/NOTES.md', 'linux');
+    expect(denied).toMatchObject({ allow: false, rule: 'ceo', reason: expect.stringContaining('mcp__office__save_notes') });
   });
 });
 

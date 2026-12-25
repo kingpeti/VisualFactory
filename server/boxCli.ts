@@ -26,6 +26,8 @@ export interface BoxCliRecord {
    */
   turnAt?: number;
   resumeId: string | null;
+  /** LiveCli.opening. */
+  opening?: string;
   /** An office session was driving it (not waiting at its prompt). */
   busy: boolean;
   /** gitGuardMark of its environment; absent for one from before the git guard. */

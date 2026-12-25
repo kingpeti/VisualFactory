@@ -1,8 +1,8 @@
 import { Fragment, useEffect, useId, useState, type CSSProperties, type ReactNode } from 'react';
 import { api } from '../api';
 import { isBusy, useStore, type Agent } from '../store';
-import type { AgentCli, AgentPromptView, CliView, CloudMachineState, EffortLevel, MachineHost } from '../../../shared/types';
-import { CLAUDE_MODELS, effectiveModel, modelSuggestions } from '../../../shared/models';
+import { CEO_CLIS, type AgentCli, type AgentPromptView, type CliView, type CloudMachineState, type EffortLevel, type MachineHost } from '../../../shared/types';
+import { ceoCliOf, ceoModel, CLAUDE_MODELS, effectiveModel, modelSuggestions } from '../../../shared/models';
 import { CliOptions, defaultChoice } from './cliChoice';
 import { workerCli } from './floorRows';
 import { confirmDialog } from './Confirm';
@@ -47,12 +47,13 @@ export function NameInput({ agent, id, className = 'inline', style }: FieldProps
 }
 
 export function CliSelect({ agent, id, style }: FieldProps) {
-  const settings = useStore((s) => s.settings);
-  const clis = useStore((s) => s.clis);
+  const settings = useStore((state) => state.settings);
+  const clis = useStore((state) => state.clis);
+  const ceo = agent.role === 'ceo';
   return (
-    <select id={id} value={agent.cli} title="Their coding agent" aria-label={id ? undefined : 'Coding agent'} style={style} onChange={(e) => void save(agent.id, { cli: e.target.value as AgentCli | '' })}>
-      <option value="">{defaultChoice(clis, settings.defaultCli)}</option>
-      <CliOptions clis={clis} />
+    <select id={id} value={ceo ? ceoCliOf(agent.cli) : agent.cli} title={ceo ? "The CEO's coding agent" : 'Their coding agent'} aria-label={id ? undefined : 'Coding agent'} style={style} onChange={(event) => void save(agent.id, { cli: event.target.value as AgentCli | '' })}>
+      {!ceo && <option value="">{defaultChoice(clis, settings.defaultCli)}</option>}
+      <CliOptions clis={clis} only={ceo ? CEO_CLIS : undefined} />
     </select>
   );
 }
@@ -97,6 +98,8 @@ export function ModelInput({ agent, id, className = 'inline', style }: FieldProp
   const settings = useStore((s) => s.settings);
   const listId = useId();
   const cli = workerCli(agent, settings);
+  // The CEO starts with a Claude model of their own, which Codex never gets: the field shows what will run.
+  const shown = agent.role === 'ceo' && ceoModel(agent.model, cli, settings, CLAUDE_MODELS[0]) !== agent.model ? '' : agent.model;
   return (
     <>
       <input
@@ -105,11 +108,14 @@ export function ModelInput({ agent, id, className = 'inline', style }: FieldProp
         className={className}
         style={style}
         list={listId}
-        defaultValue={agent.model}
-        placeholder={(agent.role === 'ceo' ? CLAUDE_MODELS[0] : effectiveModel('', cli, settings, CLAUDE_MODELS[0])) || 'agent default'}
+        defaultValue={shown}
+        placeholder={(agent.role === 'ceo' ? ceoModel : effectiveModel)('', cli, settings, CLAUDE_MODELS[0]) || 'agent default'}
         title={agent.role === 'ceo' ? "The CEO's model" : "Their model ('' = the default for their coding agent)"}
         aria-label={id ? undefined : 'Model'}
-        onBlur={(e) => e.target.value !== agent.model && void save(agent.id, { model: e.target.value })}
+        onBlur={(event) => {
+          if (event.target.value === agent.model) event.target.value = shown; // saved already, so nothing would redraw it
+          else if (event.target.value !== shown) void save(agent.id, { model: event.target.value });
+        }}
       />
       <datalist id={listId}>
         {modelSuggestions(cli).map((m) => (
@@ -155,7 +161,7 @@ export function PromptPreview({ agent }: { agent: Agent }) {
   const context = useStore((s) => {
     const r = s.repos.find((x) => x.id === agent.repoId);
     const o = s.settings;
-    return JSON.stringify(r ? [r.fullName, r.defaultBranch, r.autoMerge, r.browserTesting, r.links, r.mission, r.summary, r.qaBrief] : [o.companyName, o.managerName, o.sessionLimit, o.maxAgents, o.scaling]);
+    return JSON.stringify(r ? [r.fullName, r.defaultBranch, r.autoMerge, r.browserTesting, r.links, r.mission, r.summary, r.qaBrief] : [o.companyName, o.managerName, o.sessionLimit, o.maxAgents, o.scaling, workerCli(agent, o)]);
   });
   useEffect(() => {
     if (!open) return;
@@ -201,7 +207,7 @@ export function PromptPreview({ agent }: { agent: Agent }) {
 }
 
 /**
- * The ⚙️ Setup section of an agent's panel. The CEO always runs Claude Code, so they only get model and effort.
+ * The ⚙️ Setup section of an agent's panel. The CEO's name and look are elsewhere, and they work here: they only get coding agent, model and effort.
  * `lookEditor` is the look editor (ui/LookEditor.tsx, which needs the 3D preview), passed in by whoever has it.
  */
 export function AgentSetup({ agent, lookEditor }: { agent: Agent; lookEditor?: ReactNode }) {
@@ -231,7 +237,7 @@ export function AgentSetup({ agent, lookEditor }: { agent: Agent; lookEditor?: R
             <LookSelect agent={agent} id={`${id}-look`} />
           </label>
         )}
-        {!ceo && (terminal || agent.host === 'box') && (
+        {(terminal || agent.host === 'box') && (
           <label className="field" htmlFor={`${id}-cli`}>
             <span>Coding agent</span>
             <CliSelect agent={agent} id={`${id}-cli`} />

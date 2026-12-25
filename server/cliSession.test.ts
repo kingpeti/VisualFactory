@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WebSocket } from 'ws';
 import type { SessionCallbacks, SessionOptions } from './agentRunner.ts';
@@ -50,6 +51,9 @@ vi.mock('./ptyClient.ts', () => {
   };
 });
 
+/** Stopping a Codex session would archive its thread in the Codex of whoever runs this. */
+vi.mock('./clis.ts', async (original) => ({ ...(await original<typeof import('./clis.ts')>()), codexThread: async () => undefined }));
+
 const hookBody = (event: 'PreToolUse' | 'PreSkillShellCommand', command: string) => ({ hook_event_name: event, tool_name: 'Bash', tool_use_id: 'call-1', tool_input: { command } });
 const decisionOn = (token: string, command: string, event: 'PreToolUse' | 'PreSkillShellCommand' = 'PreToolUse') =>
   (handleHook(token, hookBody(event, command)).hookSpecificOutput as { permissionDecision?: string } | undefined)?.permissionDecision;
@@ -86,6 +90,122 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
+
+describe('a Codex CEO in a terminal', () => {
+  let folder: string;
+  let ceo: string;
+  let handle: ReturnType<typeof start>;
+  /** A `codex` that answers everything with `answer`. */
+  const install = (answer: string) => {
+    if (process.platform !== 'win32') return fs.writeFileSync(path.join(folder, 'codex'), `#!/bin/sh\necho '${answer}'\n`, { mode: 0o755 });
+    fs.writeFileSync(path.join(folder, 'codex.js'), `console.log(${JSON.stringify(answer)})`);
+    fs.writeFileSync(path.join(folder, 'codex.cmd'), '@"%_prog%"  "%dp0%\\codex.js" %*\r\n'); // as npm's
+  };
+  const long = `Read this.\n${'word '.repeat(2000)}`;
+  const begin = (cb: ReturnType<typeof callbacks>) => {
+    const terminal = new AgentTerminal();
+    handle = start(terminal, cb, { role: 'ceo', task: undefined, cli: 'codex', agentId: 'ceo', cwd: ceo, prompt: long, office: {} as SessionOptions['office'], rules: sessionRules({ role: 'ceo', defaultBranch: '', workDir: ceo, temp: null, readOnlyDirs: [] }) });
+    return terminal;
+  };
+
+  beforeEach(() => {
+    folder = fs.mkdtempSync(path.join(os.tmpdir(), 'fake-codex-'));
+    ceo = path.join(folder, 'ceo');
+    fs.mkdirSync(ceo);
+    vi.stubEnv('PATH', `${folder}${path.delimiter}${process.env.PATH}`);
+  });
+  afterEach(() => fs.rmSync(folder, { recursive: true, force: true, maxRetries: 5 }));
+
+  it("gets the office's tools, none of the manager's MCP servers, and a long prompt in their own folder while it runs", async () => {
+    install('[{"name":"mine"}]');
+    const stale = 'task-11111111-1111-4111-8111-111111111111.md';
+    for (const name of [stale, 'NOTES.md']) fs.writeFileSync(path.join(ceo, name), 'x');
+    begin(callbacks());
+    await vi.waitFor(() => expect(keeper.started).toHaveLength(1), 20_000);
+    const { args } = keeper.started[0];
+    expect(args[args.length - 1]).toMatch(/^Your task is in .*task-[0-9a-f-]{36}\.md/);
+    expect(args[args.indexOf('-c') + 1]).toBe('mcp_servers={"mine"={enabled=false}}');
+    expect(args.find((arg) => arg.startsWith('mcp_servers.office='))).toMatch(/url="http:\/\/localhost:1\/api\/mcp\/[0-9a-f-]{36}"/);
+    const files = fs.readdirSync(ceo).sort();
+    expect(files).toEqual(['NOTES.md', expect.stringMatching(/^task-/)]);
+    expect(files).not.toContain(stale);
+    expect(fs.readFileSync(path.join(ceo, files[1]), 'utf8')).toBe(long);
+    handle.stop();
+    await vi.waitFor(() => expect(fs.readdirSync(ceo)).toEqual(['NOTES.md']));
+  });
+
+  it.each([
+    { said: "■ The 'gpt-9' model is not supported.", ends: { ok: false, errors: ["The 'gpt-9' model is not supported."] } },
+    { said: '■ Conversation interrupted - tell the model what to do differently.', ends: { ok: false, interrupted: true } },
+    { said: '■ Said above a phone\'s few rows.', rows: 5, ends: { ok: false, errors: ['Said above a phone\'s few rows.'] } },
+  ])('is over when a turn fails, which Codex says only on its screen: $said', async ({ said, rows, ends }) => {
+    install('[]');
+    const cb = callbacks();
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] }); // the terminal draws with setTimeout
+    const terminal = begin(cb);
+    if (rows) terminal.resize(80, rows);
+    await vi.waitUntil(() => keeper.started.length === 1, { timeout: 20_000, interval: 50 });
+    const show = async (last: string) => {
+      terminal.write(['\x1b[2J\x1b[H› Review the company.', '', last, '', '› Ask Codex', '', '  GPT-6-Sol', '', ''].join('\r\n'));
+      await vi.waitUntil(() => terminal.screen(40).includes(last), { timeout: 5_000, interval: 20 });
+    };
+    await show('• Working (1s • esc to interrupt)');
+    vi.advanceTimersByTime(60_000);
+    expect(cb.finished).not.toHaveBeenCalled(); // a long answer shows nothing either
+    await show(said);
+    vi.advanceTimersByTime(10_000);
+    expect(cb.finished).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(10_000);
+    expect(cb.finished).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(ends));
+  });
+
+  it.each([
+    { now: 'the same', answers: ['[{"name":"mine"}]'], ends: false },
+    { now: 'the same, told at the second try', answers: ['no idea', '[{"name":"mine"}]'], ends: false },
+    { now: 'one more', answers: ['[{"name":"mine"},{"name":"added"}]'], ends: true },
+    { now: 'none told, twice', answers: ['no idea', 'no idea'], ends: true },
+  ])('is stopped when the servers of the manager changed as it started: $now', async ({ answers, ends }) => {
+    install('[{"name":"mine"}]');
+    const cb = callbacks();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    begin(cb);
+    await vi.waitUntil(() => keeper.started.length === 1, { timeout: 20_000, interval: 50 });
+    const { parse } = JSON;
+    let looks = 0;
+    vi.spyOn(JSON, 'parse').mockImplementation((text: string, ...rest) => {
+      if (text.includes(answers[looks]) && ++looks < answers.length) install(answers[looks]);
+      return parse(text, ...rest);
+    });
+    install(answers[0]);
+    vi.advanceTimersByTime(11_000);
+    vi.useRealTimers();
+    await vi.waitFor(() => expect(looks).toBe(answers.length), 20_000);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(cb.finished.mock.calls.map(([{ errors }]) => errors[0])).toEqual(ends ? [expect.stringContaining('changed while the CEO started')] : []);
+    handle.stop();
+  });
+
+  it.runIf(process.platform === 'win32')("does not start from a batch file that isn't npm's, which would run a task's words", async () => {
+    fs.writeFileSync(path.join(folder, 'codex.cmd'), '@node "%~dp0\\codex.js" %*\r\n');
+    const cb = callbacks();
+    begin(cb);
+    await vi.waitFor(() => expect(cb.finished).toHaveBeenCalled());
+    expect(cb.finished.mock.calls[0][0]).toMatchObject({ ok: false, errors: [expect.stringContaining('is a batch file')] });
+    expect(keeper.started).toHaveLength(0);
+    expect(fs.readdirSync(ceo)).toEqual([]);
+  });
+
+  it("does not start when Codex won't say which MCP servers there are", async () => {
+    install('nothing to see');
+    const cb = callbacks();
+    begin(cb);
+    await vi.waitFor(() => expect(cb.finished).toHaveBeenCalled(), 20_000);
+    expect(cb.finished.mock.calls[0][0]).toMatchObject({ ok: false, errors: [expect.stringContaining('MCP servers')] });
+    expect(keeper.started).toHaveLength(0);
+    await vi.waitFor(() => expect(fs.readdirSync(ceo)).toEqual([]));
+  });
 });
 
 describe('a Claude Code session in a terminal', () => {
@@ -164,6 +284,37 @@ describe('a Claude Code session in a terminal', () => {
     handle.stop();
   });
 
+  it('is saved with the conversation it went over to, after a /clear', async () => {
+    const terminal = new AgentTerminal();
+    keeper.kept = [keptCli({ ...kept('issue'), busy: true })];
+    await reconnectClis(() => terminal);
+    const cb = callbacks();
+    const handle = start(terminal, cb, { reattach: true, resumeSessionId: 'session-1' });
+    handleHook('kept', { hook_event_name: 'UserPromptSubmit', prompt: 'go on', session_id: 'session-2', transcript_path: fileURLToPath(import.meta.url) });
+    expect(cb.sessionId).toHaveBeenLastCalledWith('session-2');
+    expect(keeper.adoptedMeta).toMatchObject({ resumeId: 'session-2' });
+    handle.stop();
+  });
+
+  it.each(['started', 'waiting at its prompt', 'at a question when the office came back'])('has the message in the conversation it resumes once it takes it, not before: %s', async (cli) => {
+    const terminal = new AgentTerminal();
+    if (cli !== 'started') {
+      keeper.kept = [keptCli({ ...kept('issue'), busy: cli !== 'waiting at its prompt' })];
+      await reconnectClis(() => terminal);
+    }
+    const cb = callbacks();
+    const handle = start(terminal, cb, { resumeSessionId: 'session-1', reattach: cli === 'at a question when the office came back' });
+    const token = cli === 'started' ? keeper.started[0].meta.token : 'kept';
+    const conversation = { session_id: 'session-1', transcript_path: fileURLToPath(import.meta.url) };
+    handleHook(token, { hook_event_name: 'Notification', message: 'Resume this idle conversation?', ...conversation });
+    expect(cb.sessionId).not.toHaveBeenCalled(); // an office that stops now sends the message again
+    handleHook(token, { hook_event_name: 'UserPromptSubmit', prompt: 'go', ...conversation });
+    expect(cb.sessionId).toHaveBeenCalledExactlyOnceWith('session-1');
+    handleHook(token, { hook_event_name: 'Stop', last_assistant_message: 'done', ...conversation });
+    expect(cb.sessionId).toHaveBeenCalledOnce();
+    handle.stop();
+  });
+
   it('gives way to a fresh one for a task of another kind, whose environment it lacks', async () => {
     const terminal = new AgentTerminal();
     keeper.kept = [keptCli(kept('issue'))];
@@ -223,6 +374,24 @@ describe('a Claude Code session in a terminal', () => {
     expect(keeper.killed).toBe(1);
     expect(cb.finished).toHaveBeenCalledOnce();
     expect(cb.finished).toHaveBeenCalledWith(expect.objectContaining({ ok: true, text: 'done' }));
+  });
+
+  it("in its first turn is heard when that ends, not when one of Codex's side threads does", async () => {
+    const first = start(new AgentTerminal(), callbacks(), { prompt: 'Rename the button.' });
+    const { opening } = keeper.started[0].meta as { opening?: string };
+    expect(opening).toBe('Rename the button.');
+    first.stop();
+
+    const terminal = new AgentTerminal();
+    keeper.kept = [keptCli({ ...kept('issue'), cli: 'codex', busy: true, resumeId: null, opening })];
+    await reconnectClis(() => terminal);
+    const cb = callbacks();
+    const handle = start(terminal, cb, { cli: 'codex', prompt: '', reattach: true });
+    handleHook('kept', { hook_event_name: 'TurnComplete', session_id: 'side', input: 'Name this task', last_assistant_message: 'Button' });
+    expect(cb.sessionId).not.toHaveBeenCalled();
+    handleHook('kept', { hook_event_name: 'TurnComplete', session_id: 'main', input: 'Rename the button.', last_assistant_message: 'Done.' });
+    expect(cb.sessionId).toHaveBeenCalledWith('main');
+    handle.stop();
   });
 
   it('of another kind is taken back at work, its conversation known or not', async () => {
@@ -320,6 +489,21 @@ describe("a cloud agent's CLI from before the git guard", () => {
     await vi.advanceTimersByTimeAsync(60_000);
     expect(cb.finished).toHaveBeenCalledWith(expect.objectContaining({ ok: true, text: 'done' }));
     expect(cloud.killed()).toBe(true);
+  });
+
+  it('says when a sign-in screen came before its prompt was taken', async () => {
+    const { kept: { api } } = cloudCli({});
+    const terminal = new AgentTerminal();
+    const cb = callbacks();
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] }); // xterm parses on setTimeout
+    const handle = start(terminal, cb, { resumeSessionId: 'session-1', box: { api, boxId: 'box-1', env: {}, apiKeyHelper: null, browser: false, record: () => undefined } });
+    await new Promise((resolve) => setTimeout(resolve, 50)); // it starts
+    terminal.write('Select login method:\r\n');
+    await terminal.flush();
+    vi.advanceTimersByTime(2_000);
+    expect(cb.finished).toHaveBeenCalledWith(expect.objectContaining({ signedOut: true, unheard: true }));
+    expect(cb.sessionId).not.toHaveBeenCalled();
+    handle.stop();
   });
 
   it('takes keys while it signs in: that CLI has no guard and needs none', async () => {

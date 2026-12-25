@@ -122,11 +122,11 @@ export class AgentTerminal {
     return this.ser.serialize({ scrollback: SCROLLBACK }) + (this.mouseEncoding ? `\x1b[?${this.mouseEncoding}h` : '');
   }
 
-  /** The visible rows as plain text, for spotting prompts the CLI is waiting on. */
-  screen(): string {
+  /** The visible rows as plain text, for spotting prompts the CLI is waiting on. A low terminal's come with those above them, `least` in all. */
+  screen(least = 0): string {
     const b = this.term.buffer.active;
     const rows: string[] = [];
-    for (let i = b.viewportY; i < b.viewportY + this.rows; i++) rows.push(b.getLine(i)?.translateToString(true) ?? '');
+    for (let i = Math.max(0, b.viewportY - Math.max(0, least - this.rows)); i < b.viewportY + this.rows; i++) rows.push(b.getLine(i)?.translateToString(true) ?? '');
     return rows.join('\n');
   }
 

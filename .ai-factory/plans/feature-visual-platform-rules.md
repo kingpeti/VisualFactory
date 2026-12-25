@@ -1631,9 +1631,19 @@ PR: `feat(ceo): run the CEO read-only on Claude Code or Codex`. Closes #20. Bran
 PR 6's PATCH /api/agents/:id schema must accept `cli` as '', 'claude', 'codex' or 'opencode'.
 Manager gate (a), before Task 67 is final: the D19 probe on the office PC (Windows 10 19045, the installed codex-cli). Run Codex's sandbox command in read-only mode with `-c windows.sandbox="unelevated"`. The critique's form is `codex -c windows.sandbox=unelevated sandbox -P :read-only`; confirm the syntax with `codex sandbox --help`. One write must fail, one read must succeed, and no setup screen may appear. The result sets `CODEX_WINDOWS_SANDBOX` here and in PR 15.
 Manager gate (b), before merge (D15): from a throwaway clone of the branch, with its own SWARM_HOME and port, in real mode against a scratch repo, run one Codex CEO review job, one Codex CEO chat over 8,000 characters and one Claude CEO review job (checks in Task 73).
+Gate (a) passed on 2026-12-24 (codex-cli 0.166.0, Windows 10 19045): `codex sandbox -P :read-only -c windows.sandbox="unelevated"` read a file, refused two writes and showed no setup screen.
+Changed while building (2026-12-25), each because the real CLIs or the code said otherwise; the tasks below keep their first text:
+  - Task 65: `nextSession`'s last parameter is `keep`, not `live`. It is also true for the office's own few words to go on (after a restart, a new sign-in, a QA session without a report): they mean nothing in a new conversation. The manager's messages and fixes do begin a new one.
+  - Task 66: `saveNotes` reuses the journal's `writeAtomic` (now exported) instead of a writer of its own. `read_file` gives 32 KiB at a time, not 64, cut between characters.
+  - Task 67: there are no `CODEX_CEO_ARGS` and `CODEX_WINDOWS_SANDBOX`: `codexCeoArgs(win)` has both. It has four more flags: `agents.enabled=false` (`features.multi_agent=false` leaves GPT-6 its subagents), `features.apps=false`, Codex's own `codex_worktrees` server off (it makes a worktree in spite of the read-only sandbox), and `tool_output_token_limit=25000` (Codex cuts the middle out of longer answers).
+  - Task 67, after gate (b): the manager's own Codex MCP servers are switched off too (`codexServersOff` asks `codex mcp list --json` before each start), since one approved in their config could do anything outside the sandbox. D18's residual and its follow-up issue are gone. Plugins, image generation and the image viewer are off as well.
+  - Task 69: no "No OS sandbox" line, since gate (a) passed. The setup-screen notice also knows Codex's question about a newer model.
+  - Added after review: a PR remembers which coding agent made its developer's session (`devSessionCli`); `AgentRuntime.ran` says which one runs now, for a new sign-in, typed text and the watchdog; `unsaved` keeps the manager's message until a conversation that can be resumed has it, for a restart or a Stop in between, and a kept CLI's `opening` tells Codex's main thread by its first prompt; a CEO task file left behind is removed at the next start.
+  - Added after gate (b): Codex reports no end for a turn that fails (a model the account can't use, a usage limit), and nobody would have ended the CEO's session. `codexFailure` reads it from the screen once that has been still for 15 seconds.
+Gate (b) passed on 2026-12-25 (codex-cli 0.166.0 with gpt-6.1-sol; Claude Code 2.1.345, Agent SDK 0.3.345) against `kingpeti/vf-gate-scratch`: a review and a chat on each, a 43,584-character chat on Codex, notes through save_notes, no setup screen, no file written any other way.
 This is a hand port of francovp 625e1df + 7685466 (upstream #299) without the OpenCode half (D-001); do not cherry-pick. Add no OpenCode launch code: picking OpenCode for the CEO answers 400 until PR 17. Line anchors are from main 100d7df; re-find them after PRs 10-13.
 
-- [ ] Task 64: Amend #20 and add the shared CEO choices. (depends on PR 9) (#20)
+- [x] Task 64: Amend #20 and add the shared CEO choices. (depends on PR 9) (#20)
   Files: `shared/types.ts` (edit), `shared/models.ts` (edit), `shared/models.test.ts` (edit).
   First run `gh issue edit 20 -R kingpeti/VisualFactory --body-file <tmp>` (D30). The new text says: main accepts `/` ids for Codex, and PR 9 keeps local ids while refusing OpenCode-style ones; the issue depends on #19 part 1 only (D17); the OpenCode CEO is #21.
   `shared/types.ts`: fix the AgentCli comment (:181) to say the CEO runs Claude Code or Codex. Add `export const CEO_CLIS: readonly AgentCli[] = ['claude', 'codex'];` (PR 17 adds 'opencode').
@@ -1643,7 +1653,7 @@ This is a hand port of francovp 625e1df + 7685466 (upstream #299) without the Op
   Tests: `ceoCliOf('')` and `ceoCliOf('opencode')` give 'claude'; `ceoCliOf('codex')` gives 'codex'. `ceoModel('claude-opus-5-5', 'codex', claudeOffice, ...)` gives '', and 'gpt-5.5-codex' with `codexOffice`. `ceoModel('ollama/gpt-oss:20b', 'codex', ...)` keeps the id. `ceoModel('gpt-5.5', 'claude', claudeOffice, 'claude-opus-5-5')` gives 'claude-opus-5-5' (effectiveModel would give 'claude-sonnet-5').
   Logging: none (pure).
 
-- [ ] Task 65: Add the pure session helpers. (depends on 64, PR 13) (#20)
+- [x] Task 65: Add the pure session helpers. (depends on 64, PR 13) (#20)
   Files: `server/clis.ts` (edit), `server/clis.test.ts` (edit).
   `nextSession(agent: { role: AgentRole; cli: AgentCli | ''; sessionCli: AgentCli | null }, defaultCli: AgentCli, inTerminal: boolean, resume: string | undefined, live: boolean): { cli: AgentCli; resume?: string; dropped: AgentCli | null }`:
   - The picked CLI is `ceoCliOf(agent.cli)` for the CEO, else `agent.cli || defaultCli`.
@@ -1657,7 +1667,7 @@ This is a hand port of francovp 625e1df + 7685466 (upstream #299) without the Op
   Tests: a nextSession table: a CEO with cli '' runs claude; a CEO switched to codex after a claude session gets codex, no resume and dropped 'claude'; the same CLI resumes; live keeps the session's CLI and resume; the SDK runtime keeps a claude resume and drops a codex one; a worker with cli '' follows defaultCli. A ceoCliChoice table, including a problem string passed through verbatim.
   Logging: none (pure; the caller logs).
 
-- [ ] Task 66: Add the office file tools and the per-CLI prompt. (depends on 64) (#20)
+- [x] Task 66: Add the office file tools and the per-CLI prompt. (depends on 64) (#20)
   Files: `server/ceoFiles.ts` (new), `server/ceoFiles.test.ts` (new), `server/ceo.ts` (edit), `server/ceo.test.ts` (edit), `server/agentRunner.ts` (edit), `server/clis.test.ts` (edit).
   `server/ceoFiles.ts` (header comment: the CEO's file reads and notes write, kept out of upstream-hot ceo.ts):
   - `officeReader(roots: () => string[])` returns `{ list(target), read(target, offset = 0) }`.
@@ -1680,7 +1690,7 @@ This is a hand port of francovp 625e1df + 7685466 (upstream #299) without the Op
   - `clis.test.ts` (the :297 block): the three log lines.
   Logging: `debugLog('ceo', 'file tool refused', { tool, reason })` (never file contents), `debugLog('ceo', 'notes saved', { chars })`, and `console.warn('could not save the CEO notes', code)` when the rename keeps failing.
 
-- [ ] Task 67: Set read-only launch flags per CLI. (depends on 66, PR 10, PR 11) (#20)
+- [x] Task 67: Set read-only launch flags per CLI. (depends on 66, PR 10, PR 11) (#20)
   Files: `server/cliRules.ts`, `server/cliRules.test.ts`, `server/clis.ts`, `server/clis.test.ts`, `server/browser.test.ts` (edit: `office: null` in the ctx literal at :51), `server/agentRunner.ts`, `server/officeRules.ts`, `server/officeRules.test.ts`, `server/sessionRules.test.ts` (all edit), `server/cliRunner.test.ts`, `server/gitGuard.test.ts`, `server/demo.test.ts` (edit: drop `notesFile` from any OfficeRules literal).
   `server/cliRules.ts` (D4):
   - `CLAUDE_CEO_DENIED_TOOLS = ['Bash', 'PowerShell', 'NotebookEdit', 'Write', 'Edit', 'MultiEdit']`.
@@ -1701,7 +1711,7 @@ This is a hand port of francovp 625e1df + 7685466 (upstream #299) without the Op
   - `sessionRules.test.ts`: replace PR 11's notesFile assertion for the CEO with one that the CEO rules carry no notes file and that the notes tool is `save_notes`.
   Logging: none (pure).
 
-- [ ] Task 68: Wire the CEO into Swarm. (depends on 65-67) (#20)
+- [x] Task 68: Wire the CEO into Swarm. (depends on 65-67) (#20)
   Files: `server/swarm.ts` (edit), `server/ceoCli.test.ts` (new).
   - officeTools() (:560-576): build one `officeReader(() => [CEO_DIR, ...this.ceoReadDirs()])` for listDirectory and readFile. Turn PR 11's `floorDirs` expression in runCeoJob into `private ceoReadDirs(): string[]`, and use it in runCeoJob (additionalDirectories and readOnlyDirs) and in officeTools(). saveNotes creates CEO_DIR, then calls `saveNotes(CEO_NOTES, content)` (PR 11's constant). ceoPromptInput's `notesFile` (:4586) uses CEO_NOTES too, so the constant keeps readers under noUnusedLocals.
   - updateAgent (:2704): for the CEO, when `patch.cli !== undefined`, call `ceoCliChoice(patch.cli, (cli) => this.cliProblem(cli))`. A refusal throws `HttpError(400, refusal)`. A patch without `cli` leaves the CEO's CLI alone. Never touch the CEO's host.
@@ -1717,7 +1727,7 @@ This is a hand port of francovp 625e1df + 7685466 (upstream #299) without the Op
   Stop the CEO at the end, because the demo script runs on real timers.
   Logging: `debugLog('ceo', 'coding agent changed', { from, to })`, `debugLog('ceo', 'coding agent refused', { cli })`, `debugLog('ceo', 'fresh session after a coding-agent switch', { from, to })`.
 
-- [ ] Task 69: Update cliRunner: office address, long CEO prompts, Codex setup screen. (depends on 67) (#20)
+- [x] Task 69: Update cliRunner: office address, long CEO prompts, Codex setup screen. (depends on 67) (#20)
   Files: `server/cliRunner.ts` (edit), `server/cliRunner.test.ts` (edit).
   - Compute `officeMcp = opts.office && !box ? { url: `${officeUrl}/api/mcp/${token}` } : null` once. Use it for mcp.json's servers.office (:851) and pass `office: officeMcp` in the launchArgs context (:868-884).
   - Export a pure `promptFile(role, cwd, sessionDir, pathApi)` (no token parameter: noUnusedParameters). For the CEO it returns `task-<randomUUID()>.md` in cwd (crypto.randomUUID, never the session token: the CEO can list its own folder, and the token authorizes /api/hooks/:token and /api/mcp/:token): CEO_DIR is inside the reader's roots, so a shell-less Codex CEO can read a 60,000-character chat. For everyone else it returns `task.md` in the session folder. Use it at :856-860. finish (:550) removes a CEO task file with `fs.rm` (force, maxRetries 3).
@@ -1728,7 +1738,7 @@ This is a hand port of francovp 625e1df + 7685466 (upstream #299) without the Op
   Tests: `cliRunner.test.ts`: promptFile for the CEO and for an agent, with path.win32 and path.posix. With sessionDir ending in a known token, the CEO's file name matches /^task-[0-9a-f-]{36}\.md$/ and does not contain that token.
   Logging: `debugLog('ceo', 'long prompt in the CEO folder', { chars })`.
 
-- [ ] Task 70: Run the demo CEO per CLI. (depends on 66) (#20)
+- [x] Task 70: Run the demo CEO per CLI. (depends on 66) (#20)
   Files: `server/demo.ts` (edit).
   In ceoSession (:1152):
   - The header (:1355) uses the CLI's label (as inTerminal does at :496) and `opts.model || 'default model'`.
@@ -1738,7 +1748,7 @@ This is a hand port of francovp 625e1df + 7685466 (upstream #299) without the Op
   Tests: none for the script, which runs on real timers. Task 66 covers the handler, and the demo check covers the script.
   Logging: none (demo).
 
-- [ ] Task 71: Add the CEO's coding-agent picker. (depends on 64) (#20)
+- [x] Task 71: Add the CEO's coding-agent picker. (depends on 64) (#20)
   Files: `client/src/ui/AgentSettings.tsx`, `client/src/ui/consoleSections.tsx`, `client/src/ui/floorRows.ts`, `client/src/ui/floorRows.test.ts`, `client/src/world/Desk.tsx`, `client/src/ui/TerminalView.tsx` (all edit).
   - workerCli (floorRows.ts:36-37; rename `a` to `agent`): the SDK runtime gives 'claude', the CEO gets `ceoCliOf(agent.cli)`, and workers are unchanged.
   - CliOptions (:27-38) takes an optional `only?: readonly AgentCli[]`; PR 13's problem handling stays.
@@ -1752,7 +1762,7 @@ This is a hand port of francovp 625e1df + 7685466 (upstream #299) without the Op
   Tests: `floorRows.test.ts`: workerCli for a CEO on codex gives 'codex' in the terminal runtime and 'claude' in the SDK runtime; cli 'opencode' or '' gives 'claude'; agentLabel stays 'CEO'.
   Logging: none (refusals arrive as server toasts).
 
-- [ ] Task 72: Update the docs. (depends on 68-71) (#20)
+- [x] Task 72: Update the docs. (depends on 68-71) (#20)
   Files: `README.md`, `docs/agents.md`, `docs/how-it-works.md`, `CLAUDE.md`, `docs/fork.md` (all edit).
   - README.md :20 and the Status row at :49: the CEO runs Claude Code or Codex.
   - docs/agents.md :37: replace "Claude Code and the CEO stay on Claude" with the fact that a Codex CEO can use a local model. Add a CEO setup paragraph near :45: coding agent (Real terminals only), model and effort; read-only on both CLIs; notes through save_notes; switching CLIs starts a fresh session.
@@ -1766,12 +1776,12 @@ This is a hand port of francovp 625e1df + 7685466 (upstream #299) without the Op
     - Adaptations: OpenCode half dropped (D-001), save_notes for every CLI, strict MCP for the Claude CEO, CEO constants in cliRules.ts.
     - Tests: the test files of this phase.
 
-- [ ] Task 73: Verify and open the PR. (depends on 64-72)
+- [x] Task 73: Verify and open the PR. (depends on 64-72)
   Gates: `npm run typecheck`; vitest on shared/models, clis, cliRules, officeRules, sessionRules, browser, ceo, ceoFiles, ceoCli, cliRunner, prompts, ceoAsks and floorRows; full `npm test`; `npm run build`. CI runs windows-latest because server/ is touched, which exercises the junction test.
   Demo check (port 4391; the banner must say DEMO MODE):
   1. Switch to Real terminals.
   2. On the CEO tab and in the dashboard's CEO panel, pick Codex. OpenCode must not be offered.
-  3. Set the model to `ollama/gpt-oss:20b` and press Review. The CEO terminal must show "Codex (demo)" with that model, read_file lines and a save_notes line, and `.swarm-home/ceo/NOTES.md` must exist.
+  3. Set the model to `ollama/gpt-oss:20b` and press Review. The CEO terminal must show "Codex (demo)" with that model, read_file lines and a save_notes line, and `.swarm-home/demo-ceo/NOTES.md` must exist.
   4. A PATCH with cli 'opencode' (curl to /api/agents/<CEO id>) must get a 400.
   5. Switch back to Claude Code. The next chat must start fresh, with a Claude Code header.
   Screenshots: the CEO tab picker, the dashboard CEO panel and the CEO terminal.
@@ -2094,7 +2104,7 @@ method or CEO tool; the demo CEO changes in Task 89.
   Gates: typecheck; `npx vitest run server/clis.test.ts server/cliRules.test.ts server/ceo.test.ts shared/models.test.ts
   client/src/ui/floorRows.test.ts`; full `npm test`; `npm run build`.
   Demo (4391): Real terminals; the CEO tab and the dashboard's CEO panel offer OpenCode; pick it and request a review: the
-  CEO terminal shows "OpenCode (demo)", office_company_status and office_save_notes lines, and <SWARM_HOME>/ceo/NOTES.md
+  CEO terminal shows "OpenCode (demo)", office_company_status and office_save_notes lines, and <SWARM_HOME>/demo-ceo/NOTES.md
   exists; switch back to Claude Code: the next job starts fresh on Claude. Screenshots: CEO tab picker, dashboard CEO
   panel, CEO terminal.
   Manager gate (D15): from a throwaway clone (own SWARM_HOME, free port, scratch repo, real mode) with OpenCode 2.4.4+

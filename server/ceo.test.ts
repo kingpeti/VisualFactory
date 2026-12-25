@@ -94,6 +94,7 @@ describe('jobLabel', () => {
 describe('office tools', () => {
   const connect = async () => {
     const floors: unknown[] = [];
+    const files: unknown[] = [];
     const office = createOfficeTools({
       companyStatus: () => '{}',
       agentDetail: () => '{}',
@@ -108,12 +109,15 @@ describe('office tools', () => {
       rerunChecks: async () => '',
       closePull: async () => '',
       escalate: async () => '',
+      listDirectory: async (input) => (files.push(input), 'src/'),
+      readFile: async (input) => (files.push(input), 'text'),
+      saveNotes: async (input) => (files.push(input), 'saved'),
     });
     const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
     await office.server.instance.connect(serverSide);
     const client = new Client({ name: 'test', version: '1.0.0' });
     await client.connect(clientSide);
-    return { client, floors };
+    return { client, floors, files };
   };
 
   it('lists every tool the CEO relies on', async () => {
@@ -127,8 +131,11 @@ describe('office tools', () => {
       'configure_agent',
       'escalate',
       'file_issue',
+      'list_directory',
+      'read_file',
       'rerun_checks',
       'retry_qa',
+      'save_notes',
       'scale_team',
       'send_back',
       'set_dependencies',
@@ -140,6 +147,18 @@ describe('office tools', () => {
     const { client, floors } = await connect();
     await client.callTool({ name: 'set_floor_profile', arguments: { floor: 1, preview_env: { VITE_API: 'http://localhost:{port}' } } });
     expect(floors).toEqual([{ floor: 1, preview_env: { VITE_API: 'http://localhost:{port}' } }]);
+  });
+
+  it('refuses notes too long to read back, and a place in a file that is none', async () => {
+    const { client, files } = await connect();
+    const call = async (name: string, input: Record<string, unknown>) => (await client.callTool({ name, arguments: input })).isError ?? false;
+    expect(await call('save_notes', { content: 'x'.repeat(65_537) })).toBe(true);
+    expect(await call('read_file', { path: 'a.md', offset: -1 })).toBe(true);
+    expect(await call('list_directory', { path: '' })).toBe(true);
+    expect(files).toEqual([]);
+    expect(await call('save_notes', { content: 'x'.repeat(65_536) })).toBe(false);
+    expect(await call('read_file', { path: 'a.md', offset: 7 })).toBe(false);
+    expect(files.at(-1)).toEqual({ path: 'a.md', offset: 7 });
   });
 });
 
@@ -319,7 +338,7 @@ describe('triage', () => {
 
   it('adds a triage section to the system prompt and keeps its safety rules', () => {
     expect(system).toContain('Triage jobs:');
-    expect(system).toContain('They are read-only to you. You cannot run shell commands.');
+    expect(system).toContain('They are read-only to you. You cannot run shell commands or edit files.');
     expect(system).toContain('Change things only through the mcp__office__ tools.');
   });
 });

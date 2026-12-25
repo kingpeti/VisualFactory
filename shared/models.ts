@@ -1,4 +1,4 @@
-import type { AgentCli } from './types.ts';
+import { CEO_CLIS, type AgentCli } from './types.ts';
 
 // Which model an agent's session asks for. The office's default model belongs to its default coding agent, and each
 // worker can name their own; a model only goes to an agent that understands it (no Claude model for Codex, and for
@@ -23,6 +23,14 @@ export function effectiveModel(own: string, cli: AgentCli, office: { defaultCli:
   if (suits(own)) return own.trim();
   if (cli === office.defaultCli && suits(office.defaultModel)) return office.defaultModel.trim();
   return cli === 'claude' ? claudeDefault : '';
+}
+
+/** The coding agent the CEO runs: their own pick, never the office's default, and Claude Code where they have none. */
+export const ceoCliOf = (cli: AgentCli | ''): AgentCli => CEO_CLIS.find((option) => option === cli) ?? 'claude';
+
+/** The model for the CEO on `cli`. On Claude Code they fall back to `ceoDefault`, never to the agents' default model. */
+export function ceoModel(own: string, cli: AgentCli, office: { defaultCli: AgentCli; defaultModel: string }, ceoDefault: string): string {
+  return effectiveModel(own, cli, cli === 'claude' ? { defaultCli: 'claude', defaultModel: ceoDefault } : office, ceoDefault);
 }
 
 /** Claude Code models offered as suggestions in the office's model fields. */

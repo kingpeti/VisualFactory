@@ -11,7 +11,7 @@ import { Swarm } from './swarm.ts';
 // What becomes of a session's start, its result and a sign-in when the agent is stopped, or stopped and given another
 // task, while the office waits: for a cloud agent's Box, for their login, for the session to end.
 
-type Agent = RestartAgent & { id: string; name: string; host: string; needsSignIn?: boolean; lastError: string | null; startedAt: number | null };
+type Agent = RestartAgent & { id: string; name: string; host: string; needsSignIn?: boolean; lastError: string | null; startedAt: number | null; unsaved?: string | null };
 type Internals = {
   state: { agents: Agent[]; repos: { id: string }[]; qa: { prNumber: number }[]; ops: object; progress: object };
   agentRt: Map<string, { log: { text: string }[]; session: object | null; currentTool: string | null; terminal: object | null; shots: object[]; desk?: Promise<unknown> }>;
@@ -100,11 +100,15 @@ describe("a cloud agent's session", () => {
     await swarm.message(agent.id, 'One more thing');
     expect(agent.status).toBe('working');
     expect(resumesAfterRestart(agent, false, false)).toBe(true); // a restart now goes on with their session
+    expect(agent.unsaved).toBe('One more thing'); // and with the message, which nobody has got yet
     await expect(swarm.message(agent.id, 'And another')).rejects.toMatchObject({ status: 409 });
     box.resolve({});
     await settled();
     expect(agent.status).toBe('working');
     expect(sessions).toHaveLength(1);
+    expect(agent.unsaved).toBe('One more thing'); // their CLI may still be on its way
+    sessions[0].report.sessionId('earlier');
+    expect(agent.unsaved).toBeNull();
   });
 
   it('is left alone by the watchdog when it goes on after a long run', async () => {
@@ -127,6 +131,7 @@ describe("a cloud agent's session", () => {
     box.resolve({});
     await settled();
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    sessions[0].report.sessionId('theirs'); // a CLI says its conversation's id before its turn ends
     sessions[0].report.finished({ ok: true, text: 'Done.', costUsd: 0, turns: 1, errors: [] });
     office.newTerminal(agent.id).onIdlePrompt?.('One more thing');
     await settled();

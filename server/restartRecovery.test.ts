@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { followKeptCli, resumeNote, resumesAfterRestart, type RestartAgent } from './restartRecovery.ts';
+import { followKeptCli, resumeNote, resumesAfterRestart, sentAgain, type RestartAgent } from './restartRecovery.ts';
 
 const QA_SESSION = 'qa-session';
 const FIX_SESSION = 'fix-session';
@@ -18,6 +18,13 @@ describe('resumesAfterRestart', () => {
   it('resumes a fix or an issue whose session was running', () => {
     expect(resumesAfterRestart(fixing, false, false)).toBe(true);
     expect(resumesAfterRestart({ ...fixing, task: 'issue', prNumber: null }, false, false)).toBe(true);
+  });
+
+  it("gives the manager's message again that no conversation has yet", () => {
+    const written = { ...linus, unsaved: 'Rename the button.' };
+    expect(resumesAfterRestart(written, true, false)).toBe(true); // waiting for a sign-in, or for the desk
+    expect(resumesAfterRestart({ ...written, sessionId: null }, false, false)).toBe(true);
+    expect(resumesAfterRestart(written, false, true)).toBe(false);
   });
 
   it('starts QA, the demo and agents with nothing to resume over', () => {
@@ -43,6 +50,14 @@ describe('followKeptCli', () => {
   it('leaves idle CLIs and missing ones alone', () => {
     expect(followKeptCli(fixing, { busy: false, resumeId: FIX_SESSION })).toBe(false);
     expect(followKeptCli(fixing, undefined)).toBe(false);
+  });
+});
+
+describe('sentAgain', () => {
+  it("says once that a message may have been worked on, however often it's sent", () => {
+    const again = sentAgain('Rename the button.');
+    expect(again).toMatch(/^Rename the button\.\n\n\(You may have had this message before,/);
+    expect(sentAgain(`${again}\n\nAnd make it blue.`).match(/You may have had this/g)).toHaveLength(1);
   });
 });
 

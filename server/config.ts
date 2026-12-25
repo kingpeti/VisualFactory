@@ -49,6 +49,8 @@ export function demoScale(argv: string[], env: NodeJS.ProcessEnv): DemoScale | n
 export const DEMO_SCALE = DEMO ? demoScale(process.argv, process.env) : null;
 // A big company keeps its own state, so it never mixes with the usual demo's.
 export const STATE_FILE = path.join(HOME_DIR, DEMO ? (DEMO_SCALE ? `demo-${DEMO_SCALE.floors}x${DEMO_SCALE.agents}-state.json` : 'demo-state.json') : 'state.json');
+/** The CEO's folder, with their notes. The demo's CEO writes real ones, so they have their own. */
+export const CEO_DIR = path.join(HOME_DIR, DEMO ? 'demo-ceo' : 'ceo');
 
 /** A port from the environment, or the fallback when it's unset or not a usable port. */
 export function envPort(value: string | undefined, fallback: number): number {

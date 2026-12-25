@@ -1,11 +1,12 @@
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
+import { z } from 'zod';
 import { run } from './exec.ts';
-import { localModel, type LocalProvider } from '../shared/models.ts';
-import type { AgentCli, CliView, EffortLevel } from '../shared/types.ts';
+import { ceoCliOf, localModel, type LocalProvider } from '../shared/models.ts';
+import { CEO_CLIS, type AgentCli, type AgentRole, type CliView, type EffortLevel } from '../shared/types.ts';
 import type { BoxVersions } from './boxScripts.ts';
-import { claudeAddDirs } from './cliRules.ts';
+import { CLAUDE_CEO_DENIED_TOOLS, claudeAddDirs, codexCeoArgs } from './cliRules.ts';
 import type { OfficeRules } from './officeRules.ts';
 import { parseVersion, versionAtLeast } from './versions.ts';
 
@@ -126,18 +127,22 @@ type Command = { file: string; args: string[] };
 
 const VERSION_MS = 20_000; // a CLI's first start after an update can be slow
 
-/** The first line of a CLI's `--version`, or null when it doesn't run. */
-async function versionLine({ file, args }: Command, exec: typeof run): Promise<string | null> {
+/** What a CLI prints for a few arguments; rejects when it fails or never ends. */
+function ask({ file, args }: Command, question: string[], exec: typeof run, cwd?: string): Promise<string> {
   // Node starts no batch file by itself (a shim unwrapCmdShim doesn't know, such as pnpm's), and cmd.exe finds one in its own folder whatever is in the path.
   const batch = /\.(cmd|bat)$/i.test(file);
   const local = !file.startsWith('\\\\'); // cmd.exe can't work in a network folder
   const [program, first] = batch ? ['cmd.exe', ['/d', '/c', local ? `.\\${path.win32.basename(file)}` : file]] : [file, args];
-  const cwd = batch && local ? path.win32.dirname(file) : undefined;
-  const output = await Promise.race([
-    exec(program, [...first, '--version'], { cwd, timeoutMs: VERSION_MS }).catch(() => null),
+  return Promise.race([
+    exec(program, [...first, ...question], { cwd: batch && local ? path.win32.dirname(file) : cwd, timeoutMs: VERSION_MS }),
     // Its timeout stops only the program itself: one that stays, or whose child does, would keep a session waiting.
-    new Promise<null>((resolve) => setTimeout(() => resolve(null), VERSION_MS + 1_000).unref()),
+    new Promise<never>((_resolve, reject) => setTimeout(() => reject(new Error('it never answered')), VERSION_MS + 1_000).unref()),
   ]);
+}
+
+/** The first line of a CLI's `--version`, or null when it doesn't run. */
+async function versionLine(command: Command, exec: typeof run): Promise<string | null> {
+  const output = await ask(command, ['--version'], exec).catch(() => null);
   return output?.split(/\r?\n/)[0].trim().slice(0, 60) || null;
 }
 
@@ -178,6 +183,51 @@ export function cliProblem(clis: CliView[], id: AgentCli): string | null {
   return found?.installed ? (found.problem ?? null) : `${cliLabel(id)} isn't installed on this computer.`;
 }
 
+/**
+ * What an agent's next session runs. Only the CLI that made a conversation can resume it, so after a change of coding
+ * agent they begin a new one with their pick (`dropped`: whose the last one was). `keep` stays with that CLI instead:
+ * it is still running, or the prompt means nothing outside its conversation. Without a terminal it is always Claude Code.
+ */
+export function nextSession(
+  agent: { role: AgentRole; cli: AgentCli | ''; sessionCli: AgentCli | null },
+  { defaultCli, inTerminal, resume, keep }: { defaultCli: AgentCli; inTerminal: boolean; resume?: string; keep: boolean },
+): { cli: AgentCli; resume?: string; dropped: AgentCli | null } {
+  const picked = agent.role === 'ceo' ? ceoCliOf(agent.cli) : agent.cli || defaultCli;
+  const cli = !inTerminal ? 'claude' : (keep && agent.sessionCli) || picked;
+  const last = agent.sessionCli ?? cli; // nobody noted whose it was: taken for this one's
+  return resume && last !== cli ? { cli, dropped: last } : { cli, resume, dropped: null };
+}
+
+/** Whose conversation an id from before the office kept that is: Codex numbers its threads with version 7 UUIDs, Claude Code's have version 4. */
+export function conversationCli(id: string): AgentCli {
+  if (id.startsWith('ses_')) return 'opencode';
+  return id[14] === '7' ? 'codex' : 'claude';
+}
+
+/** The coding agent picked for the CEO ('': the usual one), or why it can't be; `problemOf` says why a CLI can't start here. */
+export function ceoCliChoice(value: string, problemOf: (cli: AgentCli) => string | null): { cli: AgentCli } | { refusal: string } {
+  if (value === 'opencode') return { refusal: "The CEO can't run OpenCode yet: pick Claude Code or Codex." };
+  const cli = CEO_CLIS.find((option) => option === (value || 'claude'));
+  if (!cli) return { refusal: `Unknown coding agent: ${value}.` };
+  const problem = problemOf(cli);
+  return problem ? { refusal: problem } : { cli };
+}
+
+/**
+ * Flags that switch off the MCP servers in the manager's own Codex config, for the CEO: they run outside Codex's sandbox,
+ * and one the manager approved there may do anything. Throws when Codex doesn't say which there are, or when one has the
+ * name of the office's own, which Codex would mix with it.
+ */
+export async function codexServersOff(command: Command, cwd: string, exec = run): Promise<string[]> {
+  const servers = await ask(command, ['-c', 'features.plugins=false', 'mcp', 'list', '--json'], exec, cwd)
+    .then((answer) => z.array(z.object({ name: z.string() })).parse(JSON.parse(answer)))
+    .catch((error: Error) => {
+      throw new Error(`it didn't say which MCP servers it has (${error.message.split('\n')[0]})`);
+    });
+  if (servers.some(({ name }) => name === 'office')) throw new Error('its config has an MCP server named "office", as the office\'s own is. Give yours another name.');
+  return servers.length ? ['-c', `mcp_servers={${servers.map(({ name }) => `${JSON.stringify(name)}={enabled=false}`).join(',')}}`] : [];
+}
+
 // ---------- starting one on a task ----------
 
 export interface LaunchContext {
@@ -199,6 +249,8 @@ export interface LaunchContext {
   plugin: string; // file URL of the OpenCode plugin
   /** The Playwright MCP server, when the floor tests in a browser. Claude Code gets it through its MCP config file. */
   browser: { command: string; args: string[] } | null;
+  /** The CEO's office tools over MCP. Claude Code gets them through its MCP config file. */
+  office: { url: string } | null;
   /** The node that runs the office's helper scripts where the CLI runs (default: the office's own). */
   node?: string;
   /** The CLI runs on Linux (a cloud agent's Box), whatever this computer is. */
@@ -293,7 +345,7 @@ export function launchArgs(id: AgentCli, ctx: LaunchContext): Launch {
   switch (id) {
     case 'claude': {
       // EnterWorktree and ExitWorktree would move the session off its desk.
-      const disallowed = ['AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode', 'EnterWorktree', 'ExitWorktree', ...CROSS_TURN_TOOLS, ...(ctx.role === 'ceo' ? ['Bash', 'PowerShell', 'NotebookEdit'] : [])];
+      const disallowed = ['AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode', 'EnterWorktree', 'ExitWorktree', ...CROSS_TURN_TOOLS, ...(ctx.role === 'ceo' ? CLAUDE_CEO_DENIED_TOOLS : [])];
       const args = [
         ...(ctx.resumeId ? ['--resume', ctx.resumeId] : ['--session-id', ctx.sessionId]),
         ...(ctx.model ? ['--model', ctx.model] : []),
@@ -310,6 +362,9 @@ export function launchArgs(id: AgentCli, ctx: LaunchContext): Launch {
         '--name',
         ctx.name,
         ...claudeAddDirs(ctx.additionalDirectories, ctx.rules).flatMap((dir) => ['--add-dir', dir]),
+        // The CEO works with the office's tools alone, not the manager's own MCP servers. On macOS and Linux, Claude Code
+        // searches through its shell, which the CEO doesn't have, unless its search tools are named.
+        ...(ctx.role === 'ceo' ? ['--strict-mcp-config', '--allowedTools', 'Glob', 'Grep'] : []),
         '--disallowedTools',
         ...disallowed,
         '--',
@@ -329,9 +384,11 @@ export function launchArgs(id: AgentCli, ctx: LaunchContext): Launch {
         ...(ctx.effort ? ['-c', `model_reasoning_effort=${toml(EFFORT_CODEX[ctx.effort])}`] : []),
         ...(ctx.browser ? ['-c', `mcp_servers.playwright={command=${toml(ctx.browser.command)},args=[${ctx.browser.args.map(toml).join(',')}]}`] : []),
         ...CODEX_HOOK_EVENTS.flatMap((e) => ['-c', `hooks.${e}=[{hooks=[{type="command",command=${toml(codexHookCommand(ctx.node ?? process.execPath, ctx.codexHook, ctx.posix ? false : WIN))},timeout=10}]}]`]),
-        // Like the manager's own Codex, but it can't stop to ask: no approvals and no sandbox (its sandbox can't reach
-        // the credential store, so git and gh fail in it).
-        '--dangerously-bypass-approvals-and-sandbox',
+        // Codex asks before an MCP call, and refuses it where it may not ask, unless the server is approved.
+        ...(ctx.office ? ['-c', `mcp_servers.office={url=${toml(ctx.office.url)},default_tools_approval_mode="approve"}`] : []),
+        // An agent's is like the manager's own Codex, but it can't stop to ask: no approvals and no sandbox (its sandbox
+        // can't reach the credential store, so git and gh fail in it).
+        ...(ctx.role === 'ceo' ? codexCeoArgs(ctx.posix ? false : WIN) : ['--dangerously-bypass-approvals-and-sandbox']),
       ];
       return { args: ctx.resumeId ? ['resume', ...args, ctx.resumeId, ctx.prompt] : [...args, '--', ctx.prompt], env: { CUBEFARM_HOOK_URL: ctx.notify.url } };
     }
@@ -503,6 +560,20 @@ export function managerQuestion(screen: string): 'idle resume' | 'other account'
  */
 export function interruptions(screen: string): number {
   return screen.split('\n').filter((l) => /\binterrupted\b/i.test(l)).length;
+}
+
+/**
+ * What Codex says went wrong when it stands at its prompt after a turn that failed (a model it can't use, a usage
+ * limit; "ⓘ" when OpenAI's policy stopped it), or was interrupted: its "■" line, when nothing came after it but the
+ * note that a usage limit made it switch models, which starts no turn. Null otherwise.
+ */
+export function codexFailure(screen: string): string | null {
+  const rows = screen.split('\n').map((row) => row.trimEnd());
+  const start = rows.findLastIndex((row) => /^[■ⓘ] /.test(row));
+  if (start < 0) return null;
+  const end = rows.findIndex((row, index) => index > start && !row);
+  const after = rows.slice(end < 0 ? rows.length : end).filter((row) => /^(?:›|•(?! Automatically switched ))/.test(row));
+  return after.length === 1 && after[0].startsWith('›') ? rows.slice(start, end).map((row) => row.trim()).join(' ').slice(2) : null;
 }
 
 /**

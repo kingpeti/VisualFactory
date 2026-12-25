@@ -34,11 +34,13 @@ Codex and OpenCode agents can run on a model server on your computer instead of 
 | [llama.cpp](https://github.com/ggml-org/llama.cpp) (`llama-server`) | `llamacpp/<model>` | `http://127.0.0.1:8080/v1` (`CUBEFARM_LLAMACPP_URL`) | Responses API | ✓ |
 | oMLX | `omlx/<model>` | `http://127.0.0.1:8000/v1` (`CUBEFARM_OMLX_URL`) | Responses API | ✓ |
 
-Everything after the first `/` is the server's own name for the model. OpenCode gets the server as an OpenAI-compatible provider; Codex uses its built-in Ollama and LM Studio support, or, for the others (or an address you changed), a provider pointed at the server's Responses API. Set the `CUBEFARM_*_URL` variables in the office's environment before starting it. Claude Code and the CEO stay on Claude, and cloud agents can't reach a server on your computer. Agents need a model that's good at tool calls and a long context (Ollama's default context is too short for agent work: raise `num_ctx` / `OLLAMA_CONTEXT_LENGTH`). Codex gets a model only when it is a bare name or a local server's `<server>/<model>`; any other `provider/model` name (OpenCode's style) is left out as if the field were empty, so Codex runs the office default or its own.
+Everything after the first `/` is the server's own name for the model. OpenCode gets the server as an OpenAI-compatible provider; Codex uses its built-in Ollama and LM Studio support, or, for the others (or an address you changed), a provider pointed at the server's Responses API. Set the `CUBEFARM_*_URL` variables in the office's environment before starting it. Claude Code stays on Claude (a CEO on Codex can use a local model too), and cloud agents can't reach a server on your computer. Agents need a model that's good at tool calls and a long context (Ollama's default context is too short for agent work: raise `num_ctx` / `OLLAMA_CONTEXT_LENGTH`). Codex gets a model only when it is a bare name or a local server's `<server>/<model>`; any other `provider/model` name (OpenCode's style) is left out as if the field were empty, so Codex runs the office default or its own.
 
 ## A floor's team
 
 Each floor (one repository) has its own team, up to **10 agents** by default (Settings → *Most agents per floor*, at most 15: the room has 15 desks). Agents stay on their floor and take that board's work.
+
+The CEO is set up on the console's **CEO** tab: their coding agent (Claude Code or Codex, in Real terminals), model and effort. They are read-only on both: they read the floors' clones, act through the office's tools and keep their notes with `save_notes` (see the [safety model](how-it-works.md#safety-model)). A change of coding agent takes effect when their next job starts, in a new conversation; a message sent while they work still goes to the running one.
 
 The CEO never decides on new work: it files GitHub issues only when you ask (a brief when the project moves in, **Plan**, or a message), and the office refuses its `file_issue` in any other job. Its own reviews, onboarding and triage suggest work in its message to you instead.
 
@@ -91,7 +93,7 @@ What an agent may do follows from its task, not from who it is. Before each tool
 | builder | building an issue, fixing a PR | push to the default branch, force-push, push tags, merge, review, release, change repository settings, write files outside its worktree and temp folder |
 | tester | QA | all of that, and commit, push, or open, edit or comment on issues and PRs |
 | read-only | none yet | run anything but reading commands, write files |
-| ceo | the CEO | use a shell, write any file but its notes |
+| ceo | the CEO | use a shell, write files (its notes go through `save_notes`) |
 
 A refused call shows as `⛔ Office rule: ...` in the agent's log (in a real terminal, Claude Code shows the same reason in its own words), with what to do instead, and the agent carries on. The rules also hold for what the agent does when you type at its prompt, but not for a command you run there yourself with `!`. A CLI that was already running when the office got these rules can't take them all on, so the office closes it when it starts: work it was doing goes on in a fresh CLI, as after any cut-off (a PR under test goes back in line), and so does the conversation when you send a message. See the [safety model](how-it-works.md#safety-model) for what isn't covered.
 
