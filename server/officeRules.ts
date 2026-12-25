@@ -446,21 +446,15 @@ function checkShell(rules: OfficeRules, line: string, shell: 'bash' | 'powershel
 }
 
 /**
- * What only PowerShell has, as bash would say it: a here-string, and a backquote that carries a command on in the next
- * line. In one pass: a here-string without an end goes to the end of the line in PowerShell too.
+ * PowerShell's here-strings (with their quote), and what else may hold an `@'`: a comment, a string.
+ * One without an end goes to the end of the line, so the line is read once. (Bash reads no line with a `<# #>`.)
  */
-function asBash(line: string): string {
-  const opener = /(?<![^\s(=,;{|&])@(['"])[^\S\n]*(?=\n)/g;
-  let said = '';
-  let from = 0;
-  for (let found = opener.exec(line); found; found = opener.exec(line)) {
-    const end = line.indexOf(`\n${found[1]}@`, opener.lastIndex);
-    if (end < 0) break;
-    said += `${line.slice(from, found.index)}'text'`;
-    opener.lastIndex = from = end + 3;
-  }
-  return (said + line.slice(from)).replace(/(\s)`\r?\n/g, '$1');
-}
+const POWERSHELL_TEXT = /(?<![^\s;(){}|&])#[^\n]*|(?<![^\s(=,;{|&])@(['"])[^\S\n]*(?=\n)[\s\S]*?(?:\n\1@|$)|'[^']*(?:'|$)|"[^"`]*(?:`[\s\S]?[^"`]*)*(?:"|$)/g;
+
+/** What only PowerShell has, as bash would say it: a here-string, and a backquote that carries a command on in the next line. */
+const asBash = (line: string): string => line
+  .replace(POWERSHELL_TEXT, (text: string, quote?: string) => (quote && text.endsWith(`\n${quote}@`) ? "'text'" : text))
+  .replace(/(\s)`\r?\n/g, '$1');
 
 /**
  * A line for an unknown Windows shell: refused when PowerShell, the usual one, would run something refused, or bash

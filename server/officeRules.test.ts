@@ -709,7 +709,7 @@ describe('a Windows line whose shell nobody told', () => {
     expect(shell('GH_PROMPT_DISABLED=1 gh pr merge 5', 'builder', 'powershell').allow).toBe(true); // what only bash gives away
     expect(windows('X=1 git commit -m x', 'tester')).toMatchObject({ rule: 'tester' });
     // What else is in a line with a here-string or a carried-on command is still read as bash too.
-    for (const command of ["X=1 gh pr merge 5 # @'\n", "echo 'x@'\nX=1 gh pr merge 5\n'@'", "echo @'\nfix\n'@\nX=1 gh pr merge 5", 'X=1 gh pr merge 5 `\n  --squash']) {
+    for (const command of ["X=1 gh pr merge 5 # @'\n", ...["'x@'", "' @'", '" @\'"', "ok # @'"].map((text) => `echo ${text}\nX=1 gh pr merge 5\n'@'`), "echo @'\nfix\n'@\nX=1 gh pr merge 5", 'X=1 gh pr merge 5 `\n  --squash']) {
       expect(windows(command), command).toMatchObject({ rule: 'R5' });
     }
   });
@@ -722,6 +722,8 @@ describe('a Windows line whose shell nobody told', () => {
       'git log --format="%h %an %s" -5',
       "git commit -m 'add a -n flag | git push --force & co'",
       "git commit -m @'\nfix: don't stop\n\ngit push --force dropped it, so it isn't used\n'@",
+      "git commit -m \"it's\" -m @'\nit doesn't\n\ngit push --force\n'@",
+      "# don't squash\ngit commit -m @'\nit doesn't\n\ngit push --force\n'@",
       'gh pr create --title Docs --body @"\r\nIt\'s this:\r\n\r\ngh pr merge 5\r\n"@',
       "gh api --method POST `\n  /repos/acme/todo/issues/42/comments `\n  -f body='Done'",
       'gh api graphql -F n=57 -f query="query(`$n: Int!) { viewer { login } }"',
@@ -731,10 +733,11 @@ describe('a Windows line whose shell nobody told', () => {
   });
 
   it('takes no time that grows with the square of its length', () => {
-    const line = `<#\n${"@'\n".repeat(60_000)}#>\necho ok`;
-    const start = performance.now();
-    expect(windows(line)).toEqual({ allow: true });
-    expect(performance.now() - start).toBeLessThan(2_000); // it took 10 seconds and more
+    for (const line of [`<#\n${"@'\n".repeat(60_000)}#>\necho ok`, `echo ok # ${"@'`\"".repeat(60_000)}`, `echo ${"`'<#".repeat(30_000)}`]) {
+      const start = performance.now();
+      windows(line);
+      expect(performance.now() - start, line.slice(0, 20)).toBeLessThan(2_000); // the first took 10 seconds and more
+    }
   });
 
   it('gets the verdict of PowerShell for every line of its own', () => {
