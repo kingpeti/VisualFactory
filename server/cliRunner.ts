@@ -905,6 +905,12 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
     setTimeout(() => finish({ ok: false, text: '', errors: [`Could not start ${label}: ${why}.`] }), 0);
     return handle;
   }
+  // cmd.exe runs a batch file, and after a quote in the task takes its words for commands: the CEO has no shell, so
+  // they don't start from one. npm's are no problem: commandFor runs what those run.
+  if (opts.role === 'ceo' && cmd && /\.(cmd|bat)$/i.test(cmd.file)) {
+    setTimeout(() => finish({ ok: false, text: '', errors: [`Could not start ${label} for the CEO: ${cmd.file} is a batch file, which would run text from their tasks as commands. Install ${label} with npm instead.`] }), 0);
+    return handle;
+  }
 
   // Through the keeper, a hook waits while the office restarts instead of failing: the CLIs allow it longer. A Box's
   // CLI can't reach the office at all: its hooks write to the session's events file, which the office reads.

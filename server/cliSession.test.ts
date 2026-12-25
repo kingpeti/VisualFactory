@@ -93,10 +93,11 @@ describe('a Codex CEO in a terminal', () => {
   let ceo: string;
   let handle: ReturnType<typeof start>;
   /** A `codex` that answers everything with `answer`. */
-  const install = (answer: string) =>
-    process.platform === 'win32'
-      ? fs.writeFileSync(path.join(folder, 'codex.cmd'), `@echo ${answer}\r\n`)
-      : fs.writeFileSync(path.join(folder, 'codex'), `#!/bin/sh\necho '${answer}'\n`, { mode: 0o755 });
+  const install = (answer: string) => {
+    if (process.platform !== 'win32') return fs.writeFileSync(path.join(folder, 'codex'), `#!/bin/sh\necho '${answer}'\n`, { mode: 0o755 });
+    fs.writeFileSync(path.join(folder, 'codex.js'), `console.log(${JSON.stringify(answer)})`);
+    fs.writeFileSync(path.join(folder, 'codex.cmd'), '@"%_prog%"  "%dp0%\\codex.js" %*\r\n'); // as npm's
+  };
   const long = `Read this.\n${'word '.repeat(2000)}`;
   const begin = (cb: ReturnType<typeof callbacks>) => {
     const terminal = new AgentTerminal();
@@ -120,7 +121,7 @@ describe('a Codex CEO in a terminal', () => {
     await vi.waitFor(() => expect(keeper.started).toHaveLength(1), 20_000);
     const { args } = keeper.started[0];
     expect(args[args.length - 1]).toMatch(/^Your task is in .*task-[0-9a-f-]{36}\.md/);
-    expect(args.slice(0, 2)).toEqual(['-c', 'mcp_servers={"mine"={enabled=false}}']);
+    expect(args[args.indexOf('-c') + 1]).toBe('mcp_servers={"mine"={enabled=false}}');
     expect(args.find((arg) => arg.startsWith('mcp_servers.office='))).toMatch(/url="http:\/\/localhost:1\/api\/mcp\/[0-9a-f-]{36}"/);
     const files = fs.readdirSync(ceo).sort();
     expect(files).toEqual(['NOTES.md', expect.stringMatching(/^task-/)]);
@@ -151,6 +152,16 @@ describe('a Codex CEO in a terminal', () => {
     expect(cb.finished).not.toHaveBeenCalled();
     vi.advanceTimersByTime(10_000);
     expect(cb.finished).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(ends));
+  });
+
+  it.runIf(process.platform === 'win32')("does not start from a batch file that isn't npm's, which would run a task's words", async () => {
+    fs.writeFileSync(path.join(folder, 'codex.cmd'), '@node "%~dp0\\codex.js" %*\r\n');
+    const cb = callbacks();
+    begin(cb);
+    await vi.waitFor(() => expect(cb.finished).toHaveBeenCalled());
+    expect(cb.finished.mock.calls[0][0]).toMatchObject({ ok: false, errors: [expect.stringContaining('is a batch file')] });
+    expect(keeper.started).toHaveLength(0);
+    expect(fs.readdirSync(ceo)).toEqual([]);
   });
 
   it("does not start when Codex won't say which MCP servers there are", async () => {
