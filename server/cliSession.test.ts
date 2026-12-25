@@ -184,6 +184,7 @@ describe('a Codex CEO in a terminal', () => {
     await vi.waitFor(() => expect(looks).toBe(answers.length), 20_000);
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(cb.finished.mock.calls.map(([{ errors }]) => errors[0])).toEqual(ends ? [expect.stringContaining('changed while the CEO started')] : []);
+    handle.stop();
   });
 
   it.runIf(process.platform === 'win32')("does not start from a batch file that isn't npm's, which would run a task's words", async () => {
