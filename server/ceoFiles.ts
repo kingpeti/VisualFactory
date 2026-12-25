@@ -51,7 +51,9 @@ export function officeReader(roots: () => string[]): OfficeReader {
 
   const read = async (target: string, offset: number) => {
     const file = await resolve(target);
-    if ((await fs.stat(file)).isDirectory()) throw new Error(`${target} is a folder: use list_directory.`);
+    const kind = await fs.stat(file);
+    if (kind.isDirectory()) throw new Error(`${target} is a folder: use list_directory.`);
+    if (!kind.isFile()) throw new Error(`${target} isn't a regular file.`); // opening a named pipe could wait for ever
     const handle = await fs.open(file, 'r');
     try {
       const { size } = await handle.stat();

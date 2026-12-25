@@ -134,15 +134,17 @@ describe('a Codex CEO in a terminal', () => {
   it.each([
     { said: "■ The 'gpt-9' model is not supported.", ends: { ok: false, errors: ["The 'gpt-9' model is not supported."] } },
     { said: '■ Conversation interrupted - tell the model what to do differently.', ends: { ok: false, interrupted: true } },
-  ])('is over when a turn fails, which Codex says only on its screen: $said', async ({ said, ends }) => {
+    { said: '■ Said above a phone\'s few rows.', rows: 5, ends: { ok: false, errors: ['Said above a phone\'s few rows.'] } },
+  ])('is over when a turn fails, which Codex says only on its screen: $said', async ({ said, rows, ends }) => {
     install('[]');
     const cb = callbacks();
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] }); // the terminal draws with setTimeout
     const terminal = begin(cb);
+    if (rows) terminal.resize(80, rows);
     await vi.waitUntil(() => keeper.started.length === 1, { timeout: 20_000, interval: 50 });
     const show = async (last: string) => {
-      terminal.write(['\x1b[2J\x1b[H› Review the company.', '', last, '', '› Ask Codex'].join('\r\n'));
-      await vi.waitUntil(() => terminal.screen().includes(last), { timeout: 5_000, interval: 20 });
+      terminal.write(['\x1b[2J\x1b[H› Review the company.', '', last, '', '› Ask Codex', '', '  GPT-6-Sol', '', ''].join('\r\n'));
+      await vi.waitUntil(() => terminal.screen(40).includes(last), { timeout: 5_000, interval: 20 });
     };
     await show('• Working (1s • esc to interrupt)');
     vi.advanceTimersByTime(60_000);

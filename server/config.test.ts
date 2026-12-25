@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { defaultProjectsDir, demoScale, envMinutes, envPort, isLoopback, localAddress, networkUrls } from './config.ts';
 
 let tmp: string;
@@ -61,6 +61,20 @@ describe('listen address', () => {
     expect(networkUrls('0.0.0.0', 4317, ifaces)).toEqual(['http://192.168.1.20:4317']);
     expect(networkUrls('127.0.0.1', 4317, ifaces)).toEqual([]);
     expect(networkUrls('192.168.1.20', 4317, ifaces)).toEqual([]);
+  });
+});
+
+describe('CEO_DIR', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("keeps the demo CEO's notes out of the real one's folder", async () => {
+    const folderWith = async (demo: string) => {
+      vi.stubEnv('SWARM_DEMO', demo);
+      vi.resetModules();
+      return path.basename((await import('./config.ts')).CEO_DIR);
+    };
+    expect(await folderWith('')).toBe('ceo');
+    expect(await folderWith('1')).toBe('demo-ceo');
   });
 });
 

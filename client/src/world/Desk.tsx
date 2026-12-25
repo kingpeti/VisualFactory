@@ -53,6 +53,8 @@ function useTerminalTexture(agent: Agent, anchor: React.RefObject<THREE.Object3D
     let cancel = loadScreenshot(agent.id, useStore.getState().screens[agent.id], show);
     const unsubscribe = useStore.subscribe((s, prev) => {
       if (s.logs[agent.id] !== prev.logs[agent.id]) dirty.current = true;
+      // The settings can change which coding agent the monitor names.
+      if (s.settings !== prev.settings && workerCli(agentRef.current, s.settings) !== workerCli(agentRef.current, prev.settings)) dirty.current = true;
       const at = s.screens[agent.id];
       if (at && at !== prev.screens[agent.id]) {
         cancel();

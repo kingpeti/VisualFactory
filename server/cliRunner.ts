@@ -33,7 +33,7 @@ import { HttpError } from './httpError.ts';
 import { boxGitGuardEnv, gitGuardMark, gitGuardProblem, hasGitGuard, localGitGuardEnv, prepareGitGuard } from './gitGuard.ts';
 import { debugLog } from './log.ts';
 import { denialLine, officeRulesSchema, type OfficeRules } from './officeRules.ts';
-import type { AgentTerminal } from './terminal.ts';
+import { TERM_ROWS, type AgentTerminal } from './terminal.ts';
 import type { AgentCli, AgentRole } from '../shared/types.ts';
 
 // One agent session as the real CLI in a pseudo-terminal: the same contract as the Agent SDK runner (log lines, the
@@ -1075,7 +1075,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
    */
   const watchFailure = () => {
     failureTimer = setInterval(() => {
-      const failure = Date.now() - term.outputAt > FAILED_QUIET_MS ? codexFailure(screenSince(term.screen(), header)) : null;
+      const failure = Date.now() - term.outputAt > FAILED_QUIET_MS ? codexFailure(screenSince(term.screen(TERM_ROWS), header)) : null;
       if (!failure) return;
       if (interruptions(failure)) interrupted();
       else finish({ ok: false, text: lastText, errors: [failure] });
@@ -1129,7 +1129,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
     void Promise.all([opts.role === 'ceo' ? codexServersOff(cmd, opts.cwd) : [], unarchived]).then(
       ([serversOff]) => begin(serversOff),
       (error: Error) => {
-        finish({ ok: false, text: '', errors: [`Could not read which MCP servers your Codex has, so the office won't start the CEO on it: ${clip(error.message.split('\n')[0], 200)}`] });
+        finish({ ok: false, text: '', errors: [`Could not start the CEO on your Codex: ${clip(error.message, 240)}`] });
         begin(); // which only tidies up after a session that is over
       },
     );

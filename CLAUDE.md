@@ -95,7 +95,7 @@ Server (`server/`, Node + Express 5 + ws, run by tsx in development; esbuild bun
   triage, `list_directory`, `read_file`, `save_notes`), `scalePlan` (team-size arithmetic), `ceoSystemPrompt` (by coding
   agent), `ceoJobPrompt`.
 - `ceoFiles.ts`: `officeReader(roots)`: what `list_directory` and `read_file` show, only inside the floors' clones and the
-  CEO's folder (`<SWARM_HOME>/ceo`), links resolved.
+  CEO's folder (`<SWARM_HOME>/ceo`, the demo's `demo-ceo`), links resolved.
 - `backend.ts`: the `Backend` interface (everything touching GitHub, git, disk and sessions) and `realBackend`.
 - `machines.ts`: agents' machines, `MachineProvider`: each agent's own clone, worktree and temp folder (the local
   provider is folders under `<SWARM_HOME>/machines/<machine>/`, in `workspace.ts`; cloud agents' are Upstash Boxes).

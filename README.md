@@ -40,7 +40,7 @@ Demo mode fakes GitHub and the agents, so it costs nothing and changes nothing.
 
 ## Coding agents
 
-Every agent, the CEO included, is the actual coding-agent CLI in a terminal on your machine. Open someone's desk to watch their terminal live, click it to type to them, or press `Esc` in it to interrupt. They load your setup the way your own terminal sessions do: your settings, `CLAUDE.md` or `AGENTS.md`, skills, plugins and MCP servers. (The CEO is read-only, and works with the office's own tools instead of your MCP servers.)
+Every agent, the CEO included, is the actual coding-agent CLI in a terminal on your machine. Open someone's desk to watch their terminal live, click it to type to them, or press `Esc` in it to interrupt. They load your setup the way your own terminal sessions do: your settings, `CLAUDE.md` or `AGENTS.md`, skills, plugins and MCP servers. (The CEO is read-only: it works with the office's own tools instead of your MCP servers, and on Codex without your plugins.)
 
 | | Claude Code | Codex | OpenCode |
 | --- | --- | --- | --- |

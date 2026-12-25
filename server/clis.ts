@@ -203,7 +203,7 @@ export function nextSession(
 
 /** The coding agent picked for the CEO ('': the usual one), or why it can't be; `problemOf` says why a CLI can't start here. */
 export function ceoCliChoice(value: string, problemOf: (cli: AgentCli) => string | null): { cli: AgentCli } | { refusal: string } {
-  if (value === 'opencode') return { refusal: 'The CEO can run Claude Code or Codex; OpenCode comes with OpenCode 2 support.' };
+  if (value === 'opencode') return { refusal: "The CEO can't run OpenCode yet: pick Claude Code or Codex." };
   const cli = CEO_CLIS.find((option) => option === (value || 'claude'));
   if (!cli) return { refusal: `Unknown coding agent: ${value}.` };
   const problem = problemOf(cli);
@@ -212,11 +212,16 @@ export function ceoCliChoice(value: string, problemOf: (cli: AgentCli) => string
 
 /**
  * Flags that switch off the MCP servers in the manager's own Codex config, for the CEO: they run outside Codex's sandbox,
- * and one the manager approved there may do anything. Throws when Codex doesn't say which there are.
+ * and one the manager approved there may do anything. Throws when Codex doesn't say which there are, or when one has the
+ * name of the office's own, which Codex would mix with it.
  */
 export async function codexServersOff(command: Command, cwd: string, exec = run): Promise<string[]> {
-  const answer = await ask(command, ['-c', 'features.plugins=false', 'mcp', 'list', '--json'], exec, cwd);
-  const servers = z.array(z.object({ name: z.string() })).parse(JSON.parse(answer));
+  const servers = await ask(command, ['-c', 'features.plugins=false', 'mcp', 'list', '--json'], exec, cwd)
+    .then((answer) => z.array(z.object({ name: z.string() })).parse(JSON.parse(answer)))
+    .catch((error: Error) => {
+      throw new Error(`it didn't say which MCP servers it has (${error.message.split('\n')[0]})`);
+    });
+  if (servers.some(({ name }) => name === 'office')) throw new Error('its config has an MCP server named "office", as the office\'s own is. Give yours another name.');
   return servers.length ? ['-c', `mcp_servers={${servers.map(({ name }) => `${JSON.stringify(name)}={enabled=false}`).join(',')}}`] : [];
 }
 

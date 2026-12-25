@@ -184,6 +184,9 @@ describe('an office with OpenCode 1', () => {
       for (const deadline = performance.now() + 15_000; !closed && performance.now() < deadline; ) await vi.advanceTimersByTimeAsync(100);
       if (!closed) throw new Error('the office before is still writing its state'); // which the next one would start from
       vi.clearAllTimers();
+      // Its clock ran while it stopped, so another write can be under way: it would land after the next one's clean start.
+      Object.assign(office, { save: () => undefined });
+      await office.writeState();
     };
   };
 

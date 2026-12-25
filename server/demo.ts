@@ -1228,8 +1228,9 @@ function ceoSession(opts: SessionOptions, cb: SessionCallbacks): SessionHandle {
   };
 
   /** The end of a plan or a review: the real notes file, saved whole. */
-  const keepNotes = (s: DemoStatus, decided: string) => {
-    const floors = s.floors.map((f) => `- Floor ${f.floor}: ${f.repo}, ${plural(f.team.size, 'agent')}`);
+  const keepNotes = async (decided: string) => {
+    const { floors: now } = JSON.parse(await office.call('company_status', {})) as DemoStatus; // a team may have grown
+    const floors = now.map((f) => `- Floor ${f.floor}: ${f.repo}, ${plural(f.team.size, 'agent')}`);
     return use('save_notes', { content: [`# Notes, ${new Date().toISOString().slice(0, 10)}`, '', ...floors, '', decided, ''].join('\n') });
   };
 
@@ -1281,7 +1282,7 @@ function ceoSession(opts: SessionOptions, cb: SessionCallbacks): SessionHandle {
       const grow = demoGrow(f, f.capacity.issuesReadyToStart + (n ? 1 : 0));
       const team = grow ? ` ${await scale(s, f, grow)}` : '';
       const reply = `I turned the brief into three issues on floor ${floor}. #${n} sets up the skeleton; the other two say "Depends on #${n}", so nobody starts them early.${team}`;
-      await keepNotes(s, reply);
+      await keepNotes(reply);
       return reply;
     },
     async review() {
@@ -1296,7 +1297,7 @@ function ceoSession(opts: SessionOptions, cb: SessionCallbacks): SessionHandle {
         reply = await scale(s, f, call);
         break;
       }
-      await keepNotes(s, reply);
+      await keepNotes(reply);
       return reply;
     },
     // A stuck PR: read what QA and GitHub say, then act through the real triage tools, as the real CEO would.

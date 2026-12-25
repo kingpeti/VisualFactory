@@ -63,10 +63,12 @@ it('starts with the rules, and says each refusal once', async () => {
 it("gives the CEO the office's MCP server only, and nothing that runs or writes", async () => {
   const rules = sessionRules({ role: 'ceo', defaultBranch: '', workDir: process.cwd(), temp: null, readOnlyDirs: [] });
   const quiet = { log: vi.fn(), tool: vi.fn(), sessionId: vi.fn(), browserUrl: vi.fn(), screenshot: vi.fn() };
+  const office = { server: { type: 'sdk', name: 'office' } };
   await new Promise<unknown>((resolve) => {
-    startSession({ cwd: process.cwd(), prompt: 'go', systemAppend: '', model: '', effort: 'high', browserTesting: false, additionalDirectories: [], role: 'ceo', rules } as unknown as SessionOptions, { ...quiet, finished: resolve } as unknown as SessionCallbacks);
+    startSession({ cwd: process.cwd(), prompt: 'go', systemAppend: '', model: '', effort: 'high', browserTesting: false, additionalDirectories: [], role: 'ceo', rules, office } as unknown as SessionOptions, { ...quiet, finished: resolve } as unknown as SessionCallbacks);
   });
   expect(sdk.options).toMatchObject({ strictMcpConfig: true, allowedTools: ['Glob', 'Grep'], disallowedTools: expect.arrayContaining(CLAUDE_CEO_DENIED_TOOLS) });
+  expect(sdk.options?.mcpServers).toEqual({ office: office.server });
 });
 
 it('gives a QA session no GitHub login, and every session a guard that is there', async () => {

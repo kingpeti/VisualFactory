@@ -40,7 +40,7 @@ Everything after the first `/` is the server's own name for the model. OpenCode 
 
 Each floor (one repository) has its own team, up to **10 agents** by default (Settings → *Most agents per floor*, at most 15: the room has 15 desks). Agents stay on their floor and take that board's work.
 
-The CEO is set up on the console's **CEO** tab: their coding agent (Claude Code or Codex, in Real terminals), model and effort. They are read-only on both: they read the floors' clones, act through the office's tools and keep their notes with `save_notes` (see the [safety model](how-it-works.md#safety-model)). A change of coding agent takes effect from their next job, and your next message to them starts a new conversation.
+The CEO is set up on the console's **CEO** tab: their coding agent (Claude Code or Codex, in Real terminals), model and effort. They are read-only on both: they read the floors' clones, act through the office's tools and keep their notes with `save_notes` (see the [safety model](how-it-works.md#safety-model)). A change of coding agent takes effect when their next job starts, in a new conversation; a message sent while they work still goes to the running one.
 
 The CEO never decides on new work: it files GitHub issues only when you ask (a brief when the project moves in, **Plan**, or a message), and the office refuses its `file_issue` in any other job. Its own reviews, onboarding and triage suggest work in its message to you instead.
 

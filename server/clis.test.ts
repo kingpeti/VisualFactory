@@ -397,6 +397,7 @@ describe('codexServersOff', () => {
   it('gives up when Codex does not say which there are', async () => {
     for (const answer of ['No MCP servers configured yet.', '{}', '[{"id":"x"}]']) await expect(codexServersOff(codex, '/ceo', async () => answer)).rejects.toThrow();
     await expect(codexServersOff(codex, '/ceo', async () => Promise.reject(new Error('exit 2')))).rejects.toThrow('exit 2');
+    await expect(codexServersOff(codex, '/ceo', async () => '[{"name":"office"}]')).rejects.toThrow('another name');
   });
 });
 
@@ -445,7 +446,7 @@ describe('ceoCliChoice', () => {
   });
 
   it('says why another one, or one that cannot start here, is refused', () => {
-    expect(ceoCliChoice('opencode', fine)).toEqual({ refusal: 'The CEO can run Claude Code or Codex; OpenCode comes with OpenCode 2 support.' });
+    expect(ceoCliChoice('opencode', fine)).toEqual({ refusal: "The CEO can't run OpenCode yet: pick Claude Code or Codex." });
     expect(ceoCliChoice('gemini', fine)).toEqual({ refusal: 'Unknown coding agent: gemini.' });
     expect(ceoCliChoice('codex', (cli) => `${cli} isn't here.`)).toEqual({ refusal: "codex isn't here." });
   });

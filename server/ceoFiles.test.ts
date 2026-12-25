@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -73,6 +74,16 @@ describe('officeReader', () => {
     const picture = put(path.join(clone, 'logo.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 1]));
     await expect(files.read(picture)).rejects.toThrow(`${picture} looks binary.`);
     fs.unlinkSync(picture);
+  });
+
+  it.skipIf(process.platform === 'win32')('opens no named pipe, which would wait for a writer', async () => {
+    const pipe = path.join(clone, 'pipe');
+    execFileSync('mkfifo', [pipe]);
+    try {
+      await expect(files.read(pipe)).rejects.toThrow("isn't a regular file");
+    } finally {
+      fs.rmSync(pipe);
+    }
   });
 
   it('gives a long file in parts that add up to it, never splitting a character', async () => {
