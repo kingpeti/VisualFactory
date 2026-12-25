@@ -1035,7 +1035,10 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
   const env = box ? boxGitGuardEnv(baseEnv, rules) : localGitGuardEnv(baseEnv, rules, opts.role === 'ceo' ? [opts.cwd] : [opts.cwd, ...opts.additionalDirectories]); // git's own guard, for every CLI
   debugLog('gitguard', 'session env', { agentId: opts.agentId, cli, kind: rules.kind, defaultBranch: rules.defaultBranch, box: !!box });
 
-  if (cli === 'claude' && opts.resumeSessionId) cb.sessionId(sessionId);
+  /** The CLI runs with its prompt: only from here on can the conversation it resumes have that. */
+  const goesOn = () => {
+    if (!done && opts.resumeSessionId) cb.sessionId(opts.resumeSessionId);
+  };
   const header = `── ${label}${opts.label ? ` · ${opts.label}` : ''}${box ? ' · ☁ cloud machine' : ''} ──`;
   term.note(header);
   const resumeId = cli === 'claude' ? sessionId : (opts.resumeSessionId ?? null);
@@ -1072,7 +1075,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
       if (!nudged.has('login') && /Not logged in|run \/login|Select login method|Sign in with ChatGPT|Please login|Invalid API key/i.test(screen)) {
         nudged.add('login');
         // A cloud agent's CLI is signed in through the office's own sign-in, which then starts the task again.
-        if (box) return finish({ ok: false, text: '', errors: [`${label} isn't signed in in their cloud machine.`], signedOut: true });
+        if (box) return finish({ ok: false, text: '', errors: [`${label} isn't signed in in their cloud machine.`], signedOut: true, unheard: !begun });
         log([{ kind: 'error', text: `⚠ ${label} needs you to sign in: open the terminal and sign in there, or run "${cli}" in a terminal of your own.` }]);
       } else if (!nudged.has('setup') && !trustKey(screen) && Date.now() - trustedAt > 5000 && /Choose the text style|Press Enter to continue|Bypass Permissions mode|Settings Error|Codex agent sandbox|Use existing model/i.test(screen)) {
         // First-run screens only the manager should answer: the CLI waits for them in the terminal.
@@ -1121,6 +1124,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
     launching.proc = pty;
     live = launching;
     wire(launching, opts.office);
+    goesOn();
     shotTimer = setInterval(collectShots, 2000);
     watchBoot(pty);
     if (cli === 'codex' && opts.role === 'ceo') watchFailure();
@@ -1138,6 +1142,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
       wire(launching);
       await pty.open('new');
       remember(launching);
+      goesOn();
       watchBoot(pty);
     } catch (err) {
       finish({ ok: false, text: '', errors: [`Could not start ${label} in the cloud machine: ${(err as Error).message}`] });

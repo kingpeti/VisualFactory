@@ -36,6 +36,7 @@ type Internals = {
   signedOutMidTask(agent: unknown, repo: unknown, result: SessionResult, cli: AgentCli, again: () => void): Promise<void>;
   activeAt(agent: unknown): number;
   recover(agents: unknown[], preparing: Set<unknown>): void;
+  afterUpdate(result: object): Promise<void>;
   reconcileRestart(alive: () => boolean): Promise<{ interrupted: unknown[]; preparing: Set<unknown>; requeue: Set<unknown> }>;
   reattachSession(agent: unknown, kept: object): void;
   startAgentSession(agent: unknown, repo: unknown, cwd: string, prompt: string, systemAppend: string, resume?: string, schema?: object, mode?: 'reattach'): void;
@@ -291,14 +292,38 @@ describe('a change of coding agent', () => {
     expect(opts.prompt.startsWith(`${long}\n\nAnd make it blue.\n\nThen ${long}`)).toBe(true);
   });
 
-  it('sets a desk up again that a restart left half made, before a session starts there', async () => {
+  it.each([
+    { after: 'a sign-in screen that came before it', unheard: true, prompt: 'Rename the button.', restart: false },
+    { after: 'a restart while that screen waited', unheard: true, prompt: expect.stringContaining('Rename the button.'), restart: true },
+    { after: 'a sign-out in the middle of it', unheard: false, prompt: expect.stringContaining('signed in again'), restart: false },
+  ])('sends a message to the same conversation again only if that never had it: $after', async ({ unheard, prompt, restart }) => {
+    const { swarm, internals, backend, started, quinn } = await ready();
+    quinn.cli = 'claude';
+    const { callbacks } = await started(() => swarm.message(quinn.id, 'Rename the button.'));
+    callbacks.sessionId('claude-1');
+    expect(quinn.unsaved).toBeNull();
+    Object.assign(quinn, { host: 'box' });
+    const signedOut = vi.spyOn(internals, 'signedOutMidTask').mockResolvedValue();
+    callbacks.finished({ ...DONE, ok: false, signedOut: true, unheard });
+    Object.assign(quinn, { host: 'local' });
+    const runtime = internals.agentRt.get(quinn.id);
+    if (runtime) runtime.session = null; // as signedOutMidTask leaves it
+    Object.assign(backend, { demo: false }); // the demo resumes nobody
+    const { opts } = await started(() => (restart ? internals.recover([Object.assign(quinn, { status: 'stopped' })], new Set()) : signedOut.mock.calls[0][4]()));
+    expect(opts).toMatchObject({ cli: 'claude', prompt, resumeSessionId: 'claude-1' });
+  });
+
+  it.each(['a restart', 'an update without one'])('sets a desk up again that %s left half made, before a session starts there', async (cutOff) => {
     const { internals, backend, started, quinn } = await ready();
     Object.assign(backend, { demo: false, issueState: async () => 'OPEN' });
     Object.assign(quinn, { status: 'preparing', unsaved: 'Rename the button.' });
-    const { interrupted, preparing, requeue } = await internals.reconcileRestart(() => false);
-    expect({ interrupted, requeue: [...requeue] }).toEqual({ interrupted: [quinn], requeue: [] });
     const prepareDesk = vi.spyOn(backend.machines, 'prepareDesk').mockResolvedValue('/demo/desk');
-    const { opts } = await started(() => internals.recover([quinn], preparing));
+    const { opts } = await started(async () => {
+      if (cutOff !== 'a restart') return internals.afterUpdate({ from: 'a', to: 'a', ok: false, error: 'no launcher', installed: false, built: false, at: Date.now() });
+      const { interrupted, preparing, requeue } = await internals.reconcileRestart(() => false);
+      expect({ interrupted, requeue: [...requeue] }).toEqual({ interrupted: [quinn], requeue: [] });
+      internals.recover([quinn], preparing);
+    });
     expect(prepareDesk).toHaveBeenCalledOnce();
     expect(opts.prompt).toContain('Rename the button.');
     expect(internals.agentRt.get(quinn.id)).toMatchObject({ halfDesk: false });

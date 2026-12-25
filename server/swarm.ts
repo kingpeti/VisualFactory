@@ -1043,16 +1043,20 @@ export class Swarm {
         continue;
       }
       if (neverStarted(a)) out.preparing.add(a);
-      const rt = this.agentRt.get(a.id);
-      if (rt && a.status === 'preparing' && a.host !== 'box') rt.halfDesk = true;
-      a.status = 'stopped';
-      a.lastError = 'The swarm server restarted while this agent was working.';
+      this.cutOff(a, 'The swarm server restarted while this agent was working.');
       out.interrupted.push(a);
     }
     for (const r of this.state.repos) this.cleanUpClosed(r);
     for (const [a, step] of plan) if (step === 'clear' && !a.task) out.counts.cleared++;
     out.counts.reattached = out.carryOn.filter((a) => a.role !== 'ceo').length;
     return out;
+  }
+
+  /** An agent the office's restart or update found at work: recover() decides how it goes on. */
+  private cutOff(a: PersistedAgent, lastError: string) {
+    const rt = this.agentRt.get(a.id);
+    if (rt && a.status === 'preparing' && a.host !== 'box') rt.halfDesk = true;
+    Object.assign(a, { status: 'stopped', lastError });
   }
 
   /** After the startup sync: the restart's interrupted work resumes or goes back in line, and the phone hears what happened. */
@@ -3410,7 +3414,6 @@ export class Swarm {
     this.noteFreshSession(a, dropped, how.cli);
     const ran = { cli: how.cli ?? 'claude', saved: !!how.resumeSessionId };
     rt.ran = ran;
-    if (ran.saved) a.unsaved = null; // it's in the conversation a restart resumes
     const linkedDirs = linked ?? (a.host === 'box' ? [] : this.linkedRepos(repo).map((linkedRepo) => this.backend.mainDir(linkedRepo.fullName)));
     const machineEnv = this.machineEnv(a);
     this.emitAgent(a);
@@ -3485,10 +3488,11 @@ export class Swarm {
             void this.lookForClis();
           }
           if (rt.run !== run) return this.lateResult(a, repo, run, prRun, result);
+          if (result.unheard && mode === 'message') a.unsaved ??= prompt;
           // A cloud agent's CLI whose login expired: the task carries on once it's signed in again, in the same
           // conversation if it has one to resume yet.
           const again = () => {
-            if (ran.saved && a.sessionId) return this.startAgentSession(a, repo, cwd, SIGNED_IN_AGAIN, systemAppend, a.sessionId, outputSchema, 'carry-on');
+            if (ran.saved && a.sessionId && !result.unheard) return this.startAgentSession(a, repo, cwd, SIGNED_IN_AGAIN, systemAppend, a.sessionId, outputSchema, 'carry-on');
             if (mode !== 'reattach') return this.startAgentSession(a, repo, cwd, a.unsaved ?? prompt, systemAppend, resumeSessionId, outputSchema, mode);
             a.status = 'idle'; // followed after a restart, which knows no prompt but the manager's message
             if (a.unsaved) return void this.sendAgain(a, a.unsaved).catch((err) => console.warn(`could not resume ${a.name}`, err));
@@ -3528,7 +3532,7 @@ export class Swarm {
     a.costUsd += result.costUsd;
     a.turns += result.turns;
     recordCost(this.state.ops, repo.id, result.costUsd, Date.now());
-    this.holdForSignIn(a, cli, again, { expired: true, goesOn: !!a.sessionId && a.sessionCli === cli });
+    this.holdForSignIn(a, cli, again, { expired: true, goesOn: !!a.sessionId && a.sessionCli === cli && !result.unheard });
   }
 
   private async onFinished(a: PersistedAgent, repo: PersistedRepo, result: SessionResult, followUp = false) {
@@ -4773,7 +4777,7 @@ export class Swarm {
     const interrupted = this.state.agents.filter((a) => BUSY.includes(a.status) && !this.inBoxes().includes(a));
     const preparing = new Set(interrupted.filter((a) => a.status === 'preparing'));
     for (const a of interrupted) {
-      Object.assign(a, { status: 'stopped', lastError: 'The office updated itself while this agent was working.' });
+      this.cutOff(a, 'The office updated itself while this agent was working.');
       const rt = this.agentRt.get(a.id);
       if (rt) Object.assign(rt, { session: null, currentTool: null });
     }

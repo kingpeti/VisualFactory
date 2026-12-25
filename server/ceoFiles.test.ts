@@ -73,6 +73,10 @@ describe('officeReader', () => {
     await expect(files.list('NOTES.md')).rejects.toThrow('NOTES.md is a file: use read_file.');
     const picture = put(path.join(clone, 'logo.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 1]));
     await expect(files.read(picture)).rejects.toThrow(`${picture} looks binary.`);
+    const nearTheEnd = Buffer.alloc(READ_BYTES + 100, 'a');
+    nearTheEnd.set([0, 0x80, 0x80, 0x80], READ_BYTES - 3); // what is left out of an answer is looked at too
+    fs.writeFileSync(picture, nearTheEnd);
+    await expect(files.read(picture)).rejects.toThrow(`${picture} looks binary.`);
     fs.unlinkSync(picture);
   });
 

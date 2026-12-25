@@ -71,8 +71,8 @@ export function officeReader(roots: () => string[]): OfficeReader {
       const { size } = await handle.stat();
       const buffer = Buffer.alloc(READ_BYTES + 1);
       const { bytesRead } = await handle.read(buffer, 0, buffer.length, offset);
+      if (buffer.subarray(0, bytesRead).includes(0)) throw new Error(`${target} looks binary.`);
       const end = answerEnd(buffer, bytesRead);
-      if (buffer.subarray(0, end).includes(0)) throw new Error(`${target} looks binary.`);
       const text = buffer.toString('utf8', 0, end);
       const next = offset + end;
       if (next < size) return `${text}\n[${size - next} more bytes: read_file with offset ${next}]`;

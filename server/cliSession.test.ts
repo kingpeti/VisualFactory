@@ -445,6 +445,27 @@ describe("a cloud agent's CLI from before the git guard", () => {
     expect(cloud.killed()).toBe(true);
   });
 
+  it('says it goes on with a conversation once it runs with its prompt, and when a sign-in screen came first', async () => {
+    const cloud = cloudCli({});
+    let written: () => void = () => undefined;
+    const uploads = new Promise<void>((resolve) => (written = resolve));
+    const api = { ...cloud.kept.api, write: () => uploads } as unknown as BoxApi;
+    const terminal = new AgentTerminal();
+    const cb = callbacks();
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] }); // xterm parses on setTimeout
+    const handle = start(terminal, cb, { resumeSessionId: 'session-1', box: { api, boxId: 'box-1', env: {}, apiKeyHelper: null, browser: false, record: () => undefined } });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(cb.sessionId).not.toHaveBeenCalled(); // an office that stops now leaves the prompt with nobody
+    written();
+    await vi.waitFor(() => expect(cb.sessionId).toHaveBeenCalledExactlyOnceWith('session-1'));
+
+    terminal.write('Select login method:\r\n');
+    await terminal.flush();
+    vi.advanceTimersByTime(2_000);
+    expect(cb.finished).toHaveBeenCalledWith(expect.objectContaining({ signedOut: true, unheard: true }));
+    handle.stop();
+  });
+
   it('takes keys while it signs in: that CLI has no guard and needs none', async () => {
     const cloud = cloudCli({});
     const terminal = new AgentTerminal();

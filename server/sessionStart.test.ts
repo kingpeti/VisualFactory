@@ -106,6 +106,8 @@ describe("a cloud agent's session", () => {
     await settled();
     expect(agent.status).toBe('working');
     expect(sessions).toHaveLength(1);
+    expect(agent.unsaved).toBe('One more thing'); // their CLI may still be on its way
+    sessions[0].report.sessionId('earlier');
     expect(agent.unsaved).toBeNull();
   });
 
