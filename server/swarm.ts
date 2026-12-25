@@ -166,7 +166,7 @@ interface PersistedAgent {
   turns: number;
   sessionId: string | null;
   sessionCli: AgentCli | null; // the CLI whose session sessionId is: only it can resume it
-  unsaved?: string | null; // the manager's message a new conversation began with, while sessionId is still an earlier one's
+  unsaved?: string | null; // the manager's message on its way to a conversation, or that began a new one which has no id yet: sessionId's doesn't know it
   lastError: string | null;
   logTail: LogLine[];
 }
@@ -3301,6 +3301,7 @@ export class Swarm {
     const rt = this.agentRt.get(a.id);
     if (!rt || !this.state.agents.includes(a)) return; // let go meanwhile
     const run = this.nextRun(a);
+    a.unsaved = mode === 'message' ? prompt : null; // a Box or a desk can take a while to be ready
     // A cloud agent's session runs in their Box: it's awake and set up, their linked repos fetched there, and their
     // credentials resolved first. (Following a CLI that kept working there needs none of that.)
     if (a.host === 'box' && mode !== 'reattach') {
@@ -3370,7 +3371,7 @@ export class Swarm {
     this.noteFreshSession(a, dropped, how.cli);
     const ran = { cli: how.cli ?? 'claude', saved: !!how.resumeSessionId };
     rt.ran = ran;
-    a.unsaved = dropped && mode === 'message' ? prompt : null;
+    if (!dropped) a.unsaved = null; // it's in the conversation a restart resumes
     const linkedDirs = linked ?? (a.host === 'box' ? [] : this.linkedRepos(repo).map((linkedRepo) => this.backend.mainDir(linkedRepo.fullName)));
     const machineEnv = this.machineEnv(a);
     this.emitAgent(a);
