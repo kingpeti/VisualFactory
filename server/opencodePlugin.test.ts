@@ -24,14 +24,14 @@ let cleanUps: (() => void)[];
 let loads = 0;
 
 /** An OpenCode with the plugin set up in it. */
-async function openCode(options: object = OPTIONS, { refuse }: { refuse?: string } = {}) {
+async function openCode(options: object = OPTIONS, { refuse }: { refuse?: object } = {}) {
   const bus = new EventEmitter();
   const hooks = new Map<string, Handler>();
   const did: [string, unknown][] = [];
   let streams = 0;
   const record = (name: string) => async (input: unknown) => {
     did.push([name, input]);
-    if (name === 'prompt' && refuse) throw new Error(refuse);
+    if (name === 'prompt' && refuse) throw refuse;
   };
   const ctx = {
     options,
@@ -258,11 +258,12 @@ describe("the office's OpenCode plugin", () => {
   });
 
   it.each([
-    ['Session not found: ses_cubefarm1', 'SessionLost'],
-    ['UnexpectedStatus: 500', 'TurnError'],
-  ])('tells a session that is gone from one it could not reach: %s', async (refuse, event) => {
+    ['Session not found: ses_cubefarm1', new Error('Session not found: ses_cubefarm1'), 'SessionLost'],
+    ['Session.NotFoundError', Object.assign(new Error(), { _tag: 'Session.NotFoundError' }), 'SessionLost'], // 2.4.4
+    ['UnexpectedStatus: 500', new Error('UnexpectedStatus: 500'), 'TurnError'],
+  ])('tells a session that is gone from one it could not reach: %s', async (reason, refuse, event) => {
     await openCode({ ...OPTIONS, prompt: 'Carry on' }, { refuse });
-    await vi.waitFor(() => expect(heard()).toEqual([[event, refuse]]));
+    await vi.waitFor(() => expect(heard()).toEqual([[event, reason]]));
   });
 
   it("says when it loses OpenCode's events, and listens again", async () => {

@@ -894,7 +894,7 @@ export default {
             if (state.unfinished) state.late = setTimeout(over, 600000); // a server after all
             else over();
           } else if (type === 'session.execution.failed') {
-            tell({ hook_event_name: 'TurnError', error: String(data.error?.message ?? data.error?.type ?? 'error') });
+            tell({ hook_event_name: 'TurnError', error: String(data.error?.message || data.error?.type || 'error') });
           } else {
             // Not when a message that waited goes on at once, nor when OpenCode is closing.
             ending = setTimeout(() => tell({ hook_event_name: 'Interrupt' }), 1000);
@@ -911,8 +911,8 @@ export default {
     if (prompt && !state.prompted) {
       state.prompted = true;
       ctx.session.prompt({ sessionID, text: prompt }).catch((error) => {
-        const reason = String(error?.message ?? error);
-        tell({ hook_event_name: reason.startsWith('Session not found') ? 'SessionLost' : 'TurnError', error: reason });
+        const reason = String(error?.message || error?._tag || error); // "Session not found: ses_…", in 2.4.4 only a Session.NotFoundError
+        tell({ hook_event_name: /^Session[. ]?not ?found/i.test(reason) ? 'SessionLost' : 'TurnError', error: reason });
       });
     }
     return () => {
