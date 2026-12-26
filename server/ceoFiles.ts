@@ -34,6 +34,8 @@ export async function leadsToShare(full: string, folders: string[], readlink = (
   const isShare = root.length > 1; // \\server alone has the root \, and Node takes it for a folder of this drive
   if (NETWORK.test(full) && !(isShare && folders.some((folder) => contains(folder, full, 'win32')))) return true;
   const names = full.slice(root.length).split(/[\\/]/).filter(Boolean);
+  // Links that readlink can't find but Windows follows: docs::$BITMAP is docs, and \uFFFD stands for what Node can't spell.
+  if (names.some((name) => /[:\uFFFD]/.test(name))) return true;
   let at = root;
   for (const [index, name] of names.entries()) {
     const folder = at;

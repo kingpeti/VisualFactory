@@ -22,7 +22,7 @@ interface Agent {
 }
 
 type Internals = {
-  state: { agents: Agent[]; repos: { id: string }[]; qa: object[]; ceo: { queue: object[]; lastReviewAt: number | null } };
+  state: { agents: Agent[]; repos: { id: string }[]; qa: object[]; ceo: { queue: object[]; lastReviewAt: number | null }; settings: { ceoHeartbeatMin: number } };
   repoRt: Map<string, { cloneStatus: string }>;
   agentRt: Map<string, { log: LogEntry[]; session: unknown; qaResume?: object; terminal: { outputAt: number } | null }>;
   activity: Map<string, number>;
@@ -155,6 +155,29 @@ describe("the CEO's coding agent", () => {
       internals.maybeHeartbeat();
       expect(ceo.queue).toHaveLength(ok ? 0 : 1);
     }
+  });
+
+  it('waits longer after each review that fails, until a job goes well', async () => {
+    const { swarm, internals, started, chat } = await office();
+    const { ceo, settings } = internals.state;
+    ceo.queue = [];
+    const heartbeat = settings.ceoHeartbeatMin * 60_000;
+    /** Whether a review is due this many heartbeats after the last one. */
+    const dueAfter = (heartbeats: number) => {
+      ceo.lastReviewAt = Date.now() - heartbeats * heartbeat;
+      internals.maybeHeartbeat();
+      return ceo.queue.splice(0).length > 0;
+    };
+    for (const wait of [2, 4, 8, 16, 16]) {
+      const review = await started(() => {
+        swarm.requestReview();
+        internals.startCeoWork();
+      });
+      review.callbacks.finished({ ...DONE, ok: false });
+      expect([wait, dueAfter(wait - 0.5), dueAfter(wait + 0.5)]).toEqual([wait, false, true]);
+    }
+    (await chat('Are you there?')).callbacks.finished(DONE);
+    expect([dueAfter(0.5), dueAfter(1.5)]).toEqual([false, true]);
   });
 
   it('is what the prompt preview and the CEO’s own details go by', async () => {
