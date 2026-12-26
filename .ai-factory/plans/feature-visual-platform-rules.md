@@ -2309,7 +2309,7 @@ As built (2026-12-26), where it differs from the tasks above (measured on OpenCo
 - No static shell denials: with any `shell` deny rule OpenCode refuses each line its scanner can't read, in PowerShell
   every one with an em dash in it. No `edit` or MCP patterns either: the office's answer covers them. The rules left
   (`opencodePermissions`) take away tools: questions, other sessions and worktrees, every subagent but the office's, and
-  for a read-only session edits, scripts and pictures. They are the session's own (`session.update`), which come after everybody's,
+  for a read-only session edits, scripts, images and videos. They are the session's own (`session.update`), which come after everybody's,
   and its subagents inherit them.
 - A repository's own OpenCode setup is off (`OPENCODE_CONFIG_PROJECT_DISABLE`). A `plugin.use` policy or a plugin with the
   office's id in it drops the office's plugin without a word, in the middle of a turn too, and nothing the office sets
