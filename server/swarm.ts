@@ -3464,6 +3464,7 @@ export class Swarm {
           if (id) a.unsaved = null;
           a.sessionId = id;
           a.sessionCli = id ? ran.cli : null;
+          this.save(); // an office that crashed goes on with a CLI only if it finds its agent at work, on that conversation
         },
         browserUrl: (url) => {
           if (rt.run !== run) return;

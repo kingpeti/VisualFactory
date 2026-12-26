@@ -203,6 +203,22 @@ describe("a cloud agent's session", () => {
   });
 });
 
+describe('a session at work', () => {
+  it('is saved soon after its CLI took the prompt, for an office that crashes', async () => {
+    const { swarm, sessions, agent, start } = await qaRun('local');
+    await swarm.writeState(); // what the start of the task left to save
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const write = vi.spyOn(swarm, 'writeState');
+    start();
+    await vi.advanceTimersByTimeAsync(5_000);
+    write.mockClear();
+    sessions[0].report.sessionId('theirs');
+    await vi.advanceTimersByTimeAsync(5_000); // nothing else happens
+    expect(write).toHaveBeenCalledOnce();
+    expect(agent).toMatchObject({ status: 'working', sessionId: 'theirs' });
+  });
+});
+
 describe('a session that ends late', () => {
   it("leaves the agent's next task alone, and the PR to the manager who stopped its QA", async () => {
     const { office, sessions, agent, rec, start, letGo, after } = await qaRun('local');
