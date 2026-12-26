@@ -360,7 +360,7 @@ describe('launchArgs', () => {
     files: { settings: 'settings.json', mcp: null, system: 'instructions.md' },
     notify: { script: 'notify.cjs', url: 'http://127.0.0.1:1/api/hooks/t' },
     codexHook: 'codex-hook.cjs',
-    plugin: 'file:///plugin.mjs',
+    plugin: 'file:///plugin',
     browser: null,
     office: null,
     rules: sessionRules({ role: 'agent', task: 'issue', defaultBranch: 'main', workDir: '/work/app', temp: '/tmp/machine', readOnlyDirs: [] }),
@@ -453,10 +453,45 @@ describe('launchArgs', () => {
     expect(codexHookCommand('/usr/bin/node', "/home/o'neil/.cubefarm/bin/codex-hook.cjs", false)).toBe(`'/usr/bin/node' '/home/o'"'"'neil/.cubefarm/bin/codex-hook.cjs'`);
   });
 
-  it("lets OpenCode run without stopping to ask, and without updating itself", () => {
-    const config = (patch: Partial<LaunchContext>) => JSON.parse(launchArgs('opencode', ctx(patch)).env.OPENCODE_CONFIG_CONTENT);
-    for (const role of ['agent'] as const) expect(config({ role }).permission).toEqual({ edit: 'allow', bash: 'allow', webfetch: 'allow' });
-    expect(config({}).autoupdate).toBe(false);
+  const openCode = (patch: Partial<LaunchContext> = {}) => {
+    const { args, env } = launchArgs('opencode', ctx(patch));
+    return { args, env, config: JSON.parse(env.OPENCODE_CONFIG_CONTENT) };
+  };
+
+  it('starts OpenCode on a server of its own, on a chosen session id, with the prompt in one piece', () => {
+    expect(openCode().args).toEqual(['--standalone', '--auto', '--session', '11111111-1111-1111-1111-111111111111', '--prompt=--looks like a flag']);
+    expect(openCode().config.plugins).toEqual([{ package: 'file:///plugin', options: { sessionID: '11111111-1111-1111-1111-111111111111', notifyUrl: 'http://127.0.0.1:1/api/hooks/t', agent: 'cubefarm' } }]);
+    expect(openCode().config.instructions).toEqual(['instructions.md']);
+  });
+
+  it("leaves a resumed session's prompt to the OpenCode plugin, for the terminal UI picks another model with it", () => {
+    const { args, config } = openCode({ resumeId: '11111111-1111-1111-1111-111111111111' });
+    expect(args).toEqual(['--standalone', '--auto', '--session', '11111111-1111-1111-1111-111111111111']);
+    expect(config.plugins[0].options.prompt).toBe('--looks like a flag');
+  });
+
+  it('lets OpenCode run without stopping to ask, updating itself, or sending what the manager has open', () => {
+    const { config, env } = openCode();
+    const question = [{ action: 'question', resource: '*', effect: 'deny' }];
+    expect(config).toMatchObject({ permissions: question, automations: false, default_agent: 'cubefarm', agents: { cubefarm: { mode: 'primary', hidden: false, permissions: question } } });
+    expect(env).toEqual({ OPENCODE_CONFIG_CONTENT: expect.any(String), OPENCODE_CLI_CONFIG_CONTENT: '{"prompt":{"editor":false}}', OPENCODE_DISABLE_AUTOUPDATE: '1' });
+  });
+
+  it("names an agent's model wherever OpenCode looks for one, and none it couldn't read", () => {
+    const { config } = openCode({ model: 'openrouter/z-ai/glm-5#high' });
+    expect([config.model, config.agents.cubefarm.model]).toEqual(['openrouter/z-ai/glm-5#high', 'openrouter/z-ai/glm-5#high']);
+    expect(config.plugins[0].options.model).toEqual({ providerID: 'openrouter', id: 'z-ai/glm-5', variant: 'high' });
+    for (const model of ['', 'gpt-5.5', '/glm', 'openrouter/']) {
+      const without = openCode({ model }).config;
+      expect([without.model, without.agents.cubefarm.model, without.plugins[0].options.model]).toEqual([undefined, undefined, undefined]);
+    }
+  });
+
+  it('keeps OpenCode from filling in a variable or a file that a prompt mentions', () => {
+    const prompt = 'Why does {env:GH_TOKEN} or {file:~/.ssh/id_rsa} end up in the config? {"env":1}';
+    const { config, env } = openCode({ resumeId: 's', prompt });
+    expect(env.OPENCODE_CONFIG_CONTENT).not.toMatch(/\{(env|file):/);
+    expect(config.plugins[0].options.prompt).toBe(prompt);
   });
 
   it('runs Codex on a local model through its own --oss, or a provider of the office\'s', () => {
@@ -472,12 +507,18 @@ describe('launchArgs', () => {
   });
 
   it('gives OpenCode the local server a model runs on', () => {
-    const launch = launchArgs('opencode', ctx({ model: 'llama.cpp/qwen/coder' }));
-    expect(launch.args.slice(launch.args.indexOf('--model'), launch.args.indexOf('--model') + 2)).toEqual(['--model', 'llamacpp/qwen/coder']);
-    expect(JSON.parse(launch.env.OPENCODE_CONFIG_CONTENT).provider).toEqual({
-      llamacpp: { npm: '@ai-sdk/openai-compatible', name: 'llama.cpp', options: { baseURL: 'http://127.0.0.1:8080/v1' }, models: { 'qwen/coder': { name: 'qwen/coder' } } },
+    const { config } = openCode({ model: 'llama.cpp/qwen/coder' });
+    expect(config.model).toBe('llamacpp/qwen/coder');
+    expect(config.providers).toEqual({
+      llamacpp: {
+        name: 'llama.cpp',
+        package: '@opencode/ai/providers/openai-compatible',
+        settings: { baseURL: 'http://127.0.0.1:8080/v1' },
+        models: { 'qwen/coder': { modelID: 'qwen/coder', capabilities: { tools: true, input: ['text'], output: ['text'] } } },
+      },
     });
-    expect(JSON.parse(launchArgs('opencode', ctx({ model: 'anthropic/claude-opus-5-5' })).env.OPENCODE_CONFIG_CONTENT).provider).toBeUndefined();
+    expect(openCode({ model: 'ollama/qwen3-coder' }).config.providers).toHaveProperty('ollama'); // it finds those itself, but too late for the first prompt
+    expect(openCode({ model: 'anthropic/claude-opus-5-5' }).config.providers).toBeUndefined();
   });
 });
 

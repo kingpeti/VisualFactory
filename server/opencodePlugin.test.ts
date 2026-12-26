@@ -1,0 +1,214 @@
+import { EventEmitter, on } from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { OPENCODE_PLUGIN_FILES } from './clis.ts';
+
+// The office's OpenCode plugin as OpenCode loads it, on a stand-in for its plugin API.
+
+type Handler = (event: Record<string, unknown>) => unknown;
+interface Plugin {
+  id: string;
+  setup(ctx: unknown): Promise<(() => void) | undefined>;
+}
+
+const SESSION = 'ses_cubefarm1';
+const OPTIONS = { sessionID: SESSION, notifyUrl: 'http://office/hook', agent: 'cubefarm', model: { providerID: 'openrouter', id: 'z-ai/glm-5' } };
+const told: { hook_event_name: string; prompt?: string; last_assistant_message?: string; error?: string; session_id?: string }[] = [];
+/** What the office answers, by the event it is told. */
+let answers: Record<string, () => unknown>;
+let folder: string;
+let cleanUps: (() => void)[];
+
+/** An OpenCode with the plugin set up in it. */
+async function openCode(options: object = OPTIONS, { refuse }: { refuse?: string } = {}) {
+  const bus = new EventEmitter();
+  const hooks = new Map<string, Handler>();
+  const did: [string, unknown][] = [];
+  let streams = 0;
+  const record = (name: string) => async (input: unknown) => {
+    did.push([name, input]);
+    if (name === 'prompt' && refuse) throw new Error(refuse);
+  };
+  const ctx = {
+    options,
+    session: { hook: async (name: string, handler: Handler) => void hooks.set(name, handler), switchAgent: record('switchAgent'), switchModel: record('switchModel'), prompt: record('prompt') },
+    event: {
+      async *subscribe({ types, signal }: { types: string[]; signal: AbortSignal }) {
+        streams += 1;
+        try {
+          for await (const [event] of on(bus, 'event', { signal })) if (types.includes(event.type)) yield event;
+        } catch (error) {
+          if (!signal.aborted) throw error;
+        }
+      },
+    },
+  };
+  const { default: plugin } = (await import(pathToFileURL(path.join(folder, 'index.js')).href)) as { default: Plugin };
+  const setUp = async () => {
+    const stop = await plugin.setup(ctx);
+    if (stop) cleanUps.push(stop);
+    return stop;
+  };
+  const stop = await setUp();
+  return {
+    did, stop, setUp, bus,
+    streams: () => streams,
+    submit: async (text: string, sessionID = SESSION) => hooks.get('prompt')?.({ sessionID, prompt: { text } }),
+    idle: (...background: { kind: string; sessionID: string }[]) => hooks.get('experimental.idle')?.({ sessionID: SESSION, background }),
+    says: (type: string, data: object = {}) => bus.emit('event', { type: `session.${type}`, data: { sessionID: SESSION, ...data } }),
+  };
+}
+/** Until the plugin has seen what OpenCode said. */
+const settle = async () => {
+  for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve));
+};
+const heard = () => told.map((body) => [body.hook_event_name, body.prompt ?? body.last_assistant_message ?? body.error ?? null]);
+
+beforeEach(() => {
+  folder = fs.mkdtempSync(path.join(os.tmpdir(), 'opencode plugin-'));
+  for (const [name, text] of Object.entries(OPENCODE_PLUGIN_FILES)) fs.writeFileSync(path.join(folder, name), text);
+  told.length = 0;
+  answers = {};
+  cleanUps = [];
+  delete (globalThis as Record<symbol, unknown>)[Symbol.for('cubefarm.office')];
+  vi.stubGlobal('fetch', async (url: string, { body }: { body: string }) => {
+    expect(url).toBe('http://office/hook');
+    const event = JSON.parse(body) as (typeof told)[number];
+    const answer = await answers[event.hook_event_name]?.();
+    told.push(event);
+    return { json: async () => answer ?? {} };
+  });
+});
+
+afterEach(() => {
+  for (const stop of cleanUps) stop();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  fs.rmSync(folder, { recursive: true, force: true, maxRetries: 5 });
+});
+
+describe("the office's OpenCode plugin", () => {
+  it('puts the first prompt on the agent and model of the office, and tells the office of each', async () => {
+    const { submit, did } = await openCode();
+    await submit('Build it');
+    await submit('And this');
+    expect(did).toEqual([['switchAgent', { sessionID: SESSION, agent: 'cubefarm' }], ['switchModel', { sessionID: SESSION, model: OPTIONS.model }]]);
+    expect(told).toEqual([
+      { hook_event_name: 'UserPromptSubmit', prompt: 'Build it', session_id: SESSION },
+      { hook_event_name: 'UserPromptSubmit', prompt: 'And this', session_id: SESSION },
+    ]);
+  });
+
+  it("leaves the session's model alone when the office names none", async () => {
+    const { submit, did } = await openCode({ ...OPTIONS, model: undefined });
+    await submit('Build it');
+    expect(did.map(([name]) => name)).toEqual(['switchAgent']);
+  });
+
+  it('has nothing to do with other sessions, or without an office', async () => {
+    const { submit, says, did } = await openCode();
+    await submit('Look around', 'ses_subagent');
+    says('execution.started', { sessionID: 'ses_subagent' });
+    says('execution.succeeded', { sessionID: 'ses_subagent' });
+    says('execution.started');
+    await vi.waitFor(() => expect(heard()).toEqual([['UserPromptSubmit', null]]));
+    expect(did).toEqual([]);
+    expect(await (await openCode({})).stop).toBeUndefined();
+  });
+
+  it('refuses a prompt the office refuses, with its reason', async () => {
+    answers.UserPromptSubmit = () => ({ decision: 'block', reason: 'Not now.' });
+    await expect((await openCode()).submit('Build it')).rejects.toThrow('Not now.');
+  });
+
+  it('lets a prompt through while the office is away', async () => {
+    answers.UserPromptSubmit = () => Promise.reject(new Error('ECONNREFUSED'));
+    await expect((await openCode()).submit('Build it')).resolves.toBeUndefined();
+  });
+
+  it("ends a turn with its last message's text, never before the office heard that it began", async () => {
+    answers.UserPromptSubmit = () => new Promise((resolve) => setTimeout(resolve, 50));
+    const { says } = await openCode();
+    says('execution.started');
+    says('text.ended', { assistantMessageID: 'm1', text: 'Let me look.' });
+    says('text.ended', { assistantMessageID: 'm2', text: 'Done.' });
+    says('text.ended', { assistantMessageID: 'm2', text: 'PR #7.' });
+    says('execution.succeeded');
+    await vi.waitFor(() => expect(heard()).toEqual([['UserPromptSubmit', null], ['TurnComplete', 'Done.\nPR #7.']]));
+  });
+
+  it("doesn't take the reply of the turn before for one that says nothing", async () => {
+    const { says, submit } = await openCode();
+    says('text.ended', { assistantMessageID: 'm1', text: 'Done.' });
+    says('execution.succeeded');
+    await vi.waitFor(() => expect(told).toHaveLength(1));
+    await submit('/compact');
+    says('execution.succeeded');
+    await vi.waitFor(() => expect(heard().at(-1)).toEqual(['TurnComplete', '']));
+  });
+
+  it("waits for a subagent's result before it says that a turn is over, not for a shell left running", async () => {
+    const { says, idle } = await openCode();
+    idle({ kind: 'subagent', sessionID: SESSION });
+    says('execution.succeeded');
+    await settle();
+    says('execution.started');
+    idle({ kind: 'shell', sessionID: SESSION }, { kind: 'subagent', sessionID: 'ses_subagent' });
+    says('execution.succeeded');
+    await vi.waitFor(() => expect(heard().at(-1)?.[0]).toBe('TurnComplete'));
+    expect(heard().map(([name]) => name)).toEqual(['UserPromptSubmit', 'TurnComplete']);
+  });
+
+  it('says why a turn failed', async () => {
+    const { says } = await openCode();
+    says('execution.failed', { error: { type: 'provider.auth', message: 'Model unavailable: openrouter/x' } });
+    says('execution.failed', { error: { type: 'aborted' } });
+    await vi.waitFor(() => expect(heard()).toEqual([['TurnError', 'Model unavailable: openrouter/x'], ['TurnError', 'aborted']]));
+  });
+
+  it('tells of an interruption, unless the work goes on or OpenCode closes', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const { says, stop } = await openCode();
+    says('execution.interrupted', { reason: 'user' });
+    says('execution.started'); // a message that waited
+    await settle();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(heard()).toEqual([['UserPromptSubmit', null]]);
+    says('execution.interrupted', { reason: 'user' });
+    await settle();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(heard().at(-1)?.[0]).toBe('Interrupt');
+    says('execution.interrupted', { reason: 'shutdown' });
+    await settle();
+    stop?.();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(told).toHaveLength(2);
+  });
+
+  it('sends the prompt of a resumed session once, however often OpenCode sets the plugin up', async () => {
+    const { did, setUp, stop } = await openCode({ ...OPTIONS, prompt: 'Carry on' });
+    stop?.();
+    await setUp();
+    expect(did).toEqual([['prompt', { sessionID: SESSION, text: 'Carry on' }]]);
+  });
+
+  it.each([
+    ['Session not found: ses_cubefarm1', 'SessionLost'],
+    ['UnexpectedStatus: 500', 'TurnError'],
+  ])('tells a session that is gone from one it could not reach: %s', async (refuse, event) => {
+    await openCode({ ...OPTIONS, prompt: 'Carry on' }, { refuse });
+    await vi.waitFor(() => expect(heard()).toEqual([[event, refuse]]));
+  });
+
+  it("says when it loses OpenCode's events, and listens again", async () => {
+    const { bus, says, streams } = await openCode();
+    bus.emit('error', new Error('the stream broke'));
+    await vi.waitFor(() => expect(heard()).toEqual([['TurnError', 'the office lost track of this turn (the stream broke)']]));
+    await vi.waitFor(() => expect(streams()).toBe(2), 3000);
+    says('execution.started');
+    await vi.waitFor(() => expect(heard().at(-1)?.[0]).toBe('UserPromptSubmit'));
+  });
+});

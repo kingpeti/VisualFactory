@@ -11,7 +11,7 @@ import type { BoxApi, BoxSessionOptions } from './box.ts';
 import { boxHooksReady, type BoxCliRecord } from './boxCli.ts';
 import { gitGuardMark } from './gitGuard.ts';
 import { handleHook, reconnectBoxClis, reconnectClis, setOfficeUrl, startBoxSignIn, startCliSession } from './cliRunner.ts';
-import { bundledClaude, CODEX_HOOK_SOURCE } from './clis.ts';
+import { bundledClaude, CODEX_HOOK_SOURCE, OPENCODE_PLUGIN_FILES } from './clis.ts';
 import { HOME_DIR } from './config.ts';
 import { sessionRules } from './officeRules.ts';
 import type { Pty } from './ptyClient.ts';
@@ -24,6 +24,8 @@ const keeper = vi.hoisted(() => ({
   kept: [] as unknown[],
   typed: [] as string[],
   killed: 0,
+  /** The CLI that was started last quits by itself. */
+  quit: () => undefined as void,
   adoptedMeta: {} as { rules?: unknown },
 }));
 
@@ -46,8 +48,10 @@ vi.mock('./ptyClient.ts', () => {
     adoptPty: () => pty((meta) => { keeper.adoptedMeta = meta as { rules?: unknown }; }),
     spawnPty: (_file: string, args: string[], options: { env: Record<string, string> }, meta: { token: string; rules?: unknown; guard?: string }) => {
       const cli = { args, env: options.env, meta };
+      const exits: ((code: number) => void)[] = [];
       keeper.started.push(cli);
-      return pty((next) => { cli.meta = next as { token: string; rules?: unknown; guard?: string }; });
+      keeper.quit = () => exits.splice(0).forEach((exited) => exited(0));
+      return pty((next) => { cli.meta = next as { token: string; rules?: unknown; guard?: string }; }, exits);
     },
   };
 });
@@ -601,6 +605,178 @@ describe('a Claude Code session in a terminal', () => {
     expect(await reconnectClis(() => terminal)).toMatchObject([{ agentId: 'agent-1', cli: 'opencode', busy: true }]);
     expect(keeper.killed).toBe(0);
     void terminal.releaseIdle?.();
+  });
+});
+
+/** A command in `folder` that only prints a version. */
+const installOpenCode = (folder: string) =>
+  process.platform === 'win32'
+    ? fs.writeFileSync(path.join(folder, 'opencode.cmd'), '@echo opencode v2.6.7\r\n')
+    : fs.writeFileSync(path.join(folder, 'opencode'), '#!/bin/sh\necho opencode v2.6.7\n', { mode: 0o755 });
+
+describe('an OpenCode agent in a terminal', () => {
+  let folder: string;
+  beforeEach(() => {
+    folder = fs.mkdtempSync(path.join(os.tmpdir(), 'opencode-session-'));
+    installOpenCode(folder);
+    vi.stubEnv('PATH', `${folder}${path.delimiter}${process.env.PATH}`);
+  });
+  afterEach(() => fs.rmSync(folder, { recursive: true, force: true, maxRetries: 5 }));
+
+  /** One at work. The clock stands from its start on: `later` moves it. */
+  const open = async (patch: Partial<SessionOptions> = {}) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'setInterval', 'clearTimeout', 'clearInterval', 'Date'] });
+    const terminal = new AgentTerminal();
+    const cb = callbacks();
+    const run = (more: Partial<SessionOptions> = {}, on = cb) => start(terminal, on, { cli: 'opencode', keepAlive: true, ...patch, ...more });
+    const handle = run();
+    onTestFinished(() => {
+      handle.stop();
+      terminal.releaseIdle?.();
+    });
+    while (!keeper.started.length) await new Promise((resolve) => setImmediate(resolve));
+    const { args, env, meta } = keeper.started[0] as { args: string[]; env: Record<string, string>; meta: { token: string; resumeId?: string } };
+    const id = args[args.indexOf('--session') + 1];
+    return {
+      terminal, cb, run, handle, args, meta, id,
+      options: JSON.parse(env.OPENCODE_CONFIG_CONTENT).plugins[0].options as { sessionID: string; prompt?: string },
+      hears: (hook_event_name: string, body: object = {}) => handleHook(meta.token, { hook_event_name, session_id: id, ...body }),
+      later: (ms: number) => vi.advanceTimersByTimeAsync(ms),
+      said: () => cb.log.mock.calls.flat(2).map((entry) => entry.text).join('\n'),
+    };
+  };
+
+  it('runs on an id the office chose, which it only keeps once OpenCode took the prompt', async () => {
+    const { id, meta, options, hears, cb } = await open();
+    expect(id).toMatch(/^ses_cubefarm[0-9a-f]{32}$/);
+    expect([meta.resumeId, options.sessionID]).toEqual([id, id]);
+    expect(cb.sessionId).not.toHaveBeenCalled(); // an office that stops now sends the task again
+    hears('UserPromptSubmit', { prompt: 'go' });
+    hears('UserPromptSubmit');
+    expect(cb.sessionId).toHaveBeenCalledExactlyOnceWith(id);
+  });
+
+  it('goes on in the conversation it had, with its prompt from the plugin', async () => {
+    const { args, options } = await open({ resumeSessionId: 'ses_1', prompt: 'Carry on' });
+    expect(args.slice(args.indexOf('--session'))).toEqual(['--session', 'ses_1']);
+    expect(options).toMatchObject({ sessionID: 'ses_1', prompt: 'Carry on' });
+  });
+
+  it("isn't taken for the manager typing, whatever line ends the task has", async () => {
+    const { args, hears, said } = await open({ prompt: 'Build it\r\nin two steps' });
+    expect(args.at(-1)).toBe('--prompt=Build it\nin two steps');
+    hears('UserPromptSubmit', { prompt: 'Build it\nin two steps' });
+    expect(said()).not.toContain('Typed in the terminal');
+    hears('UserPromptSubmit', { prompt: 'and quickly' });
+    expect(said()).toContain('Typed in the terminal: and quickly');
+  });
+
+  it('is done when its turn ends, and takes a follow-up where it waits', async () => {
+    const { hears, cb, later, run, id } = await open();
+    hears('UserPromptSubmit', { prompt: 'go' });
+    hears('TurnComplete', { last_assistant_message: 'PR #7.' });
+    await later(3000);
+    expect(cb.finished).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ok: true, text: 'PR #7.' }));
+    const next = callbacks();
+    run({ prompt: 'One more thing', resumeSessionId: id }, next).stop();
+    expect(keeper.started).toHaveLength(1);
+    expect(keeper.typed.join('')).toContain('One more thing');
+  });
+
+  it('ends with a failed turn, unless the next one makes up for it at once', async () => {
+    const failed = await open();
+    failed.hears('UserPromptSubmit', { prompt: 'go' });
+    failed.hears('TurnError', { error: 'Model unavailable: a/b' });
+    await failed.later(3000);
+    expect(failed.cb.finished).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ok: false, errors: ['OpenCode: Model unavailable: a/b'] }));
+    expect(keeper.killed).toBe(0);
+    const next = callbacks();
+    failed.run({ resumeSessionId: failed.id }, next);
+    failed.hears('TurnError', { error: 'overloaded' });
+    failed.hears('UserPromptSubmit', { prompt: 'try again' });
+    failed.hears('TurnComplete', { last_assistant_message: 'Done.' });
+    await failed.later(3000);
+    expect(next.finished).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ok: true, text: 'Done.' }));
+  });
+
+  it("is interrupted when its plugin says so, not at an Esc, which asks for a second one", async () => {
+    const { terminal, hears, cb, later } = await open();
+    hears('UserPromptSubmit', { prompt: 'go' });
+    typist(terminal)('\x1b');
+    terminal.write('  · interrupted\r\n');
+    await later(10_000);
+    expect(cb.finished).not.toHaveBeenCalled();
+    hears('Interrupt');
+    expect(cb.finished).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ok: false, interrupted: true }));
+    expect(keeper.killed).toBe(0);
+  });
+
+  it("isn't done when it quits in the middle of its work", async () => {
+    const { hears, cb, later } = await open();
+    hears('UserPromptSubmit', { prompt: 'go' });
+    await later(30_000);
+    keeper.quit();
+    expect(cb.finished).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ok: false, errors: ['OpenCode exited before finishing.'] }));
+  });
+
+  it("isn't done either when it quits after a turn that failed, though the one before had a reply", async () => {
+    const { hears, cb } = await open();
+    hears('UserPromptSubmit', { prompt: 'go' });
+    hears('TurnComplete', { last_assistant_message: 'Half of it.' });
+    hears('UserPromptSubmit', { prompt: 'and the rest' });
+    hears('TurnError', { error: 'overloaded' });
+    keeper.quit();
+    expect(cb.finished).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ok: false, errors: ['OpenCode: overloaded'] }));
+  });
+
+  it("begins anew next time when the conversation it had is gone", async () => {
+    const { hears, cb } = await open({ resumeSessionId: 'ses_1' });
+    hears('SessionLost', { error: 'Session not found: ses_1' });
+    expect(cb.sessionId).toHaveBeenCalledExactlyOnceWith(null);
+    expect(cb.finished).toHaveBeenCalledWith(expect.objectContaining({ ok: false, errors: [expect.stringContaining('the next session starts a new one')] }));
+  });
+
+  it("says that it hasn't started, and that the office may not hear of it", async () => {
+    const { later, said } = await open();
+    await later(61_000);
+    expect(said()).toContain("OpenCode hasn't started on the task yet.");
+    expect(said()).toContain("the office's plugin didn't load");
+  });
+
+  it('tells the manager why a follow-up they typed there was refused: its own screen does not', async () => {
+    const { terminal, hears, later } = await open();
+    hears('UserPromptSubmit', { prompt: 'go' });
+    hears('TurnComplete', { last_assistant_message: 'Done.' });
+    await later(3000);
+    terminal.onIdlePrompt = () => false;
+    terminal.onIdleRefusal = vi.fn();
+    const answer = hears('UserPromptSubmit', { prompt: 'more' });
+    expect(answer).toMatchObject({ decision: 'block' });
+    expect(terminal.onIdleRefusal).toHaveBeenCalledExactlyOnceWith(answer.reason);
+  });
+
+  it("isn't started on a model it can't read, which would cost it the office's agent", async () => {
+    const cb = callbacks();
+    start(new AgentTerminal(), cb, { cli: 'opencode', model: 'gpt-5.5' });
+    await vi.waitFor(() => expect(cb.finished).toHaveBeenCalledWith(expect.objectContaining({ ok: false, errors: [expect.stringContaining('provider/model')] })));
+    expect(keeper.started).toHaveLength(0);
+  });
+
+  it('gets its plugin when an office starts, which leaves the one it has alone: a write sets it up anew', async () => {
+    const bin = path.join(HOME_DIR, 'bin');
+    fs.mkdirSync(path.join(bin, 'opencode-plugin'), { recursive: true });
+    fs.writeFileSync(path.join(bin, 'opencode-plugin.mjs'), "OpenCode 1's");
+    fs.writeFileSync(path.join(bin, 'opencode-plugin', 'index.js'), "an older office's");
+    const officeStarts = async () => {
+      vi.resetModules();
+      await (await import('./cliRunner.ts')).reconnectClis(() => null);
+    };
+    await officeStarts();
+    expect(fs.existsSync(path.join(bin, 'opencode-plugin.mjs'))).toBe(false);
+    for (const [name, text] of Object.entries(OPENCODE_PLUGIN_FILES)) expect(fs.readFileSync(path.join(bin, 'opencode-plugin', name), 'utf8')).toBe(text);
+    const written = vi.spyOn(fs, 'writeFileSync');
+    await officeStarts();
+    expect(written.mock.calls.map(([file]) => String(file)).filter((file) => file.includes('opencode-plugin'))).toEqual([]);
   });
 });
 
