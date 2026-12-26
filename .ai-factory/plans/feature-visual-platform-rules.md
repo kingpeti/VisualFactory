@@ -2182,6 +2182,8 @@ As built (2026-12-26), where it differs from the tasks above (measured on OpenCo
   session, and a review that failed is due again though nothing changed (on every coding agent). Each failure in
   a row doubles the interval, counted from the start of the last review, up to 16 times.
 - The demo keeps the office tools' `mcp__office__` names, which the signs' icons go by (`shared/activity.ts`).
+- A bare name counts as none on OpenCode, for agents too (#111 refused it at the start): every other name left over from
+  another coding agent was dropped already. The model field shows what will run, for agents as for the CEO.
 - `tool_output` is raised to 100,000 lines or 100 KB for the CEO: OpenCode cuts an answer at 2,000 lines or 50 KB unless
   told otherwise, and puts the whole in a file that the CEO may not read.
 - `read_file` and `list_directory` see a link to a network share before they follow it (`leadsToShare`), for Codex too.

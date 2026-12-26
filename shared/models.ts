@@ -10,15 +10,16 @@ export const isClaudeModel = (model: string) => /^(claude|opus|sonnet|haiku|fabl
 /**
  * The model for a worker on `cli`: their own if it suits that agent, else the office default when `cli` is the
  * default agent, else `claudeDefault` for Claude Code, or '' to let any other agent use its own default. A model
- * suits Claude Code only if it is a Claude name, any other agent only if it is not, and Codex only if it is a bare
- * name or a local server's (`localModel`).
+ * suits Claude Code only if it is a Claude name, any other agent only if it is not, Codex only if it is a bare name or
+ * a local server's (`localModel`), and OpenCode only if it is `provider/model`.
  */
 export function effectiveModel(own: string, cli: AgentCli, office: { defaultCli: AgentCli; defaultModel: string }, claudeDefault: string): string {
   const suits = (model: string) => {
     const name = model.trim();
     if (!name || (cli === 'claude') !== isClaudeModel(name)) return false;
     // Codex runs a bare name or a local server's model (codexLocal); any other provider/model name is OpenCode's.
-    return cli !== 'codex' || !name.includes('/') || localModel(name) !== null;
+    if (cli === 'codex') return !name.includes('/') || localModel(name) !== null;
+    return cli !== 'opencode' || name.includes('/');
   };
   if (suits(own)) return own.trim();
   if (cli === office.defaultCli && suits(office.defaultModel)) return office.defaultModel.trim();
@@ -30,9 +31,7 @@ export const ceoCliOf = (cli: AgentCli | ''): AgentCli => cli || 'claude';
 
 /** The model for the CEO on `cli`. On Claude Code they fall back to `ceoDefault`, never to the agents' default model. */
 export function ceoModel(own: string, cli: AgentCli, office: { defaultCli: AgentCli; defaultModel: string }, ceoDefault: string): string {
-  // A bare name is left over from Codex: OpenCode's are provider/model. The CEO's field shows what will run instead.
-  const named = cli === 'opencode' && !own.includes('/') ? '' : own;
-  return effectiveModel(named, cli, cli === 'claude' ? { defaultCli: 'claude', defaultModel: ceoDefault } : office, ceoDefault);
+  return effectiveModel(own, cli, cli === 'claude' ? { defaultCli: 'claude', defaultModel: ceoDefault } : office, ceoDefault);
 }
 
 /** Claude Code models offered as suggestions in the office's model fields. */

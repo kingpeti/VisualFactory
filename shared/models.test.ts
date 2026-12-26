@@ -32,6 +32,14 @@ describe('effectiveModel', () => {
     expect(effectiveModel('ollama/', 'codex', claudeOffice, 'claude-opus-5-5')).toBe('');
   });
 
+  it("keeps Codex's bare names away from OpenCode", () => {
+    const openCodeOffice = { defaultCli: 'opencode' as const, defaultModel: 'openai/gpt-5.5' };
+    expect(effectiveModel('gpt-5.5', 'opencode', openCodeOffice, 'claude-opus-5-5')).toBe('openai/gpt-5.5');
+    expect(effectiveModel('gpt-5.5', 'opencode', claudeOffice, 'claude-opus-5-5')).toBe('');
+    expect(effectiveModel('', 'opencode', { defaultCli: 'opencode', defaultModel: 'gpt-5.5' }, 'claude-opus-5-5')).toBe('');
+    for (const model of modelSuggestions('opencode')) expect(effectiveModel(model, 'opencode', claudeOffice, 'claude-opus-5-5')).toBe(model);
+  });
+
   it("gives Codex a local server's model", () => {
     for (const model of ['ollama/gpt-oss:20b', 'lmstudio/openai/gpt-oss-20b', 'llamacpp/m', 'llama.cpp/m', 'omlx/m']) {
       expect(effectiveModel(model, 'codex', claudeOffice, 'claude-opus-5-5')).toBe(model);
