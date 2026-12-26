@@ -29,14 +29,14 @@ async function openCode(options: object = OPTIONS, { refuse }: { refuse?: object
   const hooks = new Map<string, Handler>();
   const did: [string, unknown][] = [];
   let streams = 0;
-  const waits: (() => void)[] = [];
+  const waits: ((failure?: Error) => void)[] = [];
   const record = (name: string) => async (input: unknown) => {
     did.push([name, input]);
     if (name === 'prompt' && refuse) throw refuse;
   };
   const ctx = {
     options,
-    session: { hook: async (name: string, handler: Handler) => void hooks.set(name, handler), switchAgent: record('switchAgent'), switchModel: record('switchModel'), wait: () => new Promise<void>((resolve) => waits.push(resolve)), prompt: record('prompt'), interrupt: record('interrupt') },
+    session: { hook: async (name: string, handler: Handler) => void hooks.set(name, handler), switchAgent: record('switchAgent'), switchModel: record('switchModel'), wait: () => new Promise<void>((resolve, reject) => waits.push((failure) => (failure ? reject(failure) : resolve()))), prompt: record('prompt'), interrupt: record('interrupt') },
     shell: { hook: async (name: string, handler: Handler) => void hooks.set(name, handler) },
     tool: { hook: async (name: string, handler: Handler) => void hooks.set(name, handler) },
     event: {
@@ -67,9 +67,9 @@ async function openCode(options: object = OPTIONS, { refuse }: { refuse?: object
       await vi.advanceTimersByTimeAsync(1000);
       await settle();
     },
-    /** The session has nothing to do any more. */
-    rests: async () => {
-      for (const resolve of waits.splice(0)) resolve();
+    /** The session has nothing to do any more, or OpenCode can't say so. */
+    rests: async (failure?: Error) => {
+      for (const end of waits.splice(0)) end(failure);
       await settle();
       await vi.advanceTimersByTimeAsync(1000);
       await settle();
@@ -447,6 +447,21 @@ describe("the office's OpenCode plugin", () => {
       says('execution.started');
       await settle();
       expect(heard().at(-1)?.[0]).toBe('UserPromptSubmit');
+    });
+
+    it("takes a session that OpenCode can't wait for as one at rest", async () => {
+      const { says, breaks, rests } = await openCode();
+      says('execution.started');
+      await settle();
+      await breaks();
+      says('execution.succeeded');
+      await rests(new Error('Session not found'));
+      expect(heard().map(([name]) => name)).toEqual(['UserPromptSubmit', 'TurnComplete']);
+      says('execution.started');
+      await settle();
+      await breaks();
+      await rests(new Error('Session not found'));
+      expect(heard().at(-1)).toEqual(['TurnError', 'the office missed how this turn ended']);
     });
 
     it('waits on when a subagent is still at work then', async () => {
