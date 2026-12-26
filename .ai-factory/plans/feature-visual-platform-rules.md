@@ -2145,7 +2145,7 @@ method or CEO tool; the demo CEO changes in Task 89.
   line (:78): the office MCP also reaches an OpenCode CEO. docs/fork.md ledger row (droidsembly 8adf85b's
   mcp.servers.office as reference, hand port).
 
-- [ ] Task 91: Verify and open the PR. (depends on 86-90)
+- [x] Task 91: Verify and open the PR. (depends on 86-90)
   Gates: typecheck; `npx vitest run server/clis.test.ts server/cliRules.test.ts server/ceo.test.ts shared/models.test.ts
   client/src/ui/floorRows.test.ts`; full `npm test`; `npm run build`.
   Demo (4391): Real terminals; the CEO tab and the dashboard's CEO panel offer OpenCode; pick it and request a review: the
@@ -2181,7 +2181,11 @@ As built (2026-12-26), where it differs from the tasks above (measured on OpenCo
 - `tool_output` is raised to 100,000 lines or 100 KB for the CEO: OpenCode cuts an answer at 2,000 lines or 50 KB unless
   told otherwise, and puts the whole in a file that the CEO may not read.
 - `read_file` and `list_directory` see a link to a network share before they follow it (`leadsToShare`), for Codex too.
-- Task 91 stays open: its gate ran on the real CLI with a stand-in model, not yet with a real one.
+- Task 91's gate, 2026-12-26, Windows, OpenCode 2.6.7 with Claude Sonnet 5.6 ($0.41): a review with notes and a floor
+  profile; no tool for a shell command, a file edit, a web page or a subagent; two files outside the clones refused;
+  a message of 10,663 characters read from its task file; a message sent in the middle of a turn; a stop; a job done
+  again after the office was killed. Web search was offered, but that OpenCode account has no credit for it (HTTP 402).
+  2.4.4 ran with the stand-in model only.
 - `CEO_CLIS` is gone, with the picker's `only`: the CEO can run every CLI.
 - A manager's own OpenCode with a shared server doesn't pick up the CEO's or an agent's session that is at work or was
   stopped (tried): it doesn't know the agent `cubefarm`, or finds the port taken.
