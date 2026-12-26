@@ -324,6 +324,9 @@ export function fixPromptPull(prompt: string): { number: number; title?: string 
   return { number: Number(m?.[1] ?? 0), title: m?.[2]?.trim() };
 }
 
+/** The first line of a demo session: the coding agent it stands for. */
+const demoBanner = ({ cli, model, effort }: SessionOptions) => `✻ ${cliLabel(cli ?? 'claude')} (demo) · ${model || 'default model'} · ${effort} effort`;
+
 function fakeSession(opts: SessionOptions, cb: SessionCallbacks, fullName: string): SessionHandle {
   const timers: NodeJS.Timeout[] = [];
   let stopped = false;
@@ -356,7 +359,7 @@ function fakeSession(opts: SessionOptions, cb: SessionCallbacks, fullName: strin
   const pushes = kind !== 'fix' || !(nudged || /FAILED|taking over pull request/.test(opts.prompt)) || Math.random() > (nudged ? 0.5 : 0.25);
 
   const header: Step = [
-    { kind: 'system', text: `✻ ${cliLabel(opts.cli ?? 'claude')} (demo) · ${opts.model || 'default model'} · ${opts.effort} effort` },
+    { kind: 'system', text: demoBanner(opts) },
     { kind: 'system', text: `  cwd ${opts.cwd}` },
   ];
   const checks = qaPromptChecks(opts.prompt);
@@ -1399,7 +1402,7 @@ function ceoSession(opts: SessionOptions, cb: SessionCallbacks): SessionHandle {
   timers.push(
     setTimeout(async () => {
       try {
-        cb.log([{ kind: 'system', text: `✻ ${cliLabel(opts.cli ?? 'claude')} (demo) · ${opts.model || 'default model'} · ${opts.effort} effort · CEO` }]);
+        cb.log([{ kind: 'system', text: `${demoBanner(opts)} · CEO` }]);
         const reply = await run();
         cb.log([{ kind: 'text', text: `● ${reply}` }]);
         cb.turn?.(reply);

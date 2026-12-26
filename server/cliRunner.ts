@@ -928,6 +928,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
     send(text) {
       if (!done && !live) throw new HttpError(409, `${label} is still starting; send it again in a moment.`);
       if (!done && live && !hasGuards(live)) throw new HttpError(409, 'This agent is finishing a turn from before the office was updated and takes no new message. Send it again when the turn is over.');
+      if (!done && turnError) throw new HttpError(409, `${label}'s last turn failed, and this session is about to end; send it again in a moment.`);
       const proc = live?.proc;
       if (done || !proc) return;
       busy();

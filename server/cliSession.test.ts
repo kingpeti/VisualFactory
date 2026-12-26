@@ -744,6 +744,15 @@ describe('an OpenCode agent in a terminal', () => {
     expect(cb.finished).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ok: false, text: 'Half of it.', errors: ['OpenCode exited before finishing.'] }));
   });
 
+  it('takes no message while it ends after a failed turn', async () => {
+    const { hears, cb, handle, later } = await open();
+    hears('UserPromptSubmit', { prompt: 'go' });
+    hears('TurnError', { error: 'model gone' });
+    expect(() => handle.send('And this')).toThrow('send it again in a moment');
+    await later(3_000);
+    expect(cb.finished).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ok: false, errors: ['OpenCode: model gone'] }));
+  });
+
   it('is done when it quits right after a turn', async () => {
     const { hears, cb } = await open();
     hears('UserPromptSubmit', { prompt: 'go' });

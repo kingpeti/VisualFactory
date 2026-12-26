@@ -2054,6 +2054,10 @@ As built (2026-12-26), where it differs from the tasks above (measured on OpenCo
   refused), and one end for every turn. Subagents work in the background, and a command that runs over its time limit
   moves there: a turn that waits for one isn't over (for a command, 10 minutes at most: it may be a server). What ends
   later wakes OpenCode by itself, and the plugin stops that when no session of the office follows it.
+- A turn that failed or was stopped can be followed by one with nothing to do in it (a `/compact` that waited; in 2.4.4
+  also after a message that came during the turn). That one succeeds, so the plugin tells the failure or the Esc again.
+- OpenCode's events come once: when they break off, or the plugin is set up again in the middle of a turn, it listens
+  again and asks for the session's rest (`session.wait`). A turn still open then ended unheard and is told as failed.
 - Esc before the first answer: OpenCode takes the prompt out of the conversation and puts it back into its input, and the
   office leaves it there. It goes out with the next message, which would be the only thing the agent knew otherwise.
 - After a failed turn the CLI closes instead of waiting for a follow-up: its input takes nothing while its model is gone.

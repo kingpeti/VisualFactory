@@ -29,13 +29,14 @@ async function openCode(options: object = OPTIONS, { refuse }: { refuse?: object
   const hooks = new Map<string, Handler>();
   const did: [string, unknown][] = [];
   let streams = 0;
+  const waits: (() => void)[] = [];
   const record = (name: string) => async (input: unknown) => {
     did.push([name, input]);
     if (name === 'prompt' && refuse) throw refuse;
   };
   const ctx = {
     options,
-    session: { hook: async (name: string, handler: Handler) => void hooks.set(name, handler), switchAgent: record('switchAgent'), switchModel: record('switchModel'), prompt: record('prompt'), interrupt: record('interrupt') },
+    session: { hook: async (name: string, handler: Handler) => void hooks.set(name, handler), switchAgent: record('switchAgent'), switchModel: record('switchModel'), wait: () => new Promise<void>((resolve) => waits.push(resolve)), prompt: record('prompt'), interrupt: record('interrupt') },
     shell: { hook: async (name: string, handler: Handler) => void hooks.set(name, handler) },
     tool: { hook: async (name: string, handler: Handler) => void hooks.set(name, handler) },
     event: {
@@ -59,6 +60,20 @@ async function openCode(options: object = OPTIONS, { refuse }: { refuse?: object
   return {
     did, stop, setUp, bus,
     streams: () => streams,
+    /** Something breaks the events off, and the plugin listens again. */
+    breaks: async () => {
+      bus.emit('error', new Error('no such event'));
+      await settle();
+      await vi.advanceTimersByTimeAsync(1000);
+      await settle();
+    },
+    /** The session has nothing to do any more. */
+    rests: async () => {
+      for (const resolve of waits.splice(0)) resolve();
+      await settle();
+      await vi.advanceTimersByTimeAsync(1000);
+      await settle();
+    },
     submit: async (text: string, sessionID = SESSION) => hooks.get('prompt')?.({ sessionID, prompt: { text } }),
     /** What a command that the agent runs gets of this environment. */
     environment: (env: Record<string, string>) => {
@@ -193,10 +208,11 @@ describe("the office's OpenCode plugin", () => {
     returns({ command: 'npm test' }, { status: 'completed', exit: 0 });
     returns({ command: 'npm test', timeout: 1000 }, { status: 'running', shellID: 'sh_tests' });
     returns({ command: 'npm test', background: true }, { status: 'running', shellID: 'sh_server' });
+    returns({ command: 'npm test', persistent: true }, { status: 'running', shellID: 'sh_kept' });
     fails();
     const server = { kind: 'shell', sessionID: SESSION, shellID: 'sh_server' };
     const tests = { kind: 'shell', sessionID: SESSION, shellID: 'sh_tests' };
-    idle(server);
+    idle(server, { ...server, shellID: 'sh_kept' });
     says('execution.succeeded');
     await settle();
     expect(told).toHaveLength(1);
@@ -279,6 +295,48 @@ describe("the office's OpenCode plugin", () => {
     expect(told).toHaveLength(2);
   });
 
+  it('tells of an interruption though it is set up again just then, but not once another prompt was taken', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const { says, stop, setUp, submit } = await openCode();
+    const interrupt = async () => {
+      says('execution.started');
+      says('step.started');
+      says('execution.interrupted', { reason: 'user' });
+      await settle();
+    };
+    await interrupt();
+    stop?.();
+    await setUp();
+    await vi.advanceTimersByTimeAsync(2000);
+    await settle();
+    expect(heard().map(([name]) => name)).toEqual(['UserPromptSubmit', 'StepStarted', 'Interrupt']);
+    await interrupt();
+    await submit('Go on, with a picture'); // read before the turn begins
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(heard().at(-1)).toEqual(['UserPromptSubmit', 'Go on, with a picture']);
+  });
+
+  it.each([
+    ['a failure', 'execution.failed', { error: { message: 'out of credit' } }, ['TurnError', 'out of credit']],
+    ['an interruption', 'execution.interrupted', { reason: 'user' }, ['Interrupt', null]],
+  ] as const)('tells %s again after a turn with nothing to do in it, and only then', async (_, type, data, report) => {
+    const { says, idle } = await openCode();
+    idle({ kind: 'subagent', sessionID: SESSION }); // of the turn before
+    says('execution.started');
+    says('step.started');
+    says('text.ended', { text: 'Now the tests.', assistantMessageID: 'msg_1' });
+    says(type, data);
+    says('execution.started');
+    says('execution.succeeded');
+    await settle();
+    expect(heard().at(-1)).toEqual(report);
+    says('execution.started');
+    says('step.started');
+    says('execution.succeeded');
+    await settle();
+    expect(heard().at(-1)?.[0]).toBe('TurnComplete');
+  });
+
   it('sends the prompt of a resumed session once, however often OpenCode sets the plugin up', async () => {
     const { did, setUp, stop } = await openCode({ ...OPTIONS, prompt: 'Carry on' });
     stop?.();
@@ -295,21 +353,91 @@ describe("the office's OpenCode plugin", () => {
     await vi.waitFor(() => expect(heard()).toEqual([[event, reason]]));
   });
 
-  it("listens again when it loses OpenCode's events, and says so when it keeps losing them", async () => {
-    const { bus, says, streams } = await openCode();
-    says('execution.started');
-    await settle();
-    bus.emit('error', new Error('the stream broke'));
-    await vi.waitFor(() => expect(streams()).toBe(2), 3000);
+  describe("when it loses OpenCode's events", () => {
+    beforeEach(() => void vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] }));
+
+    it('listens again, and the turn goes on', async () => {
+      const { says, streams, breaks, rests } = await openCode();
+      says('execution.started');
+      await settle();
+      await breaks();
+      await breaks();
+      expect(streams()).toBe(3);
+      says('execution.succeeded');
+      await rests();
+      expect(heard().map(([name]) => name)).toEqual(['UserPromptSubmit', 'TurnComplete']);
+      await breaks(); // between two turns
+      await rests();
+      expect(told).toHaveLength(2);
+    });
+
+    it('listens again at once, unless they had just begun', async () => {
+      const { bus, says, streams } = await openCode();
+      says('execution.started');
+      await settle();
+      vi.setSystemTime(Date.now() + 5000);
+      for (const [wait, count] of [[0, 2], [0, 2], [1000, 3]]) {
+        if (wait === 0) bus.emit('error', new Error('no such event'));
+        await settle();
+        await vi.advanceTimersByTimeAsync(wait);
+        await settle();
+        expect(streams()).toBe(count);
+      }
+    });
+
+    it('says so when the end of the turn was among them', async () => {
+      const { submit, says, breaks, rests } = await openCode();
+      await submit('Build it');
+      await breaks(); // before it even heard that the turn began
+      expect(told).toHaveLength(1);
+      await rests();
+      await breaks();
+      await rests();
+      expect(heard()).toEqual([['UserPromptSubmit', 'Build it'], ['TurnError', 'the office missed how this turn ended']]);
+      says('execution.started');
+      await settle();
+      expect(heard().at(-1)?.[0]).toBe('UserPromptSubmit');
+    });
+
+    it('waits on when a subagent is still at work then', async () => {
+      const { says, idle, breaks, rests } = await openCode();
+      says('execution.started');
+      await settle();
+      idle({ kind: 'subagent', sessionID: SESSION });
+      await breaks();
+      await rests();
+      expect(told).toHaveLength(1);
+      says('execution.started');
+      says('execution.succeeded'); // a /compact meanwhile
+      await settle();
+      expect(told).toHaveLength(2);
+      says('execution.started');
+      says('step.started');
+      await settle();
+      await breaks();
+      await rests();
+      expect(heard().at(-1)).toEqual(['TurnError', 'the office missed how this turn ended']);
+    });
+
+    it('takes a turn over from the plugin set up before it', async () => {
+      const { says, setUp, stop, rests } = await openCode();
+      says('execution.started');
+      await settle();
+      stop?.();
+      await setUp();
+      await rests();
+      expect(heard().map(([name]) => name)).toEqual(['UserPromptSubmit', 'TurnError']);
+    });
+  });
+
+  it('goes on from what an older version of it kept', async () => {
+    (globalThis as Record<symbol, unknown>)[Symbol.for('cubefarm.office')] = { placed: true, prompted: true, line: Promise.resolve() };
+    const { submit, says, idle, returns, did } = await openCode();
+    await submit('Build it');
+    returns({ command: 'npm test' }, { status: 'running', shellID: 'sh_tests' });
+    idle();
     says('execution.succeeded');
-    await vi.waitFor(() => expect(heard().map(([name]) => name)).toEqual(['UserPromptSubmit', 'TurnComplete']));
-    bus.emit('error', new Error('the stream broke'));
-    await vi.waitFor(() => expect(heard().at(-1)).toEqual(['TurnError', 'the office lost track of this turn (the stream broke)']));
-    await vi.waitFor(() => expect(streams()).toBe(3), 3000);
-    says('execution.started');
     await settle();
-    bus.emit('error', new Error('the stream broke'));
-    await vi.waitFor(() => expect(streams()).toBe(4), 3000);
-    expect(heard().at(-1)?.[0]).toBe('UserPromptSubmit');
+    expect([did, heard().map(([name]) => name)]).toEqual([[], ['UserPromptSubmit', 'TurnComplete']]);
   });
 });

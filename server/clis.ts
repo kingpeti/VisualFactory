@@ -829,8 +829,10 @@ process.stdin.on('end', async () => {
  */
 const OPENCODE_PLUGIN_SOURCE = String.raw`// cubefarm: tells the office what OpenCode's session does, and puts its prompts on the agent and model it was started for.
 const EVENTS = ['session.text.ended', 'session.step.started', 'session.execution.started', 'session.execution.succeeded', 'session.execution.failed', 'session.execution.interrupted'];
-// OpenCode sets a plugin up again whenever this file or another plugin changes: what its process has done is kept apart.
-const state = (globalThis[Symbol.for('cubefarm.office')] ??= { placed: false, prompted: false, waiting: false, overdue: new Set(), unfinished: false, late: undefined, first: false, stopped: false, lost: false, message: '', reply: '', line: Promise.resolve() });
+// OpenCode sets a plugin up again whenever this file or another plugin changes: what its process has done is kept apart,
+// maybe by an older version of this file, which didn't know all of it.
+const kept = (globalThis[Symbol.for('cubefarm.office')] ??= {});
+const state = Object.assign(kept, { placed: false, prompted: false, waiting: false, overdue: new Set(), unfinished: false, late: undefined, first: false, stopped: false, turn: undefined, broke: undefined, interrupted: false, message: '', reply: '', line: Promise.resolve(), ...kept });
 
 export default {
   id: 'cubefarm.office',
@@ -848,7 +850,20 @@ export default {
     // One after another: the office must not hear that a turn ended before it hears that it began.
     const tell = (body) => (state.line = state.line.then(() => send(body)));
     const stop = new AbortController();
+
+    // Not told at once: a message that waited may go on with the work, and when OpenCode is closing nobody stopped it.
     let ending;
+    const interrupted = () => {
+      state.interrupted = true;
+      ending = setTimeout(() => {
+        state.interrupted = false;
+        tell({ hook_event_name: 'Interrupt' });
+      }, 1000);
+    };
+    const goesOn = () => {
+      state.interrupted = false;
+      clearTimeout(ending);
+    };
 
     await ctx.session.hook('prompt', async (event) => {
       if (event.sessionID !== sessionID) return;
@@ -859,7 +874,9 @@ export default {
       }
       const answer = await tell({ hook_event_name: 'UserPromptSubmit', prompt: event.prompt.text });
       if (answer.decision === 'block') throw new Error(answer.reason);
+      goesOn();
       state.reply = '';
+      state.turn ??= {};
     });
 
     // A subagent always works in the background, and a command does once it runs over its time limit: the turn ends, and
@@ -872,7 +889,7 @@ export default {
     // The result of one that still runs names its shell.
     await ctx.tool.hook('execute.after', (event) => {
       const shell = event.result?.metadata?.shellID;
-      if (shell && !event.input?.background) state.overdue.add(shell);
+      if (shell && !event.input?.background && !event.input?.persistent) state.overdue.add(shell);
     });
     await ctx.session.hook('experimental.idle', (event) => {
       if (event.sessionID !== sessionID) return;
@@ -880,8 +897,26 @@ export default {
       state.unfinished = event.background.some((work) => state.overdue.has(work.shellID));
     });
     const over = () => tell({ hook_event_name: 'TurnComplete', last_assistant_message: state.reply });
+    const ended = (report) => {
+      state.turn = undefined;
+      if (state.waiting) return;
+      if (state.unfinished) state.late = setTimeout(report, 600000); // a server after all
+      else report();
+    };
+
+    // One event that OpenCode can't pass on breaks off all of them, and none comes twice. When that was the end of the
+    // turn, OpenCode is at rest and nothing more comes: how the turn went is not known then.
+    const missed = async (turn) => {
+      await ctx.session.wait({ sessionID }).catch(() => {});
+      setTimeout(() => {
+        if (state.turn !== turn || stop.signal.aborted) return;
+        ended(() => tell({ hook_event_name: 'TurnError', error: 'the office missed how this turn ended' }));
+      }, 1000);
+    };
 
     const follow = async () => {
+      if (state.turn) void missed(state.turn);
+      const since = Date.now();
       try {
         for await (const { type, data } of ctx.event.subscribe({ types: EVENTS, signal: stop.signal })) {
           if (data?.sessionID !== sessionID) continue;
@@ -889,16 +924,18 @@ export default {
             state.reply = data.assistantMessageID === state.message && state.reply ? state.reply + '\n' + data.text : data.text;
             state.message = data.assistantMessageID;
           } else if (type === 'session.execution.started') {
-            clearTimeout(ending);
+            goesOn();
             clearTimeout(state.late);
             state.first = true;
             state.stopped = false;
-            state.lost = false;
+            state.turn = {};
             tell({ hook_event_name: 'UserPromptSubmit' }); // one no prompt began, too: a subagent's result, say
           } else if (type === 'session.step.started') {
             // Something it left behind ended after the office was done with it (Esc, a server the office stopped): it
             // would work on with nobody following. Not known before the model is asked: /compact begins the same way.
             if (state.first) {
+              state.broke = undefined;
+              state.waiting = state.unfinished = false; // the turn before's
               tell({ hook_event_name: 'StepStarted' }).then((answer) => {
                 if (answer.decision !== 'block') return;
                 state.stopped = true;
@@ -907,25 +944,28 @@ export default {
             }
             state.first = false;
           } else if (type === 'session.execution.succeeded') {
-            if (state.waiting) continue;
-            if (state.unfinished) state.late = setTimeout(over, 600000); // a server after all
-            else over();
-          } else if (type === 'session.execution.failed') {
-            tell({ hook_event_name: 'TurnError', error: String(data.error?.message || data.error?.type || 'error') });
-          } else if (!state.stopped) {
-            // Not when a message that waited goes on at once, nor when OpenCode is closing.
-            ending = setTimeout(() => tell({ hook_event_name: 'Interrupt' }), 1000);
+            // One with nothing to do in it can follow a turn that broke off, by a /compact that waited, or just so (2.4.4).
+            if (state.broke) {
+              state.turn = undefined;
+              tell(state.broke);
+            } else ended(over);
+          } else {
+            state.turn = undefined;
+            if (type === 'session.execution.failed') {
+              state.broke = { hook_event_name: 'TurnError', error: String(data.error?.message || data.error?.type || 'error') };
+              tell(state.broke);
+            } else if (!state.stopped) {
+              state.broke = { hook_event_name: 'Interrupt' };
+              interrupted();
+            }
           }
         }
-      } catch (error) {
-        if (stop.signal.aborted) return;
-        // Once may pass, and the turn goes on. The office would close a CLI whose turn failed.
-        if (state.lost) tell({ hook_event_name: 'TurnError', error: 'the office lost track of this turn (' + (error?.message ?? error) + ')' });
-        state.lost = true;
-        setTimeout(follow, 1000);
+      } catch {
+        if (!stop.signal.aborted) setTimeout(follow, Date.now() - since > 1000 ? 0 : 1000); // at once, unless it breaks off each time
       }
     };
     void follow();
+    if (state.interrupted) interrupted();
 
     if (prompt && !state.prompted) {
       state.prompted = true;
