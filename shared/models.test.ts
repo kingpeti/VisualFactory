@@ -32,9 +32,10 @@ describe('effectiveModel', () => {
     expect(effectiveModel('ollama/', 'codex', claudeOffice, 'claude-opus-5-5')).toBe('');
   });
 
-  it("keeps Codex's bare names away from OpenCode", () => {
+  it("keeps Codex's bare names and half a name away from OpenCode", () => {
     const openCodeOffice = { defaultCli: 'opencode' as const, defaultModel: 'openai/gpt-5.5' };
-    expect(effectiveModel('gpt-5.5', 'opencode', openCodeOffice, 'claude-opus-5-5')).toBe('openai/gpt-5.5');
+    for (const model of ['gpt-5.5', 'ollama/', '/gpt-5.5', '/']) expect([model, effectiveModel(model, 'opencode', openCodeOffice, 'claude-opus-5-5')]).toEqual([model, 'openai/gpt-5.5']);
+    expect(effectiveModel('openai/gpt-5.5#high', 'opencode', claudeOffice, 'claude-opus-5-5')).toBe('openai/gpt-5.5#high');
     expect(effectiveModel('gpt-5.5', 'opencode', claudeOffice, 'claude-opus-5-5')).toBe('');
     expect(effectiveModel('', 'opencode', { defaultCli: 'opencode', defaultModel: 'gpt-5.5' }, 'claude-opus-5-5')).toBe('');
     for (const model of modelSuggestions('opencode')) expect(effectiveModel(model, 'opencode', claudeOffice, 'claude-opus-5-5')).toBe(model);

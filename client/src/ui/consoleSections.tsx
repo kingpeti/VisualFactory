@@ -9,7 +9,7 @@ import { PreviewPill, PreviewSettings } from './AppViewer';
 import { agentsOnRepo, pendingRequests, useStore, type Agent } from '../store';
 import { CEO_ID, DEFAULT_MAX_AGENTS, FLOOR_SEATS, type AgentCli, type EffortLevel, type OfficeUpdateView, type RepoView, type UpstreamDrift } from '../../../shared/types';
 import { messageProblem } from '../../../shared/message';
-import { CLAUDE_MODELS, modelSuggestions } from '../../../shared/models';
+import { CLAUDE_MODELS, effectiveModel, modelSuggestions } from '../../../shared/models';
 import { CliSelect, cliName, EFFORTS, EffortSelect, LookSelect, ModelInput, NameInput, PromptPreview } from './AgentSettings';
 import { canPostpone, canUpdateNow, drainDeadline, officeUpdateText } from '../officeUpdate';
 import { confirmDialog } from './Confirm';
@@ -787,6 +787,7 @@ export function SettingsCards({ tour = false }: { tour?: boolean }) {
   const set = (p: Parameters<typeof api.updateSettings>[0]) => void attempt(() => api.updateSettings(p));
   const terminal = settings.runtime === 'terminal';
   const defaultCli = terminal ? settings.defaultCli : 'claude';
+  const defaultRuns = effectiveModel('', defaultCli, settings, CLAUDE_MODELS[0]);
   return (
     <>
     <div className="card">
@@ -815,6 +816,12 @@ export function SettingsCards({ tour = false }: { tour?: boolean }) {
           ))}
         </datalist>
       </label>
+      {settings.defaultModel && defaultRuns !== settings.defaultModel && (
+        <p className="muted small">
+          ⚠️ {cliName(clis, defaultCli)} doesn't take the model “{settings.defaultModel}”: its agents run {defaultRuns || 'its own default'} instead.
+          {defaultCli === 'opencode' && ' Name it as provider/model, like openai/gpt-5.5.'}
+        </p>
+      )}
       <label className="field">
         <span>Default effort</span>
         <select value={settings.defaultEffort} onChange={(e) => set({ defaultEffort: e.target.value as EffortLevel })}>

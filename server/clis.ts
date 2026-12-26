@@ -6,7 +6,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import { killTree } from './deps.ts';
 import { run } from './exec.ts';
-import { ceoCliOf, localModel, type LocalProvider } from '../shared/models.ts';
+import { ceoCliOf, localModel, openCodeModel, type LocalProvider } from '../shared/models.ts';
 import type { AgentCli, AgentRole, CliView, EffortLevel } from '../shared/types.ts';
 import type { BoxVersions } from './boxScripts.ts';
 import { CLAUDE_CEO_DENIED_TOOLS, claudeAddDirs, codexAgentArgs, codexCeoArgs, OPENCODE_OFFICE, opencodeCeoPermissions, opencodePermissions } from './cliRules.ts';
@@ -394,12 +394,6 @@ const OPENCODE_AGENT = 'cubefarm';
 
 /** An id for a new session. OpenCode's must start with "ses"; the rest is for whoever sees it in their own list. */
 export const newSessionId = (cli: AgentCli): string => (cli === 'opencode' ? `ses_cubefarm${crypto.randomUUID().replaceAll('-', '')}` : crypto.randomUUID());
-
-/** A model as OpenCode names it: provider/model, and #variant when it has one. */
-export function openCodeModel(name: string): { providerID: string; id: string; variant?: string } | null {
-  const [, providerID, id, variant] = /^([^/#]+)\/([^#]+)(?:#([^#]+))?$/.exec(name) ?? [];
-  return providerID ? { providerID, id, ...(variant && { variant }) } : null;
-}
 
 /**
  * OpenCode's provider for a local model, through the server's OpenAI-compatible API. It finds Ollama and LM Studio

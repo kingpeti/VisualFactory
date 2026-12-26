@@ -7,6 +7,12 @@ import type { AgentCli } from './types.ts';
 /** Claude Code's model names and aliases. */
 export const isClaudeModel = (model: string) => /^(claude|opus|sonnet|haiku|fable|default|best|opusplan)\b/i.test(model.trim());
 
+/** A model as OpenCode names it: provider/model, and #variant when it has one. */
+export function openCodeModel(name: string): { providerID: string; id: string; variant?: string } | null {
+  const [, providerID, id, variant] = /^([^/#]+)\/([^#]+)(?:#([^#]+))?$/.exec(name) ?? [];
+  return providerID ? { providerID, id, ...(variant && { variant }) } : null;
+}
+
 /**
  * The model for a worker on `cli`: their own if it suits that agent, else the office default when `cli` is the
  * default agent, else `claudeDefault` for Claude Code, or '' to let any other agent use its own default. A model
@@ -19,7 +25,7 @@ export function effectiveModel(own: string, cli: AgentCli, office: { defaultCli:
     if (!name || (cli === 'claude') !== isClaudeModel(name)) return false;
     // Codex runs a bare name or a local server's model (codexLocal); any other provider/model name is OpenCode's.
     if (cli === 'codex') return !name.includes('/') || localModel(name) !== null;
-    return cli !== 'opencode' || name.includes('/');
+    return cli !== 'opencode' || openCodeModel(name) !== null;
   };
   if (suits(own)) return own.trim();
   if (cli === office.defaultCli && suits(office.defaultModel)) return office.defaultModel.trim();
