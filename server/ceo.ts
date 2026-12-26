@@ -3,12 +3,13 @@ import { z } from 'zod';
 import { blockers, holdUps, setDependsOn } from '../shared/issues.ts';
 import { PREVIEW_ENV_MAX_CHARS } from '../shared/previewEnv.ts';
 import { FLOOR_SEATS, type AgentCli, type CeoJobKind, type QaStatus } from '../shared/types.ts';
+import { officeToolName } from './cliRules.ts';
 import { HttpError } from './httpError.ts';
 import { ONE_TURN } from './prompts.ts';
 import { cliChoice, effortChoice } from './restInput.ts';
 import { MAX_TRIAGES, type TriagePr } from './triage.ts';
 
-// The CEO: a coding-agent session (Claude Code or Codex, read-only) in the lobby that runs the company instead of writing code.
+// The CEO: a coding-agent session (read-only, on any of the CLIs) in the lobby that runs the company instead of writing code.
 // It studies each floor's repo, sizes its team of interchangeable agents from its throughput (team changes the
 // manager approves, or that apply at once), plans work as GitHub issues, and writes each floor's QA brief. Everything
 // it changes goes through the office tools below, so the swarm stays the single source of truth.
@@ -49,6 +50,7 @@ export interface OfficeHandlers {
 
 export interface OfficeTools {
   server: McpSdkServerConfigWithInstance;
+  names: string[];
   /** A fresh MCP server with the same tools, for one request from a CEO running in a terminal (served over HTTP). */
   serve(): McpSdkServerConfigWithInstance['instance'];
   /** Run a tool without a model in the loop (the demo CEO). */
@@ -205,6 +207,7 @@ export function createOfficeTools(handlers: OfficeHandlers): OfficeTools {
   const server = createSdkMcpServer({ name: 'office', version: '1.0.0', tools: defs });
   return {
     server,
+    names: defs.map(({ name }) => name),
     serve: () => createSdkMcpServer({ name: 'office', version: '1.0.0', tools: defs }).instance,
     async call(name, args) {
       const def = defs.find((d) => d.name === name);
@@ -272,10 +275,11 @@ export function ceoSystemPrompt(options: {
   sessionLimit: number;
   maxAgents: number;
   scaling: 'approve' | 'auto';
-  /** The coding agent they run: Codex has no file tools of its own for them. */
+  /** The coding agent they run: Codex and OpenCode have no file tools of their own for them. */
   cli?: AgentCli;
 }) {
-  const readWith = options.cli === 'codex' ? 'mcp__office__list_directory and mcp__office__read_file' : 'Read, Glob and Grep';
+  const officeTool = (name: string) => officeToolName(options.cli ?? 'claude', name);
+  const readWith = (options.cli ?? 'claude') === 'claude' ? 'Read, Glob and Grep' : `${officeTool('list_directory')} and ${officeTool('read_file')}`;
   const manager = options.manager ? `the manager, ${options.manager}` : 'the human manager';
   return [
     `You are ${options.name}, the CEO of ${options.company || 'an autonomous software company'}, run from an office building called cubefarm. You work from the corner office in the lobby.`,
@@ -289,10 +293,10 @@ export function ceoSystemPrompt(options: {
     "- Write each floor's QA brief: what every QA pass must check for this kind of project (for a 3D game: the canvas renders, controls respond, frame rate is smooth; for a website: links, phone layout, accessibility; for an API: status codes, validation, error cases).",
     '',
     'How you work:',
-    '- Call mcp__office__company_status first. It lists every floor, its clone path, team, backlog, pull requests and the team changes waiting for the manager.',
+    `- Call ${officeTool('company_status')} first. It lists every floor, its clone path, team, backlog, pull requests and the team changes waiting for the manager.`,
     `- Read the repositories through their clone paths with ${readWith}. They are read-only to you. You cannot run shell commands or edit files.`,
-    `- Keep durable notes about the company in ${options.notesFile}: read it at the start if it exists, and at the end save the whole file with mcp__office__save_notes (at most 65,536 characters), with decisions and anything worth remembering next time.`,
-    '- Change things only through the mcp__office__ tools.',
+    `- Keep durable notes about the company in ${options.notesFile}: read it at the start if it exists, and at the end save the whole file with ${officeTool('save_notes')} (at most 65,536 characters), with decisions and anything worth remembering next time.`,
+    `- Change things only through the ${officeTool('')} tools.`,
     `- ${ONE_TURN}`,
     '',
     'Rules:',

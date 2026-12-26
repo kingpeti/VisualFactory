@@ -43,6 +43,8 @@ type Internals = {
 };
 
 const DONE: SessionResult = { ok: true, text: 'Done.', costUsd: 0, turns: 1, errors: [] };
+/** OpenCode is picked only once its version is known. */
+const WITH_OPENCODE: CliView[] = (['claude', 'codex', 'opencode'] as const).map((id) => ({ id, label: id, installed: true, version: '3', integrated: true }));
 /** The offices here share a state file: only a test that writes it on purpose does. */
 const NO_SAVES = { save: () => undefined };
 
@@ -85,15 +87,16 @@ async function office() {
 afterEach(() => vi.restoreAllMocks());
 
 describe("the CEO's coding agent", () => {
-  it('is Claude Code or Codex, whatever else is changed about them', async () => {
-    const { swarm, ceo } = await office();
+  it('is their own pick, whatever else is changed about them', async () => {
+    const { swarm, internals, ceo } = await office();
+    internals.clis = WITH_OPENCODE;
     expect(ceo().cli).toBe('claude');
     swarm.updateAgent(CEO_ID, { cli: 'codex' });
     expect(ceo().cli).toBe('codex');
     swarm.updateAgent(CEO_ID, { model: 'ollama/gpt-oss:20b' });
     expect(ceo().cli).toBe('codex');
-    expect(() => swarm.updateAgent(CEO_ID, { cli: 'opencode' })).toThrow(expect.objectContaining({ status: 400, message: expect.stringContaining('Claude Code or Codex') }));
-    expect(ceo().cli).toBe('codex');
+    swarm.updateAgent(CEO_ID, { cli: 'opencode' });
+    expect(ceo().cli).toBe('opencode');
     swarm.updateAgent(CEO_ID, { cli: '' });
     expect(ceo().cli).toBe('claude');
   });
@@ -109,7 +112,8 @@ describe("the CEO's coding agent", () => {
   });
 
   it('runs their next session, which begins anew after a change and goes on after that', async () => {
-    const { swarm, chat, logOf } = await office();
+    const { swarm, internals, chat, logOf } = await office();
+    internals.clis = WITH_OPENCODE;
     const first = await chat('How is it going?');
     expect(first.opts).toMatchObject({ role: 'ceo', cli: 'claude', model: 'claude-opus-5-5' });
     expect(first.opts.systemAppend).toContain('with Read, Glob and Grep.');
@@ -126,6 +130,14 @@ describe("the CEO's coding agent", () => {
 
     const third = await chat('Go on.');
     expect(third.opts).toMatchObject({ cli: 'codex', resumeSessionId: 'thread-1' });
+    third.callbacks.finished(DONE);
+
+    swarm.updateAgent(CEO_ID, { cli: 'opencode' });
+    const fourth = await chat('And on this one?');
+    expect(fourth.opts).toMatchObject({ role: 'ceo', cli: 'opencode', model: '', resumeSessionId: undefined });
+    expect(fourth.opts.systemAppend).toContain('with office_list_directory and office_read_file.');
+    for (const tool of ['Call office_company_status first', 'with office_save_notes (', 'only through the office_ tools']) expect(fourth.opts.systemAppend).toContain(tool);
+    expect(fourth.opts.systemAppend).not.toContain('mcp__office__');
   });
 
   it('is what the prompt preview and the CEO’s own details go by', async () => {

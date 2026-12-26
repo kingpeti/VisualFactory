@@ -53,9 +53,9 @@ describe('effectiveModel', () => {
 });
 
 describe('the CEO', () => {
-  it("runs their own pick, never the office's default, and only what the CEO can run", () => {
-    expect(ceoCliOf('codex')).toBe('codex');
-    for (const cli of ['', 'claude', 'opencode'] as const) expect(ceoCliOf(cli)).toBe('claude');
+  it("runs their own pick, never the office's default", () => {
+    for (const cli of ['claude', 'codex', 'opencode'] as const) expect(ceoCliOf(cli)).toBe(cli);
+    expect(ceoCliOf('')).toBe('claude');
   });
 
   it("never falls back to the agents' default model on Claude Code", () => {

@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { WebSocket } from 'ws';
 import type { SessionCallbacks, SessionOptions } from './agentRunner.ts';
-import { claudeRuleSettings } from './cliRules.ts';
+import { claudeRuleSettings, opencodeCeoPermissions } from './cliRules.ts';
 import type { BoxApi, BoxSessionOptions } from './box.ts';
 import { boxHooksReady, type BoxCliRecord } from './boxCli.ts';
 import { gitGuardMark } from './gitGuard.ts';
@@ -609,10 +609,11 @@ describe('a Claude Code session in a terminal', () => {
 });
 
 /** A command in `folder` that only prints a version. */
-const installOpenCode = (folder: string) =>
-  process.platform === 'win32'
-    ? fs.writeFileSync(path.join(folder, 'opencode.cmd'), '@echo opencode v2.6.7\r\n')
-    : fs.writeFileSync(path.join(folder, 'opencode'), '#!/bin/sh\necho opencode v2.6.7\n', { mode: 0o755 });
+const installOpenCode = (folder: string) => {
+  if (process.platform !== 'win32') return fs.writeFileSync(path.join(folder, 'opencode'), '#!/bin/sh\necho opencode v2.6.7\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(folder, 'opencode.js'), "console.log('opencode v2.6.7');");
+  fs.writeFileSync(path.join(folder, 'opencode.cmd'), '@"%_prog%"  "%dp0%\\opencode.js" %*\r\n'); // as npm's
+};
 
 describe('an OpenCode agent in a terminal', () => {
   let folder: string;
@@ -637,14 +638,41 @@ describe('an OpenCode agent in a terminal', () => {
     while (!keeper.started.length) await new Promise((resolve) => setImmediate(resolve));
     const { args, env, meta } = keeper.started[0] as { args: string[]; env: Record<string, string>; meta: { token: string; resumeId?: string } };
     const id = args[args.indexOf('--session') + 1];
+    const config = JSON.parse(env.OPENCODE_CONFIG_CONTENT);
     return {
-      terminal, cb, run, handle, args, meta, id,
-      options: JSON.parse(env.OPENCODE_CONFIG_CONTENT).plugins[0].options as { sessionID: string; prompt?: string },
+      terminal, cb, run, handle, args, meta, id, config,
+      options: config.plugins[0].options as { sessionID: string; prompt?: string },
       hears: (hook_event_name: string, body: object = {}) => handleHook(meta.token, { hook_event_name, session_id: id, ...body }),
       later: (ms: number) => vi.advanceTimersByTimeAsync(ms),
       said: () => cb.log.mock.calls.flat(2).map((entry) => entry.text).join('\n'),
     };
   };
+
+  describe('with the CEO', () => {
+    const openCeo = () => open({ role: 'ceo', keepAlive: false, cwd: folder, office: { names: ['company_status'] } as SessionOptions['office'] });
+
+    it("has the office's tools", async () => {
+      const { config, meta } = await openCeo();
+      expect(config.mcp.servers.office.url).toMatch(new RegExp(`/api/mcp/${meta.token}$`));
+      expect(config.permissions).toEqual(opencodeCeoPermissions(['company_status']));
+    });
+
+    it("ends when it doesn't take the task, for all their later work would wait", async () => {
+      const { cb, handle, later } = await openCeo();
+      handle.send('Are you there?');
+      await later(59_000);
+      expect(cb.finished).not.toHaveBeenCalled();
+      await later(1000);
+      expect(cb.finished).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ok: false, errors: [expect.stringContaining('Name a model for the CEO')] }));
+    });
+
+    it('goes on when it took the task', async () => {
+      const { cb, hears, later } = await openCeo();
+      hears('UserPromptSubmit', { prompt: 'go' });
+      await later(120_000);
+      expect(cb.finished).not.toHaveBeenCalled();
+    });
+  });
 
   it('runs on an id the office chose, which it only keeps once OpenCode took the prompt', async () => {
     const { id, meta, options, hears, cb } = await open();

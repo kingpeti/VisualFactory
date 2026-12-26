@@ -180,11 +180,8 @@ export type AgentTask = 'issue' | 'qa' | 'fix';
  */
 export type AgentRuntime = 'terminal' | 'sdk';
 
-/** The coding-agent CLI an agent runs in its terminal. */
+/** The coding-agent CLI an agent, or the CEO, runs in its terminal. */
 export type AgentCli = 'claude' | 'codex' | 'opencode';
-
-/** The ones the CEO can run: read-only, with the office's tools. */
-export const CEO_CLIS: readonly AgentCli[] = ['claude', 'codex'];
 
 /** Where an agent's machine is (docs/cloud.md): a folder on this computer, or an Upstash Box in the cloud. */
 export type MachineHost = 'local' | 'box';

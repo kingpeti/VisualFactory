@@ -84,7 +84,7 @@ Server (`server/`, Node + Express 5 + ws, run by tsx in development; esbuild bun
   PreSkillShellCommand are answered by the office rules); Codex reports turn endings (notify) and its steps (`-c hooks.*`, whose PreToolUse is answered too;
   `codexHookTrust` in `clis.ts` trusts just the office's own; a cloud agent's only report, once the manager trusts them); OpenCode the prompts it takes and how a turn ended (the plugin in `clis.ts`, `OPENCODE_PLUGIN_FILES`). Codex/OpenCode screenshots are collected from the session's Playwright output folder. Esc in a
   terminal ends the session as `interrupted`. The CEO's office tools are served over MCP
-  (`/api/mcp/:token`; Claude Code finds it in its `mcp.json`, Codex in `-c mcp_servers.office`).
+  (`/api/mcp/:token`; Claude Code finds it in its `mcp.json`, Codex in `-c mcp_servers.office`, OpenCode in its config's `mcp.servers.office`).
 - `ptyHost.ts`: the terminal keeper, a detached process of its own (`launch` re-spawns it outside the office's process
   tree) holding the CLIs' pseudo-terminals and relaying their hooks, so agents keep working through office restarts.
   `ptyClient.ts` is the office's side (start/connect, spawn, adopt after a restart, local fallback); `ptyProtocol.ts`
@@ -140,8 +140,9 @@ Server (`server/`, Node + Express 5 + ws, run by tsx in development; esbuild bun
   `officeRules.samples.ts` holds lines with their verdicts.
 - `cliRules.ts`: the office rules for Claude Code (both runtimes) and Codex: their tool calls as `ToolCall`s, the hooks'
   answers (`toolGuard`), Claude Code's static `permissions.deny` backstop, Codex's flags (`codexAgentArgs`), `isEnforced(cli,
-  inBox)`, `sessionRulesOf(opts)`; and what keeps the CEO read-only (`CLAUDE_CEO_DENIED_TOOLS`, `codexCeoArgs`). Codex's
-  hook program is `CODEX_HOOK_SOURCE` in `clis.ts`.
+  inBox)`, `sessionRulesOf(opts)`; and what keeps the CEO read-only (`CLAUDE_CEO_DENIED_TOOLS`, `codexCeoArgs`,
+  `opencodeCeoPermissions`) and what each CLI calls the office's tools (`officeToolName`). Codex's hook program is
+  `CODEX_HOOK_SOURCE` in `clis.ts`.
 - `shellCommands.ts`: `splitCommands(text, shell)`: a bash, PowerShell or cmd line as the commands it runs (null when
   it can't be read safely), for officeRules.ts.
 - `log.ts`: `debugLog(scope, message, data?)`, verbose logs printed only when `SWARM_DEBUG` turns the scope on (`1` or

@@ -40,14 +40,14 @@ Demo mode fakes GitHub and the agents, so it costs nothing and changes nothing.
 
 ## Coding agents
 
-Every agent, the CEO included, is the actual coding-agent CLI in a terminal on your machine. Open someone's desk to watch their terminal live, click it to type to them, or press `Esc` in it to interrupt. They load your setup the way your own terminal sessions do: your settings, `CLAUDE.md` or `AGENTS.md`, skills, plugins and MCP servers. (The CEO is read-only: it works with the office's own tools instead of your MCP servers, and on Codex without your plugins.)
+Every agent, the CEO included, is the actual coding-agent CLI in a terminal on your machine. Open someone's desk to watch their terminal live, click it to type to them, or press `Esc` in it to interrupt. They load your setup the way your own terminal sessions do: your settings, `CLAUDE.md` or `AGENTS.md`, skills, plugins and MCP servers. (The CEO is read-only: it works with the office's own tools instead of your MCP servers, on Codex without your plugins and on OpenCode without your skills.)
 
 | | Claude Code | Codex | OpenCode |
 | --- | --- | --- | --- |
 | Install | comes with cubefarm: `npx cubefarm login` | your own, signed in | your own, signed in: OpenCode 2, 2.4.4 or later (`npm install -g @opencode/cli`) |
 | What the office sees | every step, plus cost and usage | every step | each finished turn |
 | Status | the default | experimental | experimental |
-| Runs the CEO | yes, the default | yes: pick it on the CEO tab | not yet |
+| Runs the CEO | yes, the default | yes: pick it on the CEO tab | yes: pick it on the CEO tab |
 
 - **Name a model for OpenCode agents**, as `provider/model` (e.g. `anthropic/claude-opus-5-5`; a bare Claude name like `claude-opus-5-5` counts as none). Without one OpenCode uses its own default, such as the model you used last. The free models it hosts itself are switched off then, so your code doesn't go to one nobody chose: to use one, name it.
 - **OpenCode 1 and 2** are two npm packages with the same command, so remove the first one: `npm uninstall -g opencode-ai`, then `npm install -g @opencode/cli`, and restart the office. It needs `opencode` on its `PATH`: the one inside OpenCode's desktop app isn't, and with a Node version manager such as fnm a global install belongs to one Node version.

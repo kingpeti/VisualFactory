@@ -117,12 +117,13 @@ describe('office tools', () => {
     await office.server.instance.connect(serverSide);
     const client = new Client({ name: 'test', version: '1.0.0' });
     await client.connect(clientSide);
-    return { client, floors, files };
+    return { client, office, floors, files };
   };
 
   it('lists every tool the CEO relies on', async () => {
-    const { client } = await connect();
+    const { client, office } = await connect();
     const { tools } = await client.listTools();
+    expect(office.names).toEqual(tools.map(({ name }) => name)); // an OpenCode CEO may use no other
     expect(tools.map((t) => t.name).sort()).toEqual([
       'agent_detail',
       'close_issue',

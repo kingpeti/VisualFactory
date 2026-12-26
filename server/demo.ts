@@ -1209,11 +1209,11 @@ function ceoSession(opts: SessionOptions, cb: SessionCallbacks): SessionHandle {
     return out;
   };
   // The demo's clones aren't on disk: what is read is made up, with the tool the CEO's coding agent would use.
-  const codex = opts.cli === 'codex';
+  const officeReads = opts.cli === 'codex' || opts.cli === 'opencode';
   const read = (file: string, lines: number) =>
-    step([codex ? { kind: 'tool', tool: 'mcp__office__read_file', text: `⏺ ${describeOfficeTool('read_file', { path: file })}` } : { kind: 'tool', tool: 'Read', text: `⏺ Read ${file}` }, { kind: 'result', text: `  ⎿ Read ${lines} lines` }]);
+    step([officeReads ? { kind: 'tool', tool: 'mcp__office__read_file', text: `⏺ ${describeOfficeTool('read_file', { path: file })}` } : { kind: 'tool', tool: 'Read', text: `⏺ Read ${file}` }, { kind: 'result', text: `  ⎿ Read ${lines} lines` }]);
   const list = (folder: string, files: number) =>
-    step([codex ? { kind: 'tool', tool: 'mcp__office__list_directory', text: `⏺ ${describeOfficeTool('list_directory', { path: folder })}` } : { kind: 'tool', tool: 'Glob', text: `⏺ Glob ${folder}/**/*` }, { kind: 'result', text: `  ⎿ Found ${files} files` }]);
+    step([officeReads ? { kind: 'tool', tool: 'mcp__office__list_directory', text: `⏺ ${describeOfficeTool('list_directory', { path: folder })}` } : { kind: 'tool', tool: 'Glob', text: `⏺ Glob ${folder}/**/*` }, { kind: 'result', text: `  ⎿ Found ${files} files` }]);
   const think = (text: string) => step([{ kind: 'thinking', text: '✻ Thinking…' }, { kind: 'text', text: `● ${text}` }], 1800);
   const short = (s: string, n = 48) => (s.length > n ? `${s.slice(0, n - 1).trim()}…` : s);
   const refused = (out: string) => out.replace(/^Refused: /, '');

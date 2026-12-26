@@ -4,7 +4,7 @@ import { debugLog } from './log.ts';
 import { contains } from './officeRules.ts';
 
 // The CEO's own way to read files (list_directory and read_file), for a coding agent that reads only through a shell
-// (Codex), which the CEO doesn't have. Only what is in one of `roots` is shown: the floors' clones and the CEO's folder.
+// (Codex), which the CEO doesn't have, or wherever it likes (OpenCode). Only what is in one of `roots` is shown: the floors' clones and the CEO's folder.
 
 /** One answer's most bytes: well within what the coding agents take from a tool (codexCeoArgs), whatever the language. */
 export const READ_BYTES = 32 * 1024;
