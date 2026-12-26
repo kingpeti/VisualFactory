@@ -882,7 +882,7 @@ export default {
       }
       state.broke = undefined;
       state.reply = '';
-      state.turn ??= {};
+      if (!state.turn || state.turn.ended) state.turn = {};
     });
 
     // A subagent always works in the background, and a command does once it runs over its time limit: the turn ends, and
@@ -905,7 +905,8 @@ export default {
     });
     const over = () => tell({ hook_event_name: 'TurnComplete', last_assistant_message: state.reply });
     const ended = (report) => {
-      state.turn = state.waiting ? { ended: true } : undefined; // waiting: the turn that ends it may go by unheard
+      // What is left behind begins another turn when it ends, which may go by unheard.
+      state.turn = state.waiting || state.unfinished ? { ended: true } : undefined;
       if (state.waiting) return;
       if (state.unfinished) state.late = setTimeout(report, 600000); // a server after all
       else report();
@@ -917,8 +918,10 @@ export default {
       await ctx.session.wait({ sessionID }).catch(() => {});
       setTimeout(() => {
         if (state.turn !== turn || stop.signal.aborted) return;
+        if (turn.ended && (state.waiting || state.unfinished)) return; // still at work
         if (!turn.idled && !turn.ended) state.waiting = state.unfinished = false; // what the turn before waited for
-        ended(() => tell(MISSED));
+        clearTimeout(state.late);
+        ended(() => tell((state.broke = MISSED)));
       }, 1000);
     };
 

@@ -485,12 +485,69 @@ describe("the office's OpenCode plugin", () => {
       expect(heard().at(-1)).toEqual(['TurnError', 'the office missed how this turn ended']);
     });
 
+    it('says so when it missed the turn that an overdue command began, and else keeps to its ten minutes', async () => {
+      const { says, idle, returns, breaks, rests } = await openCode();
+      const tests = { kind: 'shell', sessionID: SESSION, shellID: 'sh_tests' };
+      returns({ command: 'npm test' }, { status: 'running', shellID: 'sh_tests' });
+      const leftBehind = async () => {
+        says('execution.started');
+        idle(tests);
+        says('execution.succeeded');
+        await settle();
+        await breaks();
+        await rests();
+        expect(heard().at(-1)?.[0]).toBe('UserPromptSubmit'); // it still runs
+      };
+      await leftBehind();
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      await settle();
+      expect(heard().map(([name]) => name)).toEqual(['UserPromptSubmit', 'TurnComplete']);
+      await leftBehind();
+      await breaks();
+      idle(); // the end of the turn its result began, by the hook alone
+      await rests();
+      expect(heard().at(-1)?.[0]).toBe('TurnError');
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      await settle();
+      expect(told).toHaveLength(4);
+    });
+
+    it('says so when it missed the turn of a prompt, whatever is left from before', async () => {
+      const { says, idle, submit, breaks, rests } = await openCode();
+      says('execution.started');
+      idle({ kind: 'subagent', sessionID: SESSION });
+      says('execution.succeeded');
+      await settle();
+      await submit('Go on');
+      await breaks();
+      await rests();
+      expect(heard().at(-1)?.[0]).toBe('TurnError');
+    });
+
+    it('takes no empty turn for success once it said that it missed an end', async () => {
+      const { says, breaks, rests } = await openCode();
+      says('execution.started');
+      await settle();
+      await breaks();
+      await rests();
+      says('execution.started');
+      says('execution.succeeded');
+      await settle();
+      expect(heard().map(([name]) => name)).toEqual(['UserPromptSubmit', 'TurnError', 'UserPromptSubmit', 'TurnError']);
+      says('execution.started');
+      says('step.started');
+      says('execution.succeeded');
+      await settle();
+      expect(heard().at(-1)?.[0]).toBe('TurnComplete');
+    });
+
     it('takes no empty turn after a lost failure for its end', async () => {
-      const { says, breaks } = await openCode();
+      const { says, submit, breaks } = await openCode();
       says('execution.started');
       says('step.started');
       says('text.ended', { text: 'Now the tests.', assistantMessageID: 'msg_1' });
       await settle();
+      await submit('And this'); // while it works: 2.4.4 begins the empty turn for it
       await breaks(); // the failure
       says('execution.started');
       says('execution.succeeded');
