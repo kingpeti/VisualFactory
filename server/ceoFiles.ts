@@ -22,20 +22,27 @@ function answerEnd(buffer: Buffer, bytesRead: number): number {
   return end;
 }
 
+/** A path that Windows may look for on the network: \\server, with or without a share, and the kernel's own \??\ names. */
+const NETWORK = /^(?:[\\/]{2}|\\\?\?\\)/;
+
 /**
  * Whether a link on the way to `full` goes to a network share outside `folders` (Windows). It is found without following
  * it: looking at \\server\share signs in there, and a repository can hold such a link.
  */
 export async function leadsToShare(full: string, folders: string[], readlink = (link: string) => fs.readlink(link).catch(() => null), links = 0): Promise<boolean> {
   const { root } = path.win32.parse(full);
-  if (root.startsWith('\\\\') && !folders.some((folder) => contains(folder, full, 'win32'))) return true;
-  const names = full.slice(root.length).split('\\').filter(Boolean);
+  const isShare = root.length > 1; // \\server alone has the root \, and Node takes it for a folder of this drive
+  if (NETWORK.test(full) && !(isShare && folders.some((folder) => contains(folder, full, 'win32')))) return true;
+  const names = full.slice(root.length).split(/[\\/]/).filter(Boolean);
   let at = root;
   for (const [index, name] of names.entries()) {
     const folder = at;
     at = path.win32.join(folder, name);
     const target = await readlink(at);
-    if (target !== null) return links > 40 || leadsToShare(path.win32.resolve(folder, target, ...names.slice(index + 1)), folders, readlink, links + 1);
+    if (target === null) continue;
+    const rest = names.slice(index + 1);
+    const next = NETWORK.test(target) ? [target, ...rest].join('\\') : path.win32.resolve(folder, target, ...rest);
+    return links > 40 || leadsToShare(next, folders, readlink, links + 1);
   }
   return false;
 }
