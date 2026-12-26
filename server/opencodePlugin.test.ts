@@ -332,9 +332,38 @@ describe("the office's OpenCode plugin", () => {
     expect(heard().at(-1)).toEqual(report);
     says('execution.started');
     says('step.started');
+    idle();
     says('execution.succeeded');
     await settle();
     expect(heard().at(-1)?.[0]).toBe('TurnComplete');
+  });
+
+  it('takes a /compact long after an interruption for no part of it', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const { says, submit } = await openCode();
+    says('execution.started');
+    says('execution.interrupted', { reason: 'user' });
+    await settle();
+    await vi.advanceTimersByTimeAsync(1000);
+    says('execution.started');
+    says('execution.succeeded');
+    await settle();
+    expect(heard().map(([name]) => name)).toEqual(['UserPromptSubmit', 'Interrupt', 'UserPromptSubmit', 'TurnComplete']);
+    await submit('Go on'); // while another one runs
+    says('execution.started');
+    says('execution.succeeded');
+    await settle();
+    expect(heard().at(-1)?.[0]).toBe('TurnComplete');
+  });
+
+  it('still waits for a subagent after a turn that ended with no word on what is left', async () => {
+    const { says, idle } = await openCode(); // 2.4.4 with a queued message after Esc
+    idle({ kind: 'subagent', sessionID: SESSION });
+    says('execution.started');
+    says('step.started');
+    says('execution.succeeded');
+    await settle();
+    expect(heard().map(([name]) => name)).toEqual(['UserPromptSubmit', 'StepStarted']);
   });
 
   it('sends the prompt of a resumed session once, however often OpenCode sets the plugin up', async () => {
@@ -411,11 +440,23 @@ describe("the office's OpenCode plugin", () => {
       says('execution.succeeded'); // a /compact meanwhile
       await settle();
       expect(told).toHaveLength(2);
-      says('execution.started');
-      says('step.started');
+      says('execution.started'); // the subagent's result
       await settle();
       await breaks();
       await rests();
+      expect(heard().at(-1)).toEqual(['TurnError', 'the office missed how this turn ended']);
+    });
+
+    it('takes no empty turn after a lost failure for its end', async () => {
+      const { says, breaks } = await openCode();
+      says('execution.started');
+      says('step.started');
+      says('text.ended', { text: 'Now the tests.', assistantMessageID: 'msg_1' });
+      await settle();
+      await breaks(); // the failure
+      says('execution.started');
+      says('execution.succeeded');
+      await settle();
       expect(heard().at(-1)).toEqual(['TurnError', 'the office missed how this turn ended']);
     });
 

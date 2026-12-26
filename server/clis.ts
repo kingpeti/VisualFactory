@@ -829,6 +829,7 @@ process.stdin.on('end', async () => {
  */
 const OPENCODE_PLUGIN_SOURCE = String.raw`// cubefarm: tells the office what OpenCode's session does, and puts its prompts on the agent and model it was started for.
 const EVENTS = ['session.text.ended', 'session.step.started', 'session.execution.started', 'session.execution.succeeded', 'session.execution.failed', 'session.execution.interrupted'];
+const MISSED = { hook_event_name: 'TurnError', error: 'the office missed how this turn ended' };
 // OpenCode sets a plugin up again whenever this file or another plugin changes: what its process has done is kept apart,
 // maybe by an older version of this file, which didn't know all of it.
 const kept = (globalThis[Symbol.for('cubefarm.office')] ??= {});
@@ -857,6 +858,7 @@ export default {
       state.interrupted = true;
       ending = setTimeout(() => {
         state.interrupted = false;
+        state.broke = undefined;
         tell({ hook_event_name: 'Interrupt' });
       }, 1000);
     };
@@ -895,6 +897,7 @@ export default {
       if (event.sessionID !== sessionID) return;
       state.waiting = event.background.some((work) => work.kind !== 'shell');
       state.unfinished = event.background.some((work) => state.overdue.has(work.shellID));
+      if (state.turn) state.turn.idled = true;
     });
     const over = () => tell({ hook_event_name: 'TurnComplete', last_assistant_message: state.reply });
     const ended = (report) => {
@@ -910,7 +913,8 @@ export default {
       await ctx.session.wait({ sessionID }).catch(() => {});
       setTimeout(() => {
         if (state.turn !== turn || stop.signal.aborted) return;
-        ended(() => tell({ hook_event_name: 'TurnError', error: 'the office missed how this turn ended' }));
+        if (!turn.idled) state.waiting = state.unfinished = false; // what the turn before waited for
+        ended(() => tell(MISSED));
       }, 1000);
     };
 
@@ -928,14 +932,14 @@ export default {
             clearTimeout(state.late);
             state.first = true;
             state.stopped = false;
-            state.turn = {};
+            if (state.turn?.begun) state.broke = MISSED;
+            state.turn = { begun: true };
             tell({ hook_event_name: 'UserPromptSubmit' }); // one no prompt began, too: a subagent's result, say
           } else if (type === 'session.step.started') {
             // Something it left behind ended after the office was done with it (Esc, a server the office stopped): it
             // would work on with nobody following. Not known before the model is asked: /compact begins the same way.
             if (state.first) {
               state.broke = undefined;
-              state.waiting = state.unfinished = false; // the turn before's
               tell({ hook_event_name: 'StepStarted' }).then((answer) => {
                 if (answer.decision !== 'block') return;
                 state.stopped = true;
