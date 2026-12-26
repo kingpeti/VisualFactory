@@ -31,6 +31,8 @@ type Internals = {
   ensureCeo(interrupted: unknown[]): void;
   startCeoWork(): void;
   maybeHeartbeat(): void;
+  ceoIssues: { total: number };
+  fileIssue(issue: { floor: number; title: string; body: string }): Promise<string>;
   onQaFinished(agent: unknown, repo: unknown, result: SessionResult): Promise<void>;
   onFixFinished(agent: unknown, repo: unknown, result: SessionResult): Promise<void>;
   runFix(agent: unknown, repo: unknown, rec: unknown): Promise<void>;
@@ -178,6 +180,20 @@ describe("the CEO's coding agent", () => {
     }
     (await chat('Are you there?')).callbacks.finished(DONE);
     expect([dueAfter(0.5), dueAfter(1.5)]).toEqual([false, true]);
+  });
+
+  it('counts an issue in the job that filed it, though the next one has begun', async () => {
+    const { internals, backend, chat } = await office();
+    let answer = (_issue: number) => {};
+    vi.spyOn(backend, 'createIssue').mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    const first = await chat('File an issue.');
+    const firstIssues = internals.ceoIssues;
+    const filing = internals.fileIssue({ floor: 1, title: 'Add a dark mode', body: '' });
+    first.callbacks.finished({ ...DONE, ok: false });
+    await chat('Did you?');
+    answer(7);
+    await filing;
+    expect([firstIssues.total, internals.ceoIssues.total]).toEqual([1, 0]);
   });
 
   it('is what the prompt preview and the CEO’s own details go by', async () => {

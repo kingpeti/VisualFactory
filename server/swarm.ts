@@ -6195,12 +6195,13 @@ export class Swarm {
   private async fileIssue(x: { floor: number; title: string; body: string }) {
     const repo = this.floorRepo(x.floor);
     if (!this.ceoAsked) throw new Error(NOT_ASKED);
-    this.ceoIssues.check();
+    const jobIssues = this.ceoIssues; // GitHub may answer when the job is over and the next one counts its own
+    jobIssues.check();
     const title = String(x.title ?? '').trim().slice(0, 120);
     if (!title) throw new Error('An issue needs a title.');
     const body = `${String(x.body ?? '').trim()}\n\n---\n_Filed by ${this.ceo().name}, the cubefarm CEO._`;
     const n = await this.backend.createIssue(repo.fullName, title, body);
-    this.ceoIssues.record(repo.id);
+    jobIssues.record(repo.id);
     return `Filed #${n} on floor ${repo.floor}: ${title}.`;
   }
 

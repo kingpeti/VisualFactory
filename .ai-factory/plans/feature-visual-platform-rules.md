@@ -2149,7 +2149,7 @@ method or CEO tool; the demo CEO changes in Task 89.
   Gates: typecheck; `npx vitest run server/clis.test.ts server/cliRules.test.ts server/ceo.test.ts shared/models.test.ts
   client/src/ui/floorRows.test.ts`; full `npm test`; `npm run build`.
   Demo (4391): Real terminals; the CEO tab and the dashboard's CEO panel offer OpenCode; pick it and request a review: the
-  CEO terminal shows "OpenCode (demo)", office_company_status and office_save_notes lines, and <SWARM_HOME>/demo-ceo/NOTES.md
+  CEO terminal shows "OpenCode (demo)", company_status and save_notes lines, and <SWARM_HOME>/demo-ceo/NOTES.md
   exists; switch back to Claude Code: the next job starts fresh on Claude. Screenshots: CEO tab picker, dashboard CEO
   panel, CEO terminal.
   Manager gate (D15): from a throwaway clone (own SWARM_HOME, free port, scratch repo, real mode) with OpenCode 2.4.4+
