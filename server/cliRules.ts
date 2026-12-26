@@ -28,15 +28,16 @@ interface OpenCodePermission {
 export const opencodePermissions = (): OpenCodePermission[] => [{ action: 'question', resource: '*', effect: 'deny' }];
 
 /**
- * And for the CEO: the web and the office's tools. All else is denied unnamed, for OpenCode has many ways to act (edits,
+ * And for the CEO: web search and the office's tools. All else is denied unnamed, for OpenCode has many ways to act (edits,
  * shells, subagents, other sessions, publishing), more with each version, and the manager's own MCP servers come on top.
- * Reading too: OpenCode's tools take a git repository around the office's home for the CEO's folder, and touch a network
+ * Its webfetch too: it asks any address from this computer, the office's own and the local network's included. And its
+ * reading: those tools take a git repository around the office's home for the CEO's folder, and touch a network
  * path (\\server\share, where Windows signs in) before they ask. The office's tools are named one by one: `office_*`
  * would take in a server that the manager calls office_mail.
  */
 export const opencodeCeoPermissions = (officeTools: string[]): OpenCodePermission[] => [
   { action: '*', resource: '*', effect: 'deny' },
-  ...['webfetch', 'websearch', ...officeTools.map((tool) => officeToolName('opencode', tool))].map((action) => ({ action, resource: '*', effect: 'allow' as const })),
+  ...['websearch', ...officeTools.map((tool) => officeToolName('opencode', tool))].map((action) => ({ action, resource: '*', effect: 'allow' as const })),
 ];
 
 /** Claude Code's file tools, with the input that names the file. */

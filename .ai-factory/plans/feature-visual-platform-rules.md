@@ -2163,7 +2163,7 @@ method or CEO tool; the demo CEO changes in Task 89.
   issues. No AI attribution (D37). Tick Tasks 86-91.
 
 As built (2026-12-26), where it differs from the tasks above (measured on OpenCode 2.4.4 and 2.6.7, on Windows):
-- Everything is denied but `webfetch`, `websearch` and the office's tools, instead of a list of denies: OpenCode has more ways to act than shell, edits and subagents (Code Mode, other sessions, automations,
+- Everything is denied but `websearch` and the office's tools, instead of a list of denies: OpenCode has more ways to act than shell, edits and subagents (Code Mode, other sessions, automations,
   publishing artifacts), and gets new ones. That also takes the tools of the manager's own MCP servers from the CEO, as on
   the other two CLIs, so this residual is gone; the servers still start.
 - The office's tools are allowed by name (`OfficeTools.names`): `office_*` would let in a server called `office_mail`.
@@ -2171,6 +2171,8 @@ As built (2026-12-26), where it differs from the tasks above (measured on OpenCo
   `grep`. Those take a git repository around the office's home (a home folder kept in git, say) for the CEO's folder,
   follow a link out of a clone, and touch a network path before they ask: on Windows that signs in there. The cost: no
   search across a clone.
+- No `webfetch` either: it asks any address from this computer, the office's own and the local network's included, and
+  could carry off what the CEO read. The cost: the CEO can't open a page that a brief links to.
 - A CEO whose OpenCode doesn't take the task within a minute (no model, nobody signed in) ends with that reason. Agents
   have the watchdog; the CEO's later work would have waited for ever.
 - The demo keeps the office tools' `mcp__office__` names, which the signs' icons go by (`shared/activity.ts`).
