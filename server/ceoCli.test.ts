@@ -22,7 +22,7 @@ interface Agent {
 }
 
 type Internals = {
-  state: { agents: Agent[]; repos: { id: string }[]; qa: object[]; ceo: { queue: object[]; lastFingerprint: string | null } };
+  state: { agents: Agent[]; repos: { id: string }[]; qa: object[]; ceo: { queue: object[]; lastReviewAt: number | null } };
   repoRt: Map<string, { cloneStatus: string }>;
   agentRt: Map<string, { log: LogEntry[]; session: unknown; qaResume?: object; terminal: { outputAt: number } | null }>;
   activity: Map<string, number>;
@@ -30,6 +30,7 @@ type Internals = {
   schedule(): void;
   ensureCeo(interrupted: unknown[]): void;
   startCeoWork(): void;
+  maybeHeartbeat(): void;
   onQaFinished(agent: unknown, repo: unknown, result: SessionResult): Promise<void>;
   onFixFinished(agent: unknown, repo: unknown, result: SessionResult): Promise<void>;
   runFix(agent: unknown, repo: unknown, rec: unknown): Promise<void>;
@@ -142,15 +143,17 @@ describe("the CEO's coding agent", () => {
 
   it('reviews the company again when a review failed, though nothing changed', async () => {
     const { swarm, internals, started } = await office();
-    internals.state.ceo.queue = []; // the floor's onboarding
+    const { ceo } = internals.state;
+    ceo.queue = []; // the floor's onboarding
     for (const ok of [true, false]) {
       const review = await started(() => {
         swarm.requestReview();
         internals.startCeoWork(); // the stubbed schedule's part
       });
-      expect(internals.state.ceo.lastFingerprint).not.toBeNull();
       review.callbacks.finished({ ...DONE, ok });
-      expect(internals.state.ceo.lastFingerprint !== null).toBe(ok);
+      ceo.lastReviewAt = 0; // a while later
+      internals.maybeHeartbeat();
+      expect(ceo.queue).toHaveLength(ok ? 0 : 1);
     }
   });
 
