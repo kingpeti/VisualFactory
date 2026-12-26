@@ -40,16 +40,16 @@ Demo mode fakes GitHub and the agents, so it costs nothing and changes nothing.
 
 ## Coding agents
 
-Every agent, the CEO included, is the actual coding-agent CLI in a terminal on your machine. Open someone's desk to watch their terminal live, click it to type to them, or press `Esc` in it to interrupt. They load your setup the way your own terminal sessions do: your settings, `CLAUDE.md` or `AGENTS.md`, skills, plugins and MCP servers. (The CEO is read-only: it works with the office's own tools instead of your MCP servers, and on Codex without your plugins.)
+Every agent, the CEO included, is the actual coding-agent CLI in a terminal on your machine. Open someone's desk to watch their terminal live, click it to type to them, or press `Esc` in it to interrupt. They load your setup the way your own terminal sessions do: your settings, `CLAUDE.md` or `AGENTS.md`, skills, plugins and MCP servers. (The CEO is read-only: it works with the office's own tools instead of your MCP servers, on Codex without your plugins and on OpenCode without your skills.)
 
 | | Claude Code | Codex | OpenCode |
 | --- | --- | --- | --- |
 | Install | comes with cubefarm: `npx cubefarm login` | your own, signed in | your own, signed in: OpenCode 2, 2.4.4 or later (`npm install -g @opencode/cli`) |
 | What the office sees | every step, plus cost and usage | every step | each finished turn |
 | Status | the default | experimental | experimental |
-| Runs the CEO | yes, the default | yes: pick it on the CEO tab | not yet |
+| Runs the CEO | yes, the default | yes: pick it on the CEO tab | yes: pick it on the CEO tab |
 
-- **Name a model for OpenCode agents**, as `provider/model` (e.g. `anthropic/claude-opus-5-5`; a bare Claude name like `claude-opus-5-5` counts as none). Without one OpenCode uses its own default, such as the model you used last. The free models it hosts itself are switched off then, so your code doesn't go to one nobody chose: to use one, name it.
+- **Name a model for OpenCode agents**, as `provider/model` (e.g. `anthropic/claude-opus-5-5`; a bare name like `claude-opus-5-5` or `gpt-5.5` counts as none). Without one OpenCode uses its own default, such as the model you used last. The free models it hosts itself are switched off then, so your code doesn't go to one nobody chose: to use one, name it.
 - **OpenCode 1 and 2** are two npm packages with the same command, so remove the first one: `npm uninstall -g opencode-ai`, then `npm install -g @opencode/cli`, and restart the office. It needs `opencode` on its `PATH`: the one inside OpenCode's desktop app isn't, and with a Node version manager such as fnm a global install belongs to one Node version.
 - **One for everyone, or one each.** The manager's console → Settings sets the default coding agent, its model and the reasoning effort (out of the box: Claude Code with Claude Opus 5.5 at medium effort). An agent's ⚙️ Setup, the Team tab, or a new agent's chair in the lobby changes them for one agent. One subscription is all you need; mixing them (say, Codex agents testing what Claude Code agents wrote) is up to you.
 - **Local models.** Codex and OpenCode agents can run a model on your own computer instead of a subscription: give them a model named after its server, `ollama/qwen3-coder`, `lmstudio/<model>`, `llamacpp/<model>` or `omlx/<model>` (see [Local models](docs/agents.md#local-models)).

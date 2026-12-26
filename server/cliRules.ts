@@ -11,11 +11,38 @@ import { versionAtLeast } from './versions.ts';
 // The office rules (officeRules.ts) in a CLI's own terms: its tool calls as ToolCalls, the verdict as its hook's answer,
 // and static rules in its settings as a backstop. Claude Code and Codex so far: OpenCode still gets every call approved.
 
+/** The office's MCP server in OpenCode, whose tools are `<server>_<tool>`: a name that none of the manager's own servers has. */
+export const OPENCODE_OFFICE = 'cubefarm';
+
+/** What a CLI calls one of the CEO's office tools. */
+export const officeToolName = (cli: AgentCli, tool: string): string => (cli === 'opencode' ? `${OPENCODE_OFFICE}_${tool}` : `mcp__office__${tool}`);
+
+/** OpenCode's: the last rule that fits a call decides. */
+interface OpenCodePermission {
+  action: string;
+  resource: string;
+  effect: 'allow' | 'deny';
+}
+
 /**
- * OpenCode's permission rules for the office's sessions. `--auto` approves what isn't denied; a question would wait for
- * somebody to answer it. The office's own rules don't reach OpenCode yet.
+ * OpenCode's permission rules for the agents. `--auto` approves what isn't denied; a question would wait for somebody
+ * to answer it. The office's own rules don't reach OpenCode yet.
  */
-export const opencodePermissions = (): { action: string; resource: string; effect: 'allow' | 'deny' | 'ask' }[] => [{ action: 'question', resource: '*', effect: 'deny' }];
+export const opencodePermissions = (): OpenCodePermission[] => [{ action: 'question', resource: '*', effect: 'deny' }];
+
+/**
+ * And for the CEO: the office's tools. All else is denied unnamed, for OpenCode has many ways to act (edits,
+ * shells, subagents, other sessions, publishing), more with each version, and the manager's own MCP servers come on top.
+ * Its webfetch too: it asks any address from this computer, the office's own and the local network's included. Its
+ * websearch: until the manager has chosen a provider in OpenCode, it asks for one and waits for the answer. And its
+ * reading: those tools take a git repository around the office's home for the CEO's folder, and touch a network
+ * path (\\server\share, where Windows signs in) before they ask. The office's tools are named one by one: `cubefarm_*`
+ * would take in a server that the manager calls cubefarm_mail.
+ */
+export const opencodeCeoPermissions = (officeTools: string[]): OpenCodePermission[] => [
+  { action: '*', resource: '*', effect: 'deny' },
+  ...officeTools.map((tool) => ({ action: officeToolName('opencode', tool), resource: '*', effect: 'allow' as const })),
+];
 
 /** Claude Code's file tools, with the input that names the file. */
 const WRITE_TOOLS = new Map([

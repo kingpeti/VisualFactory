@@ -9,7 +9,7 @@ import { PreviewPill, PreviewSettings } from './AppViewer';
 import { agentsOnRepo, pendingRequests, useStore, type Agent } from '../store';
 import { CEO_ID, DEFAULT_MAX_AGENTS, FLOOR_SEATS, type AgentCli, type EffortLevel, type OfficeUpdateView, type RepoView, type UpstreamDrift } from '../../../shared/types';
 import { messageProblem } from '../../../shared/message';
-import { CLAUDE_MODELS, modelSuggestions } from '../../../shared/models';
+import { CLAUDE_MODELS, effectiveModel, modelSuggestions } from '../../../shared/models';
 import { CliSelect, cliName, EFFORTS, EffortSelect, LookSelect, ModelInput, NameInput, PromptPreview } from './AgentSettings';
 import { canPostpone, canUpdateNow, drainDeadline, officeUpdateText } from '../officeUpdate';
 import { confirmDialog } from './Confirm';
@@ -775,6 +775,21 @@ export function IssuesTab({ initialRepo }: { initialRepo?: string }) {
 
 // ---------- settings ----------
 
+/** Under the default model: that the default coding agent doesn't take it, and what runs instead. */
+function UnusedDefaultModel({ cli }: { cli: AgentCli }) {
+  const settings = useStore((state) => state.settings);
+  const clis = useStore((state) => state.clis);
+  const { defaultModel } = settings;
+  const runs = effectiveModel('', cli, settings, CLAUDE_MODELS[0]);
+  if (!defaultModel || runs === defaultModel) return null;
+  return (
+    <p className="muted small">
+      ⚠️ {cliName(clis, cli)} doesn't take the model “{defaultModel}”: its agents run {runs || 'its own default'} instead.
+      {cli === 'opencode' && ' Name it as provider/model, like openai/gpt-5.5.'}
+    </p>
+  );
+}
+
 /** The two settings cards (agents, CEO, runtime, company, environment). tour: the 3D tutorial's "Replay the tour". */
 export function SettingsCards({ tour = false }: { tour?: boolean }) {
   const settings = useStore((s) => s.settings);
@@ -815,6 +830,7 @@ export function SettingsCards({ tour = false }: { tour?: boolean }) {
           ))}
         </datalist>
       </label>
+      <UnusedDefaultModel cli={defaultCli} />
       <label className="field">
         <span>Default effort</span>
         <select value={settings.defaultEffort} onChange={(e) => set({ defaultEffort: e.target.value as EffortLevel })}>
@@ -827,7 +843,7 @@ export function SettingsCards({ tour = false }: { tour?: boolean }) {
       </label>
       <p className="muted small">
         {terminal
-          ? 'Each agent can use their own coding agent, model and effort (Team tab); the CEO runs Claude Code or Codex (CEO tab). On this computer the office sees and checks every step of Claude Code and Codex. Codex and OpenCode are experimental: of OpenCode the office sees the task rather than each step. They can also run a model on this computer: name it ollama/…, lmstudio/…, llamacpp/… or omlx/….'
+          ? 'Each agent can use their own coding agent, model and effort (Team tab), and so can the CEO (CEO tab). On this computer the office sees and checks every step of Claude Code and Codex. Codex and OpenCode are experimental: of OpenCode the office sees the task rather than each step, and the effort is not passed on to it yet. They can also run a model on this computer: name it ollama/…, lmstudio/…, llamacpp/… or omlx/….'
           : 'The Agent SDK runs Claude Code. Each agent can use their own model and effort (Team tab).'}
       </p>
       <label className="field">

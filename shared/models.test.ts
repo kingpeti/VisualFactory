@@ -32,6 +32,15 @@ describe('effectiveModel', () => {
     expect(effectiveModel('ollama/', 'codex', claudeOffice, 'claude-opus-5-5')).toBe('');
   });
 
+  it("keeps Codex's bare names and half a name away from OpenCode", () => {
+    const openCodeOffice = { defaultCli: 'opencode' as const, defaultModel: 'openai/gpt-5.5' };
+    for (const model of ['gpt-5.5', 'ollama/', '/gpt-5.5', '/']) expect([model, effectiveModel(model, 'opencode', openCodeOffice, 'claude-opus-5-5')]).toEqual([model, 'openai/gpt-5.5']);
+    expect(effectiveModel('openai/gpt-5.5#high', 'opencode', claudeOffice, 'claude-opus-5-5')).toBe('openai/gpt-5.5#high');
+    expect(effectiveModel('gpt-5.5', 'opencode', claudeOffice, 'claude-opus-5-5')).toBe('');
+    expect(effectiveModel('', 'opencode', { defaultCli: 'opencode', defaultModel: 'gpt-5.5' }, 'claude-opus-5-5')).toBe('');
+    for (const model of modelSuggestions('opencode')) expect(effectiveModel(model, 'opencode', claudeOffice, 'claude-opus-5-5')).toBe(model);
+  });
+
   it("gives Codex a local server's model", () => {
     for (const model of ['ollama/gpt-oss:20b', 'lmstudio/openai/gpt-oss-20b', 'llamacpp/m', 'llama.cpp/m', 'omlx/m']) {
       expect(effectiveModel(model, 'codex', claudeOffice, 'claude-opus-5-5')).toBe(model);
@@ -53,9 +62,9 @@ describe('effectiveModel', () => {
 });
 
 describe('the CEO', () => {
-  it("runs their own pick, never the office's default, and only what the CEO can run", () => {
-    expect(ceoCliOf('codex')).toBe('codex');
-    for (const cli of ['', 'claude', 'opencode'] as const) expect(ceoCliOf(cli)).toBe('claude');
+  it("runs their own pick, never the office's default", () => {
+    for (const cli of ['claude', 'codex', 'opencode'] as const) expect(ceoCliOf(cli)).toBe(cli);
+    expect(ceoCliOf('')).toBe('claude');
   });
 
   it("never falls back to the agents' default model on Claude Code", () => {
@@ -68,6 +77,15 @@ describe('the CEO', () => {
     expect(ceoModel('claude-opus-5-5', 'codex', claudeOffice, 'claude-opus-5-5')).toBe('');
     expect(ceoModel('claude-opus-5-5', 'codex', codexOffice, 'claude-opus-5-5')).toBe('gpt-5.5-codex');
     expect(ceoModel('ollama/gpt-oss:20b', 'codex', claudeOffice, 'claude-opus-5-5')).toBe('ollama/gpt-oss:20b');
+  });
+
+  it("gives OpenCode its own kind of name, not one left over from Codex", () => {
+    const openCodeOffice = { defaultCli: 'opencode', defaultModel: 'openai/gpt-5.5' } as const;
+    for (const left of ['gpt-5.5', 'claude-opus-5-5']) {
+      expect(ceoModel(left, 'opencode', claudeOffice, 'claude-opus-5-5')).toBe('');
+      expect(ceoModel(left, 'opencode', openCodeOffice, 'claude-opus-5-5')).toBe('openai/gpt-5.5');
+    }
+    expect(ceoModel('anthropic/claude-opus-5-5', 'opencode', claudeOffice, 'claude-opus-5-5')).toBe('anthropic/claude-opus-5-5');
   });
 });
 

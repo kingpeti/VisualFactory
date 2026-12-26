@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { officeReader, READ_BYTES } from './ceoFiles.ts';
+import { leadsToShare, officeReader, READ_BYTES } from './ceoFiles.ts';
 
 const OUTSIDE = "That path is outside the floors' clones and your folder.";
 
@@ -52,6 +52,18 @@ describe('officeReader', () => {
     await expect(files.list(link)).rejects.toThrow(OUTSIDE);
     expect(await files.read(path.join(link, 'clones', 'app', 'README.md'))).toBe('# App\nHello'); // leads back inside
     fs.unlinkSync(link);
+  });
+
+  it('sees a link to a network share before it follows it', async () => {
+    const links: Record<string, string> = { 'C:\\clones\\app\\docs': '\\\\elsewhere\\share', 'C:\\clones\\app\\deep\\a': '..\\b', 'C:\\clones\\app\\b': 'C:\\clones\\app\\docs', 'C:\\clones\\app\\loop': 'loop', 'C:\\clones\\app\\src2': 'src', 'C:\\clones\\app\\own': '\\\\nas\\office\\ceo', '\\\\nas\\office\\ceo\\out': '\\\\elsewhere\\share' };
+    Object.assign(links, { 'C:\\clones\\app\\server': '\\\\elsewhere', 'C:\\clones\\app\\slashes': '//elsewhere/share', 'C:\\clones\\app\\kernel': '\\??\\UNC\\elsewhere\\share', 'C:\\clones\\app\\up': '\\\\nas\\office\\ceo\\..\\other' });
+    Object.assign(links, { 'C:\\clones\\app\\stream': 'docs::$REPARSE_POINT/a.md', 'C:\\clones\\app\\odd': 'b\uFFFD/a.md' });
+    const looked: string[] = [];
+    const leads = (file: string) => leadsToShare(file, ['C:\\clones\\app', '\\\\nas\\office\\ceo'], async (link) => (looked.push(link), links[link] ?? null));
+    for (const file of ['docs', 'docs\\a.md', 'deep\\a\\a.md', 'loop\\a.md', 'own\\out\\a.md', 'server', 'server\\share\\a.md', 'slashes\\a.md', 'kernel\\a.md', 'up\\a.md', 'docs::$BITMAP\\a.md', 'docs:x', 'stream', 'odd']) expect([file, await leads(`C:\\clones\\app\\${file}`)]).toEqual([file, true]);
+    for (const file of ['README.md', 'src2\\index.ts', 'own\\NOTES.md']) expect([file, await leads(`C:\\clones\\app\\${file}`)]).toEqual([file, false]);
+    expect(await leadsToShare('\\\\one', [path.win32.resolve('\\one')])).toBe(true); // which Node reads as that folder
+    expect(looked.filter((link) => link.startsWith('\\\\elsewhere'))).toEqual([]);
   });
 
   it('reads through a link to a whole clone', async () => {

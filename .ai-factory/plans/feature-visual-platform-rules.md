@@ -2083,7 +2083,7 @@ Reuses PR 14's LaunchContext.office {url}|null (already set for every local CEO,
 per-CLI ceoSystemPrompt and CEO picker, and PR 16's opencodePermissions seam. Anchors are main 100d7df. No new Backend
 method or CEO tool; the demo CEO changes in Task 89.
 
-- [ ] Task 86: Office tools and read-only rules for an OpenCode CEO. (depends on PR 16) (#21)
+- [x] Task 86: Office tools and read-only rules for an OpenCode CEO. (depends on PR 16) (#21)
   Files: `server/clis.ts`, `server/cliRules.ts`, `server/clis.test.ts`, `server/cliRules.test.ts` (edit).
   - launchArgs 'opencode': with ctx.office add `mcp.servers.office = { type: 'remote', url: ctx.office.url, oauth: false,
     codemode: false, protocol: 'legacy' }` beside playwright (oauth off: the token in the URL is the credential; legacy:
@@ -2098,7 +2098,7 @@ method or CEO tool; the demo CEO changes in Task 89.
   the office_* allow last; agent rules still only the question deny.
   Logging: none (pure).
 
-- [ ] Task 87: The CEO prompt with OpenCode's tool names. (depends on 86) (#21)
+- [x] Task 87: The CEO prompt with OpenCode's tool names. (depends on 86) (#21)
   Files: `server/ceo.ts`, `server/ceo.test.ts` (edit).
   `officeToolName(cli: AgentCli, tool: string): string`: `office_<tool>` for opencode (OpenCode names MCP tools
   <server>_<tool>), `mcp__office__<tool>` otherwise. ceoSystemPrompt (cli parameter from PR 14; tool names at :272-275 on
@@ -2108,7 +2108,7 @@ method or CEO tool; the demo CEO changes in Task 89.
   Grep"; Claude and Codex prompts still pass PR 14's expectations; officeToolName table.
   Logging: none.
 
-- [ ] Task 88: Let the manager pick OpenCode for the CEO. (depends on 86) (#21)
+- [x] Task 88: Let the manager pick OpenCode for the CEO. (depends on 86) (#21)
   Files: `server/swarm.ts`, `server/clis.ts`, `server/clis.test.ts`, `shared/types.ts`, `shared/models.test.ts`,
   `client/src/ui/floorRows.test.ts` (edit).
   - shared/types.ts: `CEO_CLIS: readonly AgentCli[] = ['claude', 'codex', 'opencode']` (PR 14 left it at two). Every PR 14
@@ -2128,7 +2128,7 @@ method or CEO tool; the demo CEO changes in Task 89.
   `ceoModel('anthropic/claude-opus-5-5', 'opencode', claudeOffice, 'claude-opus-5-5')` keeps the id.
   Logging: PR 14's `debugLog('ceo', 'coding agent changed', { from, to })`.
 
-- [ ] Task 89: Picker, copy and demo CEO. (depends on 87, 88) (#21)
+- [x] Task 89: Picker, copy and demo CEO. (depends on 87, 88) (#21)
   Files: `client/src/ui/consoleSections.tsx`, `shared/types.ts`, `server/demo.ts` (edit).
   The CEO CliSelect (`only={CEO_CLIS}`, PR 14) offers OpenCode through Task 88 and stays disabled with PR 13's reason when it
   has a problem; no edit to AgentSettings.tsx. Settings copy (consoleSections.tsx:824 as PR 14 left it): the CEO runs
@@ -2137,7 +2137,7 @@ method or CEO tool; the demo CEO changes in Task 89.
   CLI (PR 14); OpenCode's fake reads stay "Read" lines like Claude's.
   Tests: officeToolName covers the naming; the demo path is checked in Task 91. Logging: none.
 
-- [ ] Task 90: Docs. (depends on 86-89) (#21)
+- [x] Task 90: Docs. (depends on 86-89) (#21)
   README :20 and the table's Status row (as PR 14 left them): the CEO runs any of the three. docs/agents.md, PR 14's CEO
   paragraph: OpenCode too, read-only through its agent permissions, notes through office_save_notes. how-it-works one
   sentence (D29): an OpenCode CEO gets the office tools as office_<tool> through mcp.servers.office; shell, edits,
@@ -2145,11 +2145,11 @@ method or CEO tool; the demo CEO changes in Task 89.
   line (:78): the office MCP also reaches an OpenCode CEO. docs/fork.md ledger row (droidsembly 8adf85b's
   mcp.servers.office as reference, hand port).
 
-- [ ] Task 91: Verify and open the PR. (depends on 86-90)
+- [x] Task 91: Verify and open the PR. (depends on 86-90)
   Gates: typecheck; `npx vitest run server/clis.test.ts server/cliRules.test.ts server/ceo.test.ts shared/models.test.ts
   client/src/ui/floorRows.test.ts`; full `npm test`; `npm run build`.
   Demo (4391): Real terminals; the CEO tab and the dashboard's CEO panel offer OpenCode; pick it and request a review: the
-  CEO terminal shows "OpenCode (demo)", office_company_status and office_save_notes lines, and <SWARM_HOME>/demo-ceo/NOTES.md
+  CEO terminal shows "OpenCode (demo)", company_status and save_notes lines, and <SWARM_HOME>/demo-ceo/NOTES.md
   exists; switch back to Claude Code: the next job starts fresh on Claude. Screenshots: CEO tab picker, dashboard CEO
   panel, CEO terminal.
   Manager gate (D15): from a throwaway clone (own SWARM_HOME, free port, scratch repo, real mode) with OpenCode 2.4.4+
@@ -2161,6 +2161,39 @@ method or CEO tool; the demo CEO changes in Task 89.
   servers load for the CEO, with no --strict-mcp-config equivalent, and PR 18 keeps this CEO list as it is, so a GitHub
   MCP among them is not denied by name; read can return .env files from clones, as Claude's Read can); no follow-up
   issues. No AI attribution (D37). Tick Tasks 86-91.
+
+As built (2026-12-26), where it differs from the tasks above (measured on OpenCode 2.4.4 and 2.6.7, on Windows):
+- Everything is denied but the office's tools, instead of a list of denies: OpenCode has more ways to act than shell, edits and subagents (Code Mode, other sessions, automations,
+  publishing artifacts), and gets new ones. That also takes the tools of the manager's own MCP servers from the CEO, as on
+  the other two CLIs, so this residual is gone; the servers still start.
+- No `websearch` either: until somebody has chosen a provider in OpenCode, it opens a form and waits, and the CEO with it.
+  A plugin can cancel that form in 2.6.7 (`ctx.session.form`), not in 2.4.4, and can't see whether one was chosen. The
+  agents of #111 have the same form.
+- The office's server is `mcp.servers.cubefarm`, so its tools are `cubefarm_<tool>`: a manager may well have a server
+  called `office`. They are allowed by name (`OfficeTools.names`), since `cubefarm_*` would let in others.
+- The CEO reads with the office's `list_directory` and `read_file`, as on Codex, not with OpenCode's `read`, `glob` and
+  `grep`. Those take a git repository around the office's home (a home folder kept in git, say) for the CEO's folder,
+  follow a link out of a clone, and touch a network path before they ask: on Windows that signs in there. The cost: no
+  search across a clone.
+- No `webfetch` either: it asks any address from this computer, the office's own and the local network's included, and
+  could carry off what the CEO read. The cost: the CEO can't open a page that a brief links to.
+- A CEO whose OpenCode doesn't take the task within a minute (no model, nobody signed in) ends with that reason. Agents
+  have the watchdog; the CEO's later work would have waited for ever. A message sent before then goes to their next
+  session, and a review that failed is due again though nothing changed (on every coding agent). Each failure in
+  a row doubles the interval, counted from the start of the last review, up to 16 times.
+- The demo keeps the office tools' `mcp__office__` names, which the signs' icons go by (`shared/activity.ts`).
+- A bare name counts as none on OpenCode, for agents too (#111 refused it at the start): every other name left over from
+  another coding agent was dropped already. The model field shows what will run, for agents as for the CEO.
+- `tool_output` is raised to 100,000 lines or 100 KB for the CEO: OpenCode cuts an answer at 2,000 lines or 50 KB unless
+  told otherwise, and puts the whole in a file that the CEO may not read.
+- `read_file` and `list_directory` see a link to a network share before they follow it (`leadsToShare`), for Codex too.
+- Task 91's gate, 2026-12-26, Windows, OpenCode 2.6.7 with Claude Sonnet 5.6 ($0.41): a review with notes and a floor
+  profile; no tool for a shell command, a file edit, a web page or a subagent; two files outside the clones refused;
+  a message of 10,663 characters read from its task file; a message sent in the middle of a turn; a stop; a job done
+  again after the office was killed. 2.4.4 ran with the stand-in model only.
+- `CEO_CLIS` is gone, with the picker's `only`: the CEO can run every CLI.
+- A manager's own OpenCode with a shared server doesn't pick up the CEO's or an agent's session that is at work or was
+  stopped (tried): it doesn't know the agent `cubefarm`, or finds the port taken.
 
 ### Phase 18: Office rules on OpenCode 2 agents (M2, PR 18)
 PR: `feat(clis): enforce office rules on OpenCode 2 agents`. Closes #22. Branch `feature/visual-opencode-rules`.

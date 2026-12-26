@@ -32,8 +32,8 @@ describe('agentLabel', () => {
 describe('workerCli', () => {
   it("is the CEO's own pick in Real terminals, whatever the office's default", () => {
     const office = { runtime: 'terminal', defaultCli: 'codex' } as const;
-    expect(workerCli(agent({ role: 'ceo', cli: 'codex' }), terminals)).toBe('codex');
-    for (const cli of ['', 'opencode'] as const) expect(workerCli(agent({ role: 'ceo', cli }), office)).toBe('claude');
+    for (const cli of ['codex', 'opencode'] as const) expect(workerCli(agent({ role: 'ceo', cli }), terminals)).toBe(cli);
+    expect(workerCli(agent({ role: 'ceo', cli: '' }), office)).toBe('claude');
     expect(workerCli(agent({}), office)).toBe('codex');
     expect(workerCli(agent({ role: 'ceo', cli: 'codex' }), { ...office, runtime: 'sdk' })).toBe('claude');
   });

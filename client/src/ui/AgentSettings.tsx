@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useId, useState, type CSSProperties, type ReactNode } from 'react';
 import { api } from '../api';
 import { isBusy, useStore, type Agent } from '../store';
-import { CEO_CLIS, type AgentCli, type AgentPromptView, type CliView, type CloudMachineState, type EffortLevel, type MachineHost } from '../../../shared/types';
+import type { AgentCli, AgentPromptView, CliView, CloudMachineState, EffortLevel, MachineHost } from '../../../shared/types';
 import { ceoCliOf, ceoModel, CLAUDE_MODELS, effectiveModel, modelSuggestions } from '../../../shared/models';
 import { CliOptions, defaultChoice } from './cliChoice';
 import { workerCli } from './floorRows';
@@ -53,7 +53,7 @@ export function CliSelect({ agent, id, style }: FieldProps) {
   return (
     <select id={id} value={ceo ? ceoCliOf(agent.cli) : agent.cli} title={ceo ? "The CEO's coding agent" : 'Their coding agent'} aria-label={id ? undefined : 'Coding agent'} style={style} onChange={(event) => void save(agent.id, { cli: event.target.value as AgentCli | '' })}>
       {!ceo && <option value="">{defaultChoice(clis, settings.defaultCli)}</option>}
-      <CliOptions clis={clis} only={ceo ? CEO_CLIS : undefined} />
+      <CliOptions clis={clis} />
     </select>
   );
 }
@@ -98,8 +98,9 @@ export function ModelInput({ agent, id, className = 'inline', style }: FieldProp
   const settings = useStore((s) => s.settings);
   const listId = useId();
   const cli = workerCli(agent, settings);
-  // The CEO starts with a Claude model of their own, which Codex never gets: the field shows what will run.
-  const shown = agent.role === 'ceo' && ceoModel(agent.model, cli, settings, CLAUDE_MODELS[0]) !== agent.model ? '' : agent.model;
+  const runs = (own: string) => (agent.role === 'ceo' ? ceoModel : effectiveModel)(own, cli, settings, CLAUDE_MODELS[0]);
+  // A name left over from another coding agent isn't used: the field shows what will run.
+  const shown = runs(agent.model) === agent.model ? agent.model : '';
   return (
     <>
       <input
@@ -109,7 +110,7 @@ export function ModelInput({ agent, id, className = 'inline', style }: FieldProp
         style={style}
         list={listId}
         defaultValue={shown}
-        placeholder={(agent.role === 'ceo' ? ceoModel : effectiveModel)('', cli, settings, CLAUDE_MODELS[0]) || 'agent default'}
+        placeholder={runs('') || 'agent default'}
         title={agent.role === 'ceo' ? "The CEO's model" : "Their model ('' = the default for their coding agent)"}
         aria-label={id ? undefined : 'Model'}
         onBlur={(event) => {

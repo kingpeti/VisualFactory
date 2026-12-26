@@ -4,7 +4,8 @@ import { debugLog } from './log.ts';
 import { contains } from './officeRules.ts';
 
 // The CEO's own way to read files (list_directory and read_file), for a coding agent that reads only through a shell
-// (Codex), which the CEO doesn't have. Only what is in one of `roots` is shown: the floors' clones and the CEO's folder.
+// (Codex), which the CEO doesn't have, or whose own reading can't be kept to the clones and is denied (OpenCode). Only
+// what is in one of `roots` is shown: the floors' clones and the CEO's folder.
 
 /** One answer's most bytes: well within what the coding agents take from a tool (codexCeoArgs), whatever the language. */
 export const READ_BYTES = 32 * 1024;
@@ -21,6 +22,33 @@ function answerEnd(buffer: Buffer, bytesRead: number): number {
   return end;
 }
 
+/** A path that Windows may look for on the network: \\server, with or without a share, and the kernel's own \??\ names. */
+const NETWORK = /^(?:[\\/]{2}|\\\?\?\\)/;
+
+/**
+ * Whether a link on the way to `full` goes to a network share outside `folders` (Windows). It is found without following
+ * it: looking at \\server\share signs in there, and a repository can hold such a link.
+ */
+export async function leadsToShare(full: string, folders: string[], readlink = (link: string) => fs.readlink(link).catch(() => null), links = 0): Promise<boolean> {
+  const { root } = path.win32.parse(full);
+  const isShare = root.length > 1; // \\server alone has the root \, and Node takes it for a folder of this drive
+  if (NETWORK.test(full) && !(isShare && folders.some((folder) => contains(folder, full, 'win32')))) return true;
+  const names = full.slice(root.length).split(/[\\/]/).filter(Boolean);
+  // Links that readlink can't find but Windows follows: docs::$BITMAP is docs, and \uFFFD stands for what Node can't spell.
+  if (names.some((name) => /[:\uFFFD]/.test(name))) return true;
+  let at = root;
+  for (const [index, name] of names.entries()) {
+    const folder = at;
+    at = path.win32.join(folder, name);
+    const target = await readlink(at);
+    if (target === null) continue;
+    const rest = names.slice(index + 1);
+    const next = NETWORK.test(target) ? [target, ...rest].join('\\') : path.win32.resolve(folder, target, ...rest);
+    return links > 40 || leadsToShare(next, folders, readlink, links + 1);
+  }
+  return false;
+}
+
 export interface OfficeReader {
   list(target: string): Promise<string>;
   read(target: string, offset?: number): Promise<string>;
@@ -34,7 +62,8 @@ export function officeReader(roots: () => string[]): OfficeReader {
     const real = (await Promise.all(named.map((root) => fs.realpath(root).catch(() => null)))).filter((root) => root !== null);
     const full = path.resolve(named[0], target);
     // The path as asked for, before it is looked up: on Windows, asking for \\server\share signs in there.
-    if (!inside(full, [...named, ...real])) throw new Error(OUTSIDE);
+    const folders = [...named, ...real];
+    if (!inside(full, folders) || (process.platform === 'win32' && (await leadsToShare(full, folders)))) throw new Error(OUTSIDE);
     const file = await fs.realpath(full).catch(() => null);
     if (file === null) throw new Error(`No such file or folder: ${target}.`);
     if (!inside(file, real)) throw new Error(OUTSIDE);

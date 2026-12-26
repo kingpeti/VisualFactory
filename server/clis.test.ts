@@ -3,7 +3,8 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { boxVersions, ceoCliChoice, CLIS, CODEX_HOOK_EVENTS, codexFailure, codexHookArgs, codexHookCommand, codexHookTrust, codexServersOff, codexVersionProblem, conversationCli, CROSS_TURN_TOOLS, hookReviewKey, interruptions, launchArgs, localUrl, managerQuestion, nextSession, oneAtATime, screenSince, signedOutScreen, startupKey, trustKey, unwrapCmdShim, type LaunchContext } from './clis.ts';
-import { CLAUDE_CEO_DENIED_TOOLS, codexAgentArgs, codexCeoArgs } from './cliRules.ts';
+import { READ_BYTES } from './ceoFiles.ts';
+import { CLAUDE_CEO_DENIED_TOOLS, codexAgentArgs, codexCeoArgs, opencodeCeoPermissions, opencodePermissions } from './cliRules.ts';
 import { sessionRules } from './officeRules.ts';
 import { LOCAL_PROVIDERS } from '../shared/models.ts';
 import { describeOfficeTool, describeTool, newScreenshots, screenshotFile, summariseResult } from './agentRunner.ts';
@@ -409,7 +410,7 @@ describe('launchArgs', () => {
   });
 
   it('runs a Codex CEO read-only, on the office tools', () => {
-    const office = { url: 'http://127.0.0.1:1/api/mcp/t' };
+    const office = { url: 'http://127.0.0.1:1/api/mcp/t', tools: ['company_status'] };
     const readOnly = codexCeoArgs(process.platform === 'win32');
     for (const patch of [{}, { resumeId: 'thread-1' }, { model: 'ollama/gpt-oss:20b' }]) {
       const { args } = launchArgs('codex', ctx({ role: 'ceo', office, ...patch }));
@@ -462,6 +463,17 @@ describe('launchArgs', () => {
     expect(openCode().args).toEqual(['--standalone', '--auto', '--session', '11111111-1111-1111-1111-111111111111', '--prompt=--looks like a flag']);
     expect(openCode().config.plugins).toEqual([{ package: 'file:///plugin', options: { sessionID: '11111111-1111-1111-1111-111111111111', notifyUrl: 'http://127.0.0.1:1/api/hooks/t', agent: 'cubefarm' } }]);
     expect(openCode().config.instructions).toEqual(['instructions.md']);
+  });
+
+  it('runs an OpenCode CEO read-only, on the office tools', () => {
+    const office = { url: 'http://127.0.0.1:1/api/mcp/t', tools: ['company_status', 'save_notes'] };
+    const { config } = openCode({ role: 'ceo', office });
+    expect(config.mcp.servers).toEqual({ cubefarm: { type: 'remote', url: office.url, oauth: false, codemode: false, protocol: 'legacy' } });
+    expect(config.permissions).toEqual(opencodeCeoPermissions(office.tools));
+    expect(config.agents.cubefarm.permissions).toEqual(config.permissions); // the manager's own rules come before the agent's
+    for (const most of [config.tool_output.max_bytes, config.tool_output.max_lines]) expect(most).toBeGreaterThan(READ_BYTES); // a file of empty lines
+    expect(openCode().config).not.toHaveProperty('tool_output');
+    expect(openCode().config.permissions).toEqual(opencodePermissions());
   });
 
   it("leaves a resumed session's prompt to the OpenCode plugin, for the terminal UI picks another model with it", () => {
@@ -553,7 +565,7 @@ describe('nextSession', () => {
     expect(nextSession(worker, { defaultCli: 'codex', inTerminal: true, keep: false })).toEqual({ cli: 'codex', dropped: null });
     expect(nextSession({ ...worker, cli: 'opencode' }, { defaultCli: 'codex', inTerminal: true, keep: false }).cli).toBe('opencode');
     expect(nextSession({ ...ceo, cli: '' }, { defaultCli: 'codex', inTerminal: true, keep: false }).cli).toBe('claude');
-    expect(nextSession({ ...ceo, cli: 'opencode' }, { defaultCli: 'codex', inTerminal: true, keep: false }).cli).toBe('claude');
+    expect(nextSession({ ...ceo, cli: 'opencode' }, { defaultCli: 'codex', inTerminal: true, resume: 'abc', keep: false })).toEqual({ cli: 'opencode', dropped: 'claude' });
   });
 
   it('goes on with a conversation of the same coding agent, or of one nobody noted', () => {
@@ -583,14 +595,12 @@ describe('nextSession', () => {
 describe('ceoCliChoice', () => {
   const fine = () => null;
 
-  it('takes Claude Code and Codex', () => {
-    expect(ceoCliChoice('codex', fine)).toEqual({ cli: 'codex' });
-    expect(ceoCliChoice('claude', fine)).toEqual({ cli: 'claude' });
+  it('takes any of the three, Claude Code when none is picked', () => {
+    for (const cli of ['claude', 'codex', 'opencode']) expect(ceoCliChoice(cli, fine)).toEqual({ cli });
     expect(ceoCliChoice('', fine)).toEqual({ cli: 'claude' });
   });
 
   it('says why another one, or one that cannot start here, is refused', () => {
-    expect(ceoCliChoice('opencode', fine)).toEqual({ refusal: "The CEO can't run OpenCode yet: pick Claude Code or Codex." });
     expect(ceoCliChoice('gemini', fine)).toEqual({ refusal: 'Unknown coding agent: gemini.' });
     expect(ceoCliChoice('codex', (cli) => `${cli} isn't here.`)).toEqual({ refusal: "codex isn't here." });
   });

@@ -1,4 +1,4 @@
-import { CEO_CLIS, type AgentCli } from './types.ts';
+import type { AgentCli } from './types.ts';
 
 // Which model an agent's session asks for. The office's default model belongs to its default coding agent, and each
 // worker can name their own; a model only goes to an agent that understands it (no Claude model for Codex, and for
@@ -7,18 +7,25 @@ import { CEO_CLIS, type AgentCli } from './types.ts';
 /** Claude Code's model names and aliases. */
 export const isClaudeModel = (model: string) => /^(claude|opus|sonnet|haiku|fable|default|best|opusplan)\b/i.test(model.trim());
 
+/** A model as OpenCode names it: provider/model, and #variant when it has one. */
+export function openCodeModel(name: string): { providerID: string; id: string; variant?: string } | null {
+  const [, providerID, id, variant] = /^([^/#]+)\/([^#]+)(?:#([^#]+))?$/.exec(name) ?? [];
+  return providerID ? { providerID, id, ...(variant && { variant }) } : null;
+}
+
 /**
  * The model for a worker on `cli`: their own if it suits that agent, else the office default when `cli` is the
  * default agent, else `claudeDefault` for Claude Code, or '' to let any other agent use its own default. A model
- * suits Claude Code only if it is a Claude name, any other agent only if it is not, and Codex only if it is a bare
- * name or a local server's (`localModel`).
+ * suits Claude Code only if it is a Claude name, any other agent only if it is not, Codex only if it is a bare name or
+ * a local server's (`localModel`), and OpenCode only if it is `provider/model`.
  */
 export function effectiveModel(own: string, cli: AgentCli, office: { defaultCli: AgentCli; defaultModel: string }, claudeDefault: string): string {
   const suits = (model: string) => {
     const name = model.trim();
     if (!name || (cli === 'claude') !== isClaudeModel(name)) return false;
     // Codex runs a bare name or a local server's model (codexLocal); any other provider/model name is OpenCode's.
-    return cli !== 'codex' || !name.includes('/') || localModel(name) !== null;
+    if (cli === 'codex') return !name.includes('/') || localModel(name) !== null;
+    return cli !== 'opencode' || openCodeModel(name) !== null;
   };
   if (suits(own)) return own.trim();
   if (cli === office.defaultCli && suits(office.defaultModel)) return office.defaultModel.trim();
@@ -26,7 +33,7 @@ export function effectiveModel(own: string, cli: AgentCli, office: { defaultCli:
 }
 
 /** The coding agent the CEO runs: their own pick, never the office's default, and Claude Code where they have none. */
-export const ceoCliOf = (cli: AgentCli | ''): AgentCli => CEO_CLIS.find((option) => option === cli) ?? 'claude';
+export const ceoCliOf = (cli: AgentCli | ''): AgentCli => cli || 'claude';
 
 /** The model for the CEO on `cli`. On Claude Code they fall back to `ceoDefault`, never to the agents' default model. */
 export function ceoModel(own: string, cli: AgentCli, office: { defaultCli: AgentCli; defaultModel: string }, ceoDefault: string): string {

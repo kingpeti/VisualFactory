@@ -23,9 +23,8 @@ export function cliChoices(clis: CliView[]): CliChoice[] {
 /** The label of the choice that follows the office's default, which may be one that can't run either. */
 export const defaultChoice = (clis: CliView[], defaultCli: AgentCli) => `${cliChoices(clis).find(({ id }) => id === defaultCli)?.label ?? defaultCli} (default)`;
 
-/** `only`: the ones that can be picked at all, when that isn't every one of them (the CEO's). */
-export function CliOptions({ clis, only }: { clis: CliView[]; only?: readonly AgentCli[] }) {
-  return cliChoices(only ? clis.filter(({ id }) => only.includes(id)) : clis).map(({ id, label, disabled, title }) => (
+export function CliOptions({ clis }: { clis: CliView[] }) {
+  return cliChoices(clis).map(({ id, label, disabled, title }) => (
     <option key={id} value={id} disabled={disabled} title={title}>
       {label}
     </option>

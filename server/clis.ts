@@ -6,10 +6,10 @@ import path from 'node:path';
 import { z } from 'zod';
 import { killTree } from './deps.ts';
 import { run } from './exec.ts';
-import { ceoCliOf, localModel, type LocalProvider } from '../shared/models.ts';
-import { CEO_CLIS, type AgentCli, type AgentRole, type CliView, type EffortLevel } from '../shared/types.ts';
+import { ceoCliOf, localModel, openCodeModel, type LocalProvider } from '../shared/models.ts';
+import type { AgentCli, AgentRole, CliView, EffortLevel } from '../shared/types.ts';
 import type { BoxVersions } from './boxScripts.ts';
-import { CLAUDE_CEO_DENIED_TOOLS, claudeAddDirs, codexAgentArgs, codexCeoArgs, opencodePermissions } from './cliRules.ts';
+import { CLAUDE_CEO_DENIED_TOOLS, claudeAddDirs, codexAgentArgs, codexCeoArgs, OPENCODE_OFFICE, opencodeCeoPermissions, opencodePermissions } from './cliRules.ts';
 import { GUARDED_COMMAND_SOURCE, type OfficeRules } from './officeRules.ts';
 import { parseVersion, versionAtLeast } from './versions.ts';
 
@@ -224,9 +224,8 @@ export function conversationCli(id: string): AgentCli {
 
 /** The coding agent picked for the CEO ('': the usual one), or why it can't be; `problemOf` says why a CLI can't start here. */
 export function ceoCliChoice(value: string, problemOf: (cli: AgentCli) => string | null): { cli: AgentCli } | { refusal: string } {
-  if (value === 'opencode') return { refusal: "The CEO can't run OpenCode yet: pick Claude Code or Codex." };
-  const cli = CEO_CLIS.find((option) => option === (value || 'claude'));
-  if (!cli) return { refusal: `Unknown coding agent: ${value}.` };
+  const cli = value || 'claude';
+  if (!isCli(cli)) return { refusal: `Unknown coding agent: ${value}.` };
   const problem = problemOf(cli);
   return problem ? { refusal: problem } : { cli };
 }
@@ -325,7 +324,7 @@ export interface LaunchContext {
   /** The Playwright MCP server, when the floor tests in a browser. Claude Code gets it through its MCP config file. */
   browser: { command: string; args: string[] } | null;
   /** The CEO's office tools over MCP. Claude Code gets them through its MCP config file. */
-  office: { url: string } | null;
+  office: { url: string; tools: string[] } | null;
   /** The node that runs the office's helper scripts where the CLI runs (default: the office's own). */
   node?: string;
   /** The CLI runs on Linux (a cloud agent's Box), whatever this computer is. */
@@ -396,12 +395,6 @@ const OPENCODE_AGENT = 'cubefarm';
 /** An id for a new session. OpenCode's must start with "ses"; the rest is for whoever sees it in their own list. */
 export const newSessionId = (cli: AgentCli): string => (cli === 'opencode' ? `ses_cubefarm${crypto.randomUUID().replaceAll('-', '')}` : crypto.randomUUID());
 
-/** A model as OpenCode names it: provider/model, and #variant when it has one. */
-export function openCodeModel(name: string): { providerID: string; id: string; variant?: string } | null {
-  const [, providerID, id, variant] = /^([^/#]+)\/([^#]+)(?:#([^#]+))?$/.exec(name) ?? [];
-  return providerID ? { providerID, id, ...(variant && { variant }) } : null;
-}
-
 /**
  * OpenCode's provider for a local model, through the server's OpenAI-compatible API. It finds Ollama and LM Studio
  * itself, but only some time after it started: a prompt sent by then would run on another model.
@@ -453,12 +446,22 @@ export function codexHookArgs(command: string, checked: boolean): string[] {
  */
 export const CROSS_TURN_TOOLS = ['Monitor', 'ScheduleWakeup', 'CronCreate', 'CronDelete', 'CronList', 'RemoteTrigger'];
 
+/** An OpenCode session's MCP servers. Their tools are offered as they are (no Code Mode), and no newer protocol is tried first. */
+function openCodeServers({ browser, office }: LaunchContext) {
+  const common = { codemode: false, protocol: 'legacy' };
+  return {
+    ...(browser && { playwright: { type: 'local', command: [browser.command, ...browser.args], ...common } }),
+    ...(office && { [OPENCODE_OFFICE]: { type: 'remote', url: office.url, oauth: false, ...common } }), // the address is the key to it
+  };
+}
+
 function openCodeLaunch(ctx: LaunchContext): Launch {
   const local = localModel(ctx.model);
   const name = local ? `${local.provider.id}/${local.model}` : ctx.model;
   const model = openCodeModel(name);
   const named = model && { model: name }; // one it can't read would cost the whole agent
-  const permissions = opencodePermissions();
+  const { office } = ctx;
+  const permissions = ctx.role === 'ceo' ? opencodeCeoPermissions(office?.tools ?? []) : opencodePermissions();
   const config = {
     plugins: [{ package: ctx.plugin, options: { sessionID: ctx.sessionId, notifyUrl: ctx.notify.url, agent: OPENCODE_AGENT, ...(model && { model }), ...(ctx.resumeId && { prompt: ctx.prompt }) } }],
     instructions: [ctx.files.system],
@@ -468,7 +471,8 @@ function openCodeLaunch(ctx: LaunchContext): Launch {
     default_agent: OPENCODE_AGENT,
     agents: { [OPENCODE_AGENT]: { description: "The office's sessions", mode: 'primary', hidden: false, ...named, permissions } },
     ...(local && model && opencodeLocal(local.provider, model.id)),
-    ...(ctx.browser && { mcp: { servers: { playwright: { type: 'local', command: [ctx.browser.command, ...ctx.browser.args], codemode: false, protocol: 'legacy' } } } }),
+    mcp: { servers: openCodeServers(ctx) },
+    ...(office && { tool_output: { max_lines: 100_000, max_bytes: 100_000 } }), // the rest of a longer answer goes to a file they can't read
   };
   return {
     // A server of its own (--standalone): the shared one would run every agent with the first one's config. The prompt

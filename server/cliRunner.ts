@@ -9,7 +9,7 @@ import { HOME_DIR } from './config.ts';
 import { BOX_CDP, BoxPty, boxHooksReady, finishedTurn, lookAtBoxCli, readFrom, type BoxCliRecord } from './boxCli.ts';
 import { BOX_BIN, BOX_CLI_BIN, BOX_HOME, boxSessionDir, signInCommand, tmuxKill } from './boxScripts.ts';
 import { BOX_ENV } from './cloud.ts';
-import { ADD_DIR_TITLE, bundledClaude, checkCodexVersion, checkOpenCodeVersion, cliLabel, CLIS, CODEX_HOOK_SOURCE, codexFailure, codexHookArgs, codexHookCommand, codexHookTrust, codexServersOff, codexThread, commandFor, hookReviewKey, interruptions, isCli, launchArgs, managerQuestion, newSessionId, NOTIFY_SOURCE, OPENCODE_PLUGIN_FILES, openCodeModel, screenSince, signedOutScreen, startupKey, STATUSLINE_SOURCE, trustKey } from './clis.ts';
+import { ADD_DIR_TITLE, bundledClaude, checkCodexVersion, checkOpenCodeVersion, cliLabel, CLIS, CODEX_HOOK_SOURCE, codexFailure, codexHookArgs, codexHookCommand, codexHookTrust, codexServersOff, codexThread, commandFor, hookReviewKey, interruptions, isCli, launchArgs, managerQuestion, newSessionId, NOTIFY_SOURCE, OPENCODE_PLUGIN_FILES, screenSince, signedOutScreen, startupKey, STATUSLINE_SOURCE, trustKey } from './clis.ts';
 import { adoptPty, discardPty, hooksReady as keeperHooksReady, keeperHookUrl, keeperPid, leaveKeeper, spawnPty, startKeeper, terminalsAvailable, type Pty } from './ptyClient.ts';
 import type { BoxApi } from './box.ts';
 import {
@@ -34,6 +34,7 @@ import { boxGitGuardEnv, gitGuardMark, gitGuardProblem, hasGitGuard, localGitGua
 import { debugLog } from './log.ts';
 import { denialLine, officeRulesSchema, type OfficeRules } from './officeRules.ts';
 import { TERM_ROWS, type AgentTerminal } from './terminal.ts';
+import { openCodeModel } from '../shared/models.ts';
 import type { AgentCli, AgentRole } from '../shared/types.ts';
 
 // One agent session as the real CLI in a pseudo-terminal: the same contract as the Agent SDK runner (log lines, the
@@ -924,10 +925,14 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
     finish({ ok, text: lastText, errors: ok ? [] : [turnError ?? `${label} exited${exitCode ? ` with code ${exitCode}` : ''} before finishing.`] });
   };
 
+  /** A CEO whose OpenCode may still be waiting for a model: what is typed there is lost when it never takes the task. */
+  const untaken = () => cli === 'opencode' && opts.role === 'ceo' && !kept;
+
   const handle: SessionHandle = {
     send(text) {
       if (!done && !live) throw new HttpError(409, `${label} is still starting; send it again in a moment.`);
       if (!done && live && !hasGuards(live)) throw new HttpError(409, 'This agent is finishing a turn from before the office was updated and takes no new message. Send it again when the turn is over.');
+      if (!done && untaken()) throw new HttpError(409, `${label} hasn't taken the task yet; send it again in a moment.`);
       if (!done && turnError) throw new HttpError(409, `${label}'s last turn failed, and this session is about to end; send it again in a moment.`);
       const proc = live?.proc;
       if (done || !proc) return;
@@ -1013,7 +1018,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
   if (opts.outputSchema) {
     prompt += `\n\nWhen you are done, end your final message with your report as one JSON object in a \`\`\`json block, matching this JSON schema:\n${JSON.stringify(opts.outputSchema)}`;
   }
-  const office = opts.office && !box ? { url: `${officeUrl}/api/mcp/${token}` } : null;
+  const office = opts.office && !box ? { url: `${officeUrl}/api/mcp/${token}`, tools: opts.office.names } : null;
   let files: { settings: string; mcp: string | null; system: string };
   const boxFiles: [string, string][] = []; // written into the Box when the CLI starts
   const put = (file: string, text: string) => (box ? boxFiles.push([file, text]) : fs.writeFileSync(file, text));
@@ -1038,7 +1043,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
     };
     const servers: Record<string, unknown> = {};
     if (browser) servers.playwright = browser;
-    if (office) servers.office = { type: 'http', ...office };
+    if (office) servers.office = { type: 'http', url: office.url };
     files = { settings: pathApi.join(dir, 'settings.json'), mcp: Object.keys(servers).length ? pathApi.join(dir, 'mcp.json') : null, system: pathApi.join(dir, 'instructions.md') };
     put(files.settings, JSON.stringify(settings, null, 2));
     if (files.mcp) put(files.mcp, JSON.stringify({ mcpServers: servers }, null, 2));
@@ -1148,6 +1153,10 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
       }
     }, 1000);
     bootTimer = setTimeout(() => {
+      // Nobody would free the CEO, and all their later work would wait.
+      if (!done && untaken()) {
+        return finish({ ok: false, text: '', errors: [`${label} didn't take the task. Name a model for the CEO, as provider/model, or sign in to a provider in ${label}. If it was at work, the office's plugin didn't load.`] });
+      }
       if (done || begun || (cli === 'codex' && !enforced)) return;
       const unheard = cli === 'opencode' ? " With no model it waits: name one in this agent's setup, or sign in there. If it is at work, the office's plugin didn't load, and the office won't hear when it is done." : '';
       log([{ kind: 'error', text: `⚠ ${label} hasn't started on the task yet. Open the terminal to see what it's waiting for.${unheard}` }]);

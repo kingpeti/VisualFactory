@@ -22,7 +22,7 @@ interface Agent {
 }
 
 type Internals = {
-  state: { agents: Agent[]; repos: { id: string }[]; qa: object[] };
+  state: { agents: Agent[]; repos: { id: string }[]; qa: object[]; ceo: { queue: object[]; lastReviewAt: number | null; failedReviews: number }; settings: { ceoHeartbeatMin: number } };
   repoRt: Map<string, { cloneStatus: string }>;
   agentRt: Map<string, { log: LogEntry[]; session: unknown; qaResume?: object; terminal: { outputAt: number } | null }>;
   activity: Map<string, number>;
@@ -30,6 +30,9 @@ type Internals = {
   schedule(): void;
   ensureCeo(interrupted: unknown[]): void;
   startCeoWork(): void;
+  maybeHeartbeat(): void;
+  ceoIssues: { total: number };
+  fileIssue(issue: { floor: number; title: string; body: string }): Promise<string>;
   onQaFinished(agent: unknown, repo: unknown, result: SessionResult): Promise<void>;
   onFixFinished(agent: unknown, repo: unknown, result: SessionResult): Promise<void>;
   runFix(agent: unknown, repo: unknown, rec: unknown): Promise<void>;
@@ -43,6 +46,8 @@ type Internals = {
 };
 
 const DONE: SessionResult = { ok: true, text: 'Done.', costUsd: 0, turns: 1, errors: [] };
+/** OpenCode is picked only once its version is known. */
+const WITH_OPENCODE: CliView[] = (['claude', 'codex', 'opencode'] as const).map((id) => ({ id, label: id, installed: true, version: '3', integrated: true }));
 /** The offices here share a state file: only a test that writes it on purpose does. */
 const NO_SAVES = { save: () => undefined };
 
@@ -85,15 +90,16 @@ async function office() {
 afterEach(() => vi.restoreAllMocks());
 
 describe("the CEO's coding agent", () => {
-  it('is Claude Code or Codex, whatever else is changed about them', async () => {
-    const { swarm, ceo } = await office();
+  it('is their own pick, whatever else is changed about them', async () => {
+    const { swarm, internals, ceo } = await office();
+    internals.clis = WITH_OPENCODE;
     expect(ceo().cli).toBe('claude');
     swarm.updateAgent(CEO_ID, { cli: 'codex' });
     expect(ceo().cli).toBe('codex');
     swarm.updateAgent(CEO_ID, { model: 'ollama/gpt-oss:20b' });
     expect(ceo().cli).toBe('codex');
-    expect(() => swarm.updateAgent(CEO_ID, { cli: 'opencode' })).toThrow(expect.objectContaining({ status: 400, message: expect.stringContaining('Claude Code or Codex') }));
-    expect(ceo().cli).toBe('codex');
+    swarm.updateAgent(CEO_ID, { cli: 'opencode' });
+    expect(ceo().cli).toBe('opencode');
     swarm.updateAgent(CEO_ID, { cli: '' });
     expect(ceo().cli).toBe('claude');
   });
@@ -109,7 +115,8 @@ describe("the CEO's coding agent", () => {
   });
 
   it('runs their next session, which begins anew after a change and goes on after that', async () => {
-    const { swarm, chat, logOf } = await office();
+    const { swarm, internals, chat, logOf } = await office();
+    internals.clis = WITH_OPENCODE;
     const first = await chat('How is it going?');
     expect(first.opts).toMatchObject({ role: 'ceo', cli: 'claude', model: 'claude-opus-5-5' });
     expect(first.opts.systemAppend).toContain('with Read, Glob and Grep.');
@@ -126,6 +133,79 @@ describe("the CEO's coding agent", () => {
 
     const third = await chat('Go on.');
     expect(third.opts).toMatchObject({ cli: 'codex', resumeSessionId: 'thread-1' });
+    third.callbacks.finished(DONE);
+
+    swarm.updateAgent(CEO_ID, { cli: 'opencode' });
+    const fourth = await chat('And on this one?');
+    expect(fourth.opts).toMatchObject({ role: 'ceo', cli: 'opencode', model: '', resumeSessionId: undefined });
+    expect(fourth.opts.systemAppend).toContain('with cubefarm_list_directory and cubefarm_read_file.');
+    for (const tool of ['Call cubefarm_company_status first', 'with cubefarm_save_notes (', 'only through the cubefarm_ tools']) expect(fourth.opts.systemAppend).toContain(tool);
+    expect(fourth.opts.systemAppend).not.toContain('mcp__office__');
+  });
+
+  it('reviews the company again when a review failed, though nothing changed', async () => {
+    const { swarm, internals, started } = await office();
+    const { ceo } = internals.state;
+    ceo.queue = []; // the floor's onboarding
+    for (const ok of [true, false]) {
+      const review = await started(() => {
+        swarm.requestReview();
+        internals.startCeoWork(); // the stubbed schedule's part
+      });
+      review.callbacks.finished({ ...DONE, ok });
+      ceo.lastReviewAt = 0; // a while later
+      internals.maybeHeartbeat();
+      expect(ceo.queue).toHaveLength(ok ? 0 : 1);
+    }
+  });
+
+  it('waits longer after each review that fails, until a job goes well', async () => {
+    const { swarm, internals, started, chat } = await office();
+    const { ceo, settings } = internals.state;
+    ceo.queue = [];
+    const heartbeat = settings.ceoHeartbeatMin * 60_000;
+    /** Whether a review is due this many heartbeats after the last one. */
+    const dueAfter = (heartbeats: number) => {
+      ceo.lastReviewAt = Date.now() - heartbeats * heartbeat;
+      internals.maybeHeartbeat();
+      return ceo.queue.splice(0).length > 0;
+    };
+    for (const wait of [2, 4, 8, 16, 16]) {
+      const review = await started(() => {
+        swarm.requestReview();
+        internals.startCeoWork();
+      });
+      review.callbacks.finished({ ...DONE, ok: false });
+      expect([wait, dueAfter(wait - 0.5), dueAfter(wait + 0.5)]).toEqual([wait, false, true]);
+    }
+    expect(ceo.failedReviews).toBe(5); // saved with the rest: a restart doesn't start over
+    (await chat('Are you there?')).callbacks.finished(DONE);
+    expect([dueAfter(0.5), dueAfter(1.5)]).toEqual([false, true]);
+  });
+
+  it('counts an issue in the job that filed it, though the next one has begun', async () => {
+    const { swarm, internals, backend, chat } = await office();
+    let answer = (_issue: number) => {};
+    vi.spyOn(backend, 'createIssue').mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    const sync = vi.spyOn(swarm, 'syncRepo').mockResolvedValue(undefined);
+    const file = () => internals.fileIssue({ floor: 1, title: 'Add a dark mode', body: '' });
+    const first = await chat('File an issue.');
+    const firstIssues = internals.ceoIssues;
+    const filing = file();
+    first.callbacks.finished({ ...DONE, ok: false });
+    const second = await chat('Did you?');
+    expect(sync).not.toHaveBeenCalled();
+    answer(7);
+    await filing;
+    expect([firstIssues.total, internals.ceoIssues.total, sync.mock.calls.length]).toEqual([1, 0, 1]);
+
+    await file();
+    expect(sync).toHaveBeenCalledTimes(1); // the end of the job does it
+    const late = file();
+    second.callbacks.finished(DONE);
+    expect(sync).toHaveBeenCalledTimes(2);
+    await late;
+    expect(sync).toHaveBeenCalledTimes(3); // with no job after it, too
   });
 
   it('is what the prompt preview and the CEO’s own details go by', async () => {

@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { HookCallback } from '@anthropic-ai/claude-agent-sdk';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
-import { CLAUDE_ALLOW, CLAUDE_CEO_DENIED_TOOLS, claudeAddDirs, claudeCanUseTool, claudeDenyRules, claudeHooks, claudeRuleSettings, claudeSdkOptions, claudeToolCalls, codexAgentArgs, codexCeoArgs, codexRulesLine, codexToolCalls, isEnforced, noDecisionAnswer, sessionRulesOf, staticShellDenials, toolGuard } from './cliRules.ts';
+import { CLAUDE_ALLOW, CLAUDE_CEO_DENIED_TOOLS, claudeAddDirs, claudeCanUseTool, claudeDenyRules, claudeHooks, claudeRuleSettings, claudeSdkOptions, claudeToolCalls, codexAgentArgs, codexCeoArgs, codexRulesLine, opencodeCeoPermissions, codexToolCalls, isEnforced, noDecisionAnswer, sessionRulesOf, staticShellDenials, toolGuard } from './cliRules.ts';
 import { checkToolCalls, officeRulesSchema, sessionRules, type OfficeRules, type RulesKind, type ToolCall } from './officeRules.ts';
 import { OFFICE_RULE_SAMPLES } from './officeRules.samples.ts';
 
@@ -64,6 +64,15 @@ describe('the read-only CEO', () => {
     expect(args).toContain('--sandbox read-only --ask-for-approval never');
     expect(args).not.toContain('windows.sandbox');
     expect(codexCeoArgs(true).join(' ')).toContain('-c windows.sandbox="unelevated" --sandbox read-only');
+  });
+
+  it('has the office tools on OpenCode, and nothing else', () => {
+    // The last rule that fits decides, and a * in an action would take in the tools of the manager's own servers.
+    expect(opencodeCeoPermissions(['company_status', 'save_notes'])).toEqual([
+      { action: '*', resource: '*', effect: 'deny' },
+      { action: 'cubefarm_company_status', resource: '*', effect: 'allow' },
+      { action: 'cubefarm_save_notes', resource: '*', effect: 'allow' },
+    ]);
   });
 });
 
