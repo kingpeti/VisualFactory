@@ -473,7 +473,7 @@ describe('ceo', () => {
 
 it('keeps every kind in its own session and on its desk', () => {
   for (const kind of ['builder', 'tester', 'read-only', 'ceo'] as const) {
-    expect(checkToolCalls(posixRules(kind), [{ kind: 'away', name: 'session_move' }], 'linux')).toMatchObject({ allow: false, rule: 'away', reason: expect.stringMatching(/^Office rule: session_move acts on other sessions/) });
+    expect(checkToolCalls(posixRules(kind), [{ kind: 'away', name: 'session_move' }], 'linux')).toMatchObject({ allow: false, rule: 'away', reason: expect.stringMatching(/^Office rule: session_move reaches other sessions/) });
   }
 });
 

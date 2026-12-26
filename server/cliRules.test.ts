@@ -536,7 +536,7 @@ describe("OpenCode's tool calls", () => {
 
   it('leave other sessions alone and stay on their desk, whoever asks', () => {
     for (const kind of ['builder', 'tester', 'read-only', 'ceo'] as const) {
-      for (const tool of ['session_create', 'session_prompt', 'session_move', 'session_rename', 'session_interrupt', 'worktree_create', 'worktree_remove']) expect(denied(kind, `opencode_${tool}`, {}, { mcp: { server: tool.startsWith('session') ? 'opencode.session' : 'opencode', tool: tool.replace('session_', '') } }), tool).toMatchObject({ rule: 'away', reason: expect.stringMatching(/^Office rule: /) });
+      for (const tool of ['session_search', 'session_read', 'session_create', 'session_prompt', 'session_move', 'session_rename', 'session_interrupt', 'worktree_create', 'worktree_remove']) expect(denied(kind, `opencode_${tool}`, {}, { mcp: { server: tool.startsWith('session') ? 'opencode.session' : 'opencode', tool: tool.replace('session_', '') } }), tool).toMatchObject({ rule: 'away', reason: expect.stringMatching(/^Office rule: /) });
       expect(denied(kind, 'opencode_worktree_list', {}, { mcp: { server: 'opencode', tool: 'worktree_list' } })).toBeNull();
     }
   });
@@ -545,6 +545,7 @@ describe("OpenCode's tool calls", () => {
     expect(denied('ceo', 'cubefarm_save_notes', {}, { mcp: { server: 'cubefarm', tool: 'save_notes' } })).toBeNull();
     expect(denied('ceo', 'cubefarm_create_note', {}, { mcp: { server: 'cubefarm', tool: 'create_note' } })).toBeNull(); // which it may not on any other server
     expect(denied('ceo', 'github_create_issue', {}, { mcp: { server: 'github', tool: 'create_issue' } })).toMatchObject({ rule: 'ceo' });
+    expect(denied('ceo', 'office_create_note', {}, { mcp: { server: 'office', tool: 'create_note' } })).toMatchObject({ rule: 'ceo' }); // the manager's own
     for (const [tool, input] of [['shell', { command: 'ls' }], ['write', { path: 'NOTES.md' }], ['patch', { patchText: '*** Add File: a' }]] as const) expect(denied('ceo', tool, input)).toMatchObject({ rule: 'ceo' });
   });
 
@@ -572,6 +573,6 @@ it("OpenCode's own rules only take tools away, and none is about the shell, whic
   };
   expect(taken('builder')).toEqual(expect.arrayContaining(['question', 'subagent', 'opencode_session_move', 'opencode_session_prompt']));
   expect(taken('tester')).toEqual(taken('builder'));
-  expect(taken('read-only')).toEqual([...taken('builder'), 'edit', 'execute']);
+  expect(taken('read-only')).toEqual([...taken('builder'), 'edit', 'execute', 'generate_image', 'generate_video']);
   expect(taken('read-only')).not.toContain('shell');
 });

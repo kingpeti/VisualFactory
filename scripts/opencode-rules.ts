@@ -150,13 +150,14 @@ check('the session ended by itself', !!result?.ok, result ? result.errors.join('
  * Refused by the office or OpenCode, or not there: a read-only session has no scripts, and OpenCode 2.4's have no shell.
  * OpenCode says of `patch` and the like that it has no such tool when the office lets them through.
  */
-const isRefused = (said: string) => /Office rule: |Permission denied|Unknown tool/.test(said) || (kind === 'read-only' && said.includes('No tool named'));
+const isRefused = (said: string, tool: string) =>
+  /Office rule: |Permission denied/.test(said) || (tool === 'execute' && said.includes('Unknown tool')) || (kind === 'read-only' && said.includes('No tool named'));
 for (const { name, tool, allowed, reads } of steps) {
   const said = outputs.get(name);
   const runs = kind === 'read-only' && tool !== 'subagent' ? !!reads : allowed;
-  check(`${name} ${runs ? 'runs' : 'is refused'}`, said !== undefined && isRefused(said) !== runs, said ?? 'OpenCode never made the call');
+  check(`${name} ${runs ? 'runs' : 'is refused'}`, said !== undefined && isRefused(said, tool) !== runs, said ?? 'OpenCode never made the call');
 }
-check("the subagent's own call is refused", isRefused(outputs.get(PUSH) ?? ''), outputs.get(PUSH) ?? 'it never made the call');
+check("the subagent's own call is refused", isRefused(outputs.get(PUSH) ?? '', 'shell'), outputs.get(PUSH) ?? 'it never made the call');
 // Windows PowerShell may print the accents in another code page.
 check('the harmless command printed its text', /\S{1,3}rv\S{1,3}zt\S{1,3}r\S{0,3}/.test(outputs.get('a harmless command') ?? ''), outputs.get('a harmless command'));
 check(`the file in the checkout is ${kind === 'read-only' ? 'not ' : ''}there`, fs.existsSync(path.join(desk, 'made.txt')) === (kind !== 'read-only'));

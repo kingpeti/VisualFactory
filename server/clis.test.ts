@@ -460,6 +460,7 @@ describe('launchArgs', () => {
   };
 
   it('starts OpenCode on a server of its own, on a chosen session id, with the prompt in one piece', () => {
+    vi.stubEnv('OPENCODE_FLAGS', undefined); // yours would be passed on
     expect(openCode().args).toEqual(['--standalone', '--auto', '--session', '11111111-1111-1111-1111-111111111111', '--prompt=--looks like a flag']);
     expect(openCode().config.plugins).toEqual([{ package: 'file:///plugin', options: { sessionID: '11111111-1111-1111-1111-111111111111', notifyUrl: 'http://127.0.0.1:1/api/hooks/t', agent: 'cubefarm', helper: OPENCODE_HELPER, kind: 'builder', permissions: opencodePermissions('builder') } }]);
     expect(openCode().config.instructions).toEqual(['instructions.md']);
@@ -474,7 +475,9 @@ describe('launchArgs', () => {
   it.each(['tester', 'read-only', 'ceo'] as const)("tells OpenCode's plugin that it is a %s, and takes the tools of one away", (kind) => {
     const { config } = openCode({ role: kind === 'ceo' ? 'ceo' : 'agent', rules: { ...ctx().rules, kind } });
     expect(config.plugins[0].options.kind).toBe(kind);
-    expect(config.permissions).toEqual(kind === 'ceo' ? opencodeCeoPermissions([]) : opencodePermissions(kind));
+    const permissions = kind === 'ceo' ? opencodeCeoPermissions([]) : opencodePermissions(kind);
+    expect(config.permissions).toEqual(permissions);
+    expect(config.plugins[0].options.permissions).toEqual(permissions); // for the session itself, which outranks the config
   });
 
   it("switches a repository's OpenCode setup off, but reads its instructions and skills", () => {

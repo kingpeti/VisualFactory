@@ -779,8 +779,8 @@ if (event.type === 'agent-turn-complete') {
 }
 `;
 
-/** What the rules might refuse, where the office can't say: guarded commands and every gh. */
-const MAYBE_REFUSED = JSON.stringify(String.raw`${GUARDED_COMMAND_SOURCE}|\bgh\b`);
+/** What the rules might refuse, where the office can't say: guarded commands, every git and gh, and whatever clears the environment. */
+const MAYBE_REFUSED = JSON.stringify(String.raw`${GUARDED_COMMAND_SOURCE}|\b(?:git|gh|sudo)\b|\benv\s+-|\bexec\s+-\w*c|(?<![\${])\bEnv:`);
 const NO_ANSWER = JSON.stringify("Office rule: the office didn't answer, so this call was refused. Try it again in a minute.");
 
 /**

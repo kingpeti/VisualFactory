@@ -203,7 +203,8 @@ interface LiveCli {
   /** The office session driving it; null while it waits at its prompt. */
   session: { hook(b: Record<string, unknown>): Record<string, unknown>; exited(code: number): void; unplugged?(): void } | null;
   idleTimer?: NodeJS.Timeout;
-  /** OpenCode took the office's plugin down, and hasn't set it up again yet. */
+  /** OpenCode took the office's plugin down, and hasn't set it up again yet: it's stopped if that takes too long. */
+  gone?: boolean;
   goneTimer?: NodeJS.Timeout;
   /** It was at work when the office closed, and no session follows it again yet: still saved as busy. */
   unfollowed?: boolean;
@@ -279,19 +280,28 @@ interface CliMeta {
   rules?: OfficeRules;
   guard?: string;
   refused?: boolean;
+  gone?: boolean;
 }
 
-const metaOf = (live: LiveCli): CliMeta => ({ agentId: live.agentId, cli: live.cli, token: live.token, dir: live.dir, resumeId: live.resumeId, opening: live.opening, busy: !!live.session || !!live.unfollowed, rules: live.rules, guard: live.guard, refused: live.refused });
+const metaOf = (live: LiveCli): CliMeta => ({ agentId: live.agentId, cli: live.cli, token: live.token, dir: live.dir, resumeId: live.resumeId, opening: live.opening, busy: !!live.session || !!live.unfollowed, rules: live.rules, guard: live.guard, refused: live.refused, gone: live.gone });
 const remember = (l: LiveCli) => l.proc?.setMeta(metaOf(l));
 
 /** A CLI is running in its terminal: its output, its hooks, the terminal's size and (`takesKeys`) what is typed there are connected. */
 function wire(live: LiveCli, office?: OfficeTools, takesKeys = true) {
   const pty = live.proc!;
   lives.set(live.term, live);
+  // Without the office's plugin OpenCode does nothing more, and tells nobody.
+  const waitForPlugin = () => {
+    clearTimeout(live.goneTimer);
+    if (live.gone) live.goneTimer = setTimeout(() => (live.session ? live.session.unplugged?.() : void endLive(live)), GONE_MS);
+  };
+  waitForPlugin(); // it may have gone before the office was restarted
   const hook = (body: Record<string, unknown>) => {
-    // Without the office's plugin OpenCode does nothing more, and tells nobody.
-    if (body.hook_event_name === 'Ready' || body.hook_event_name === 'Gone') clearTimeout(live.goneTimer);
-    if (body.hook_event_name === 'Gone') live.goneTimer = setTimeout(() => (live.session ? live.session.unplugged?.() : void endLive(live)), GONE_MS);
+    if (body.hook_event_name === 'Ready' || body.hook_event_name === 'Gone') {
+      live.gone = body.hook_event_name === 'Gone';
+      remember(live);
+      waitForPlugin();
+    }
     return live.session ? live.session.hook(body) : idleHook(live, body);
   };
   routes.set(live.token, { hook, office });
@@ -351,7 +361,7 @@ export async function reconnectClis(terminalFor: (agentId: string) => AgentTermi
     }
     const rules = officeRulesSchema.safeParse(meta.rules).data;
     if (meta.rules && !rules) debugLog('rules', 'dropped saved rules', { agentId: meta.agentId });
-    const live: LiveCli = { agentId: meta.agentId, cli: meta.cli, term, proc: adoptPty(heldCli), token: meta.token, dir: meta.dir, resumeId: meta.resumeId ?? null, opening: meta.opening, statusLine: '🏢 cubefarm', shots: new Set(), session: null, unfollowed: !!meta.busy, rules, guard: meta.guard, refused: meta.refused };
+    const live: LiveCli = { agentId: meta.agentId, cli: meta.cli, term, proc: adoptPty(heldCli), token: meta.token, dir: meta.dir, resumeId: meta.resumeId ?? null, opening: meta.opening, statusLine: '🏢 cubefarm', shots: new Set(), session: null, unfollowed: !!meta.busy, rules, guard: meta.guard, refused: meta.refused, gone: meta.gone };
     wire(live, undefined, hasGuards(live));
     if (!rules || (!meta.busy && !hasGuards(live))) {
       // Its hooks, static rules and git guard are launch settings, which it can't take on any more: a fresh CLI goes on

@@ -27,10 +27,10 @@ interface OpenCodePermission {
 }
 
 /**
- * OpenCode's tools that act on other sessions (the manager's own are in the same list) or take one to another folder.
+ * OpenCode's tools that read or act on other sessions (the manager's own are in the same list) or take one to another folder.
  * They ask nobody.
  */
-const OPENCODE_AWAY = ['session_create', 'session_prompt', 'session_move', 'session_rename', 'session_interrupt', 'worktree_create', 'worktree_remove'].map((name) => `opencode_${name}`);
+const OPENCODE_AWAY = ['session_search', 'session_read', 'session_create', 'session_prompt', 'session_move', 'session_rename', 'session_interrupt', 'worktree_create', 'worktree_remove'].map((name) => `opencode_${name}`);
 
 /**
  * OpenCode's permission rules for the agents: what is denied here isn't offered to the model. `--auto` approves the
@@ -41,7 +41,7 @@ const OPENCODE_AWAY = ['session_create', 'session_prompt', 'session_move', 'sess
  * the same), and so does this one without the plugin. Neither asks the office.
  */
 export const opencodePermissions = (kind: RulesKind): OpenCodePermission[] => [
-  ...['question', 'subagent', ...OPENCODE_AWAY, ...(kind === 'read-only' ? ['edit', 'execute'] : [])].map((action): OpenCodePermission => ({ action, resource: '*', effect: 'deny' })),
+  ...['question', 'subagent', ...OPENCODE_AWAY, ...(kind === 'read-only' ? ['edit', 'execute', 'generate_image', 'generate_video'] : [])].map((action): OpenCodePermission => ({ action, resource: '*', effect: 'deny' })),
   { action: 'subagent', resource: OPENCODE_HELPER, effect: 'allow' },
 ];
 
@@ -143,7 +143,10 @@ export function openCodeToolCalls(tool: string, input: Record<string, unknown>, 
       return (files.length ? files : ['']).map(write);
     }
   }
-  if (mcp) return [{ kind: 'mcp', server: mcp.server === OPENCODE_OFFICE ? 'office' : mcp.server, tool: mcp.tool }];
+  if (mcp) {
+    const server = mcp.server === 'office' ? 'your office' : mcp.server; // the manager's own, by the name the rules know the office's by
+    return [{ kind: 'mcp', server: server === OPENCODE_OFFICE ? 'office' : server, tool: mcp.tool }];
+  }
   return [{ kind: 'other', name: tool }, ...(unknown ? readings(tool, '_') : [])];
 }
 

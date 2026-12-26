@@ -5,6 +5,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { OPENCODE_PLUGIN_FILES } from './clis.ts';
+import { OFFICE_RULE_SAMPLES } from './officeRules.samples.ts';
 
 // The office's OpenCode plugin as OpenCode loads it, on a stand-in for its plugin API.
 
@@ -79,7 +80,7 @@ async function openCode(options: object = OPTIONS, { refuse, failsOnce }: { refu
   return {
     did, stop, setUp, bus, agents,
     /** The model calls a tool: `told` is what OpenCode says about it, nothing for one it offers only to scripts. */
-    calls: async (tool: string, input: unknown, { sessionID = SESSION, told = TOOLS.find(({ id }) => id === tool) as object | undefined } = {}) => hooks.get('call')?.({ tool, info: told, input, sessionID }),
+    calls: async (tool: string, input: unknown, { sessionID = SESSION, ...more }: { sessionID?: string; told?: object } = {}) => hooks.get('call')?.({ tool, info: 'told' in more ? more.told : TOOLS.find(({ id }) => id === tool), input, sessionID }),
     checks: () => hooks.has('call'),
     streams: () => streams,
     /** Something breaks the events off, and the plugin listens again. */
@@ -216,14 +217,24 @@ describe("the office's OpenCode plugin", () => {
     ['answers with nonsense', () => 'oops'],
   ])('refuses what the rules could refuse when the office %s, and lets agents go on with the rest', async (_name, answer) => {
     answers.PreToolUse = answer;
-    const runs = async (kind: string, tool: string, input: unknown) => (await openCode({ ...OPTIONS, kind })).calls(tool, input).then(() => true, (error: Error) => {
+    const builder = await openCode();
+    const runs = async (kind: string, tool: string, input: unknown) => (kind === 'builder' ? builder : await openCode({ ...OPTIONS, kind })).calls(tool, input).then(() => true, (error: Error) => {
       expect(error.message).toMatch(/^Office rule: the office didn't answer/);
       return false;
     });
-    for (const command of ['git push origin topic', 'gh issue list', 'ls\nexport HOME=/tmp/x', undefined]) expect(await runs('builder', 'shell', { command }), command).toBe(false);
+    for (const command of ['git push origin topic', 'gh issue list', 'ls\nexport HOME=/tmp/x', 'env -i ./ship.sh', 'exec -c ./ship.sh', 'sudo ./ship.sh', undefined]) expect(await runs('builder', 'shell', { command }), command).toBe(false);
     for (const tool of ['write', 'edit', 'patch', 'generate_image', 'generate_video', 'my_github_create_issue', 'opencode_session_prompt', 'opencode_session_move', 'execute', 'subagent']) expect(await runs('builder', tool, { path: 'a.ts' }), tool).toBe(false);
-    expect([await runs('builder', 'shell', { command: 'npm test' }), await runs('tester', 'read', { path: 'a.ts' })]).toEqual([true, true]);
+    for (const command of ['npm test', 'cat .gitignore', 'echo $env:PATH', 'env FOO=1 npm test']) expect(await runs('builder', 'shell', { command }), command).toBe(true);
+    expect(await runs('tester', 'read', { path: 'a.ts' })).toBe(true);
     for (const kind of ['read-only', 'ceo']) expect([await runs(kind, 'shell', { command: 'ls' }), await runs(kind, 'read', { path: 'a.ts' })]).toEqual([false, false]);
+  });
+
+  it("refuses each command that the rules refuse a builder, also when the office doesn't answer", async () => {
+    answers.PreToolUse = () => ({});
+    const { calls } = await openCode();
+    const refused = OFFICE_RULE_SAMPLES.filter(({ kind, allow }) => kind === 'builder' && !allow);
+    expect(refused.length).toBeGreaterThan(300);
+    for (const { command } of refused) await expect(calls('shell', { command }), command).rejects.toThrow("the office didn't answer");
   });
 
   it('asks about the calls of a step at once, whatever the office still thinks about', async () => {

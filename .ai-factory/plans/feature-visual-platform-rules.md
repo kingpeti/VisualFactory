@@ -2309,7 +2309,7 @@ As built (2026-12-26), where it differs from the tasks above (measured on OpenCo
 - No static shell denials: with any `shell` deny rule OpenCode refuses each line its scanner can't read, in PowerShell
   every one with an em dash in it. No `edit` or MCP patterns either: the office's answer covers them. The rules left
   (`opencodePermissions`) take away tools: questions, other sessions and worktrees, every subagent but the office's, and
-  for a read-only session edits and scripts. They are the session's own (`session.update`), which come after everybody's,
+  for a read-only session edits, scripts and pictures. They are the session's own (`session.update`), which come after everybody's,
   and its subagents inherit them.
 - A repository's own OpenCode setup is off (`OPENCODE_CONFIG_PROJECT_DISABLE`). A `plugin.use` policy or a plugin with the
   office's id in it drops the office's plugin without a word, in the middle of a turn too, and nothing the office sets
@@ -2323,7 +2323,7 @@ As built (2026-12-26), where it differs from the tasks above (measured on OpenCo
   (`general`, the manager's own) would go on without it: when the manager's OpenCode service starts, it takes over the
   work of every agent it knows, in the same database, with none of the rules. When the office doesn't answer, reading and commands the rules
   have nothing to say about go on for agents (as Codex's hook does), and nothing for a read-only session or the CEO.
-- A new rule, `away`, for OpenCode's tools that act on other sessions or take a session out of its folder: refused for
+- A new rule, `away`, for OpenCode's tools that read or act on other sessions or take one out of its folder: refused for
   every kind of session. On Claude Code and Codex, flags switch such tools off.
 - A kept OpenCode is recognised by the mark that Codex has (`CHECKED` in `launchMark`), not by `rulesAdapter`: one from
   before this finishes its turn, takes no new message, and is closed.

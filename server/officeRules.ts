@@ -28,7 +28,7 @@ export type ToolCall =
   | { kind: 'shell'; shell: 'bash' | 'powershell' | 'windows'; command: string }
   | { kind: 'write'; path: string }
   | { kind: 'mcp'; server: string; tool: string }
-  /** Acts on another session, or takes this one off its desk. */
+  /** Reaches another session, or takes this one off its desk. */
   | { kind: 'away'; name: string }
   | { kind: 'other'; name: string };
 
@@ -313,7 +313,7 @@ function checkCall(rules: OfficeRules, call: ToolCall, platform: NodeJS.Platform
     case 'mcp':
       return checkMcp(rules, call.server, call.tool);
     case 'away':
-      return denial('away', `${call.name} acts on other sessions or leaves your desk. Go on in this session, in ${rules.workDir}, instead.`);
+      return denial('away', `${call.name} reaches other sessions or leaves your desk. Go on in this session, in ${rules.workDir}, instead.`);
     case 'other':
       return ALLOW;
   }
