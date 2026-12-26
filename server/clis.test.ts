@@ -468,10 +468,10 @@ describe('launchArgs', () => {
   it('runs an OpenCode CEO read-only, on the office tools', () => {
     const office = { url: 'http://127.0.0.1:1/api/mcp/t', tools: ['company_status', 'save_notes'] };
     const { config } = openCode({ role: 'ceo', office });
-    expect(config.mcp.servers).toEqual({ office: { type: 'remote', url: office.url, oauth: false, codemode: false, protocol: 'legacy' } });
+    expect(config.mcp.servers).toEqual({ cubefarm: { type: 'remote', url: office.url, oauth: false, codemode: false, protocol: 'legacy' } });
     expect(config.permissions).toEqual(opencodeCeoPermissions(office.tools));
     expect(config.agents.cubefarm.permissions).toEqual(config.permissions); // the manager's own rules come before the agent's
-    expect(config.tool_output.max_bytes).toBeGreaterThan(READ_BYTES);
+    for (const most of [config.tool_output.max_bytes, config.tool_output.max_lines]) expect(most).toBeGreaterThan(READ_BYTES); // a file of empty lines
     expect(openCode().config).not.toHaveProperty('tool_output');
     expect(openCode().config.permissions).toEqual(opencodePermissions());
   });

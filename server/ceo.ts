@@ -267,6 +267,9 @@ export function scalePlan(t: TeamNow, size: number, max: number): ScalePlan {
 
 // ---------- prompts ----------
 
+/** Coding agents whose CEO reads files with the office's tools, not with their own. */
+export const readsThroughOffice = (cli?: AgentCli) => cli === 'codex' || cli === 'opencode';
+
 export function ceoSystemPrompt(options: {
   name: string;
   company: string;
@@ -279,7 +282,7 @@ export function ceoSystemPrompt(options: {
   cli?: AgentCli;
 }) {
   const officeTool = (name: string) => officeToolName(options.cli ?? 'claude', name);
-  const readWith = (options.cli ?? 'claude') === 'claude' ? 'Read, Glob and Grep' : `${officeTool('list_directory')} and ${officeTool('read_file')}`;
+  const readWith = readsThroughOffice(options.cli) ? `${officeTool('list_directory')} and ${officeTool('read_file')}` : 'Read, Glob and Grep';
   const manager = options.manager ? `the manager, ${options.manager}` : 'the human manager';
   return [
     `You are ${options.name}, the CEO of ${options.company || 'an autonomous software company'}, run from an office building called cubefarm. You work from the corner office in the lobby.`,

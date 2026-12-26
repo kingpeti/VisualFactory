@@ -69,6 +69,15 @@ describe('the CEO', () => {
     expect(ceoModel('claude-opus-5-5', 'codex', codexOffice, 'claude-opus-5-5')).toBe('gpt-5.5-codex');
     expect(ceoModel('ollama/gpt-oss:20b', 'codex', claudeOffice, 'claude-opus-5-5')).toBe('ollama/gpt-oss:20b');
   });
+
+  it("gives OpenCode its own kind of name, not one left over from Codex", () => {
+    const openCodeOffice = { defaultCli: 'opencode', defaultModel: 'openai/gpt-5.5' } as const;
+    for (const left of ['gpt-5.5', 'claude-opus-5-5']) {
+      expect(ceoModel(left, 'opencode', claudeOffice, 'claude-opus-5-5')).toBe('');
+      expect(ceoModel(left, 'opencode', openCodeOffice, 'claude-opus-5-5')).toBe('openai/gpt-5.5');
+    }
+    expect(ceoModel('anthropic/claude-opus-5-5', 'opencode', claudeOffice, 'claude-opus-5-5')).toBe('anthropic/claude-opus-5-5');
+  });
 });
 
 describe('modelSuggestions', () => {

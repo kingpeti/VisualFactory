@@ -924,10 +924,14 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
     finish({ ok, text: lastText, errors: ok ? [] : [turnError ?? `${label} exited${exitCode ? ` with code ${exitCode}` : ''} before finishing.`] });
   };
 
+  /** A CEO whose OpenCode may still be waiting for a model: what is typed there is lost when it never takes the task. */
+  const untaken = () => cli === 'opencode' && opts.role === 'ceo' && !kept;
+
   const handle: SessionHandle = {
     send(text) {
       if (!done && !live) throw new HttpError(409, `${label} is still starting; send it again in a moment.`);
       if (!done && live && !hasGuards(live)) throw new HttpError(409, 'This agent is finishing a turn from before the office was updated and takes no new message. Send it again when the turn is over.');
+      if (!done && untaken()) throw new HttpError(409, `${label} hasn't taken the task yet; send it again in a moment.`);
       if (!done && turnError) throw new HttpError(409, `${label}'s last turn failed, and this session is about to end; send it again in a moment.`);
       const proc = live?.proc;
       if (done || !proc) return;
@@ -1148,9 +1152,9 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
       }
     }, 1000);
     bootTimer = setTimeout(() => {
-      // Nobody would free the CEO, and all their later work would wait. Not `begun`: a message to them sets it too.
-      if (!done && !kept && cli === 'opencode' && opts.role === 'ceo') {
-        return finish({ ok: false, text: '', errors: [`${label} didn't take the task. Name a model for the CEO, as provider/model, or sign in to a provider in ${label}.`] });
+      // Nobody would free the CEO, and all their later work would wait.
+      if (!done && untaken()) {
+        return finish({ ok: false, text: '', errors: [`${label} didn't take the task. Name a model for the CEO, as provider/model, or sign in to a provider in ${label}. If it was at work, the office's plugin didn't load.`] });
       }
       if (done || begun || (cli === 'codex' && !enforced)) return;
       const unheard = cli === 'opencode' ? " With no model it waits: name one in this agent's setup, or sign in there. If it is at work, the office's plugin didn't load, and the office won't hear when it is done." : '';

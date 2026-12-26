@@ -22,7 +22,7 @@ interface Agent {
 }
 
 type Internals = {
-  state: { agents: Agent[]; repos: { id: string }[]; qa: object[] };
+  state: { agents: Agent[]; repos: { id: string }[]; qa: object[]; ceo: { queue: object[]; lastFingerprint: string | null } };
   repoRt: Map<string, { cloneStatus: string }>;
   agentRt: Map<string, { log: LogEntry[]; session: unknown; qaResume?: object; terminal: { outputAt: number } | null }>;
   activity: Map<string, number>;
@@ -135,9 +135,23 @@ describe("the CEO's coding agent", () => {
     swarm.updateAgent(CEO_ID, { cli: 'opencode' });
     const fourth = await chat('And on this one?');
     expect(fourth.opts).toMatchObject({ role: 'ceo', cli: 'opencode', model: '', resumeSessionId: undefined });
-    expect(fourth.opts.systemAppend).toContain('with office_list_directory and office_read_file.');
-    for (const tool of ['Call office_company_status first', 'with office_save_notes (', 'only through the office_ tools']) expect(fourth.opts.systemAppend).toContain(tool);
+    expect(fourth.opts.systemAppend).toContain('with cubefarm_list_directory and cubefarm_read_file.');
+    for (const tool of ['Call cubefarm_company_status first', 'with cubefarm_save_notes (', 'only through the cubefarm_ tools']) expect(fourth.opts.systemAppend).toContain(tool);
     expect(fourth.opts.systemAppend).not.toContain('mcp__office__');
+  });
+
+  it('reviews the company again when a review failed, though nothing changed', async () => {
+    const { swarm, internals, started } = await office();
+    internals.state.ceo.queue = []; // the floor's onboarding
+    for (const ok of [true, false]) {
+      const review = await started(() => {
+        swarm.requestReview();
+        internals.startCeoWork(); // the stubbed schedule's part
+      });
+      expect(internals.state.ceo.lastFingerprint).not.toBeNull();
+      review.callbacks.finished({ ...DONE, ok });
+      expect(internals.state.ceo.lastFingerprint !== null).toBe(ok);
+    }
   });
 
   it('is what the prompt preview and the CEO’s own details go by', async () => {

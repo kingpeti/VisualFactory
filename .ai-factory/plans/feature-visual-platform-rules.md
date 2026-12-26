@@ -2145,7 +2145,7 @@ method or CEO tool; the demo CEO changes in Task 89.
   line (:78): the office MCP also reaches an OpenCode CEO. docs/fork.md ledger row (droidsembly 8adf85b's
   mcp.servers.office as reference, hand port).
 
-- [x] Task 91: Verify and open the PR. (depends on 86-90)
+- [ ] Task 91: Verify and open the PR. (depends on 86-90)
   Gates: typecheck; `npx vitest run server/clis.test.ts server/cliRules.test.ts server/ceo.test.ts shared/models.test.ts
   client/src/ui/floorRows.test.ts`; full `npm test`; `npm run build`.
   Demo (4391): Real terminals; the CEO tab and the dashboard's CEO panel offer OpenCode; pick it and request a review: the
@@ -2166,18 +2166,22 @@ As built (2026-12-26), where it differs from the tasks above (measured on OpenCo
 - Everything is denied but `websearch` and the office's tools, instead of a list of denies: OpenCode has more ways to act than shell, edits and subagents (Code Mode, other sessions, automations,
   publishing artifacts), and gets new ones. That also takes the tools of the manager's own MCP servers from the CEO, as on
   the other two CLIs, so this residual is gone; the servers still start.
-- The office's tools are allowed by name (`OfficeTools.names`): `office_*` would let in a server called `office_mail`.
-- The CEO reads with `office_list_directory` and `office_read_file`, as on Codex, not with OpenCode's `read`, `glob` and
+- The office's server is `mcp.servers.cubefarm`, so its tools are `cubefarm_<tool>`: a manager may well have a server
+  called `office`. They are allowed by name (`OfficeTools.names`), since `cubefarm_*` would let in others.
+- The CEO reads with the office's `list_directory` and `read_file`, as on Codex, not with OpenCode's `read`, `glob` and
   `grep`. Those take a git repository around the office's home (a home folder kept in git, say) for the CEO's folder,
   follow a link out of a clone, and touch a network path before they ask: on Windows that signs in there. The cost: no
   search across a clone.
 - No `webfetch` either: it asks any address from this computer, the office's own and the local network's included, and
   could carry off what the CEO read. The cost: the CEO can't open a page that a brief links to.
 - A CEO whose OpenCode doesn't take the task within a minute (no model, nobody signed in) ends with that reason. Agents
-  have the watchdog; the CEO's later work would have waited for ever.
+  have the watchdog; the CEO's later work would have waited for ever. A message sent before then goes to their next
+  session, and a review that failed is due again though nothing changed (on every coding agent).
 - The demo keeps the office tools' `mcp__office__` names, which the signs' icons go by (`shared/activity.ts`).
-- `tool_output` is raised for the CEO: OpenCode cuts an answer at 2,000 lines or 50 KB and puts the whole in a file that
-  the CEO may not read.
+- `tool_output` is raised to 100,000 lines or 100 KB for the CEO: OpenCode cuts an answer at 2,000 lines or 50 KB unless
+  told otherwise, and puts the whole in a file that the CEO may not read.
+- `read_file` and `list_directory` see a link to a network share before they follow it (`leadsToShare`), for Codex too.
+- Task 91 stays open: its gate ran on the real CLI with a stand-in model, not yet with a real one.
 - `CEO_CLIS` is gone, with the picker's `only`: the CEO can run every CLI.
 - A manager's own OpenCode with a shared server doesn't pick up the CEO's or an agent's session that is at work or was
   stopped (tried): it doesn't know the agent `cubefarm`, or finds the port taken.

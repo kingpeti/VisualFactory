@@ -67,12 +67,13 @@ describe('the read-only CEO', () => {
   });
 
   it('has web search and the office tools on OpenCode, and nothing else', () => {
-    const rules = opencodeCeoPermissions(['company_status', 'save_notes']);
-    /** OpenCode's reading of its rules: the last one that fits. */
-    const effect = (action: string) => rules.findLast((rule) => rule.action === '*' || rule.action === action)?.effect;
-    for (const action of ['websearch', 'office_company_status', 'office_save_notes']) expect([action, effect(action)]).toEqual([action, 'allow']);
-    for (const action of ['webfetch', 'read', 'external_directory', 'shell', 'edit', 'subagent', 'question', 'execute', 'github_create_issue', 'office_mail_send', 'a_tool_of_a_later_version']) expect([action, effect(action)]).toEqual([action, 'deny']);
-    expect(rules.filter(({ action, resource }) => resource !== '*' || (action !== '*' && action.includes('*')))).toEqual([]);
+    // The last rule that fits decides, and a * in an action would take in the tools of the manager's own servers.
+    expect(opencodeCeoPermissions(['company_status', 'save_notes'])).toEqual([
+      { action: '*', resource: '*', effect: 'deny' },
+      { action: 'websearch', resource: '*', effect: 'allow' },
+      { action: 'cubefarm_company_status', resource: '*', effect: 'allow' },
+      { action: 'cubefarm_save_notes', resource: '*', effect: 'allow' },
+    ]);
   });
 });
 

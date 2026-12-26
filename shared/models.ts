@@ -30,7 +30,9 @@ export const ceoCliOf = (cli: AgentCli | ''): AgentCli => cli || 'claude';
 
 /** The model for the CEO on `cli`. On Claude Code they fall back to `ceoDefault`, never to the agents' default model. */
 export function ceoModel(own: string, cli: AgentCli, office: { defaultCli: AgentCli; defaultModel: string }, ceoDefault: string): string {
-  return effectiveModel(own, cli, cli === 'claude' ? { defaultCli: 'claude', defaultModel: ceoDefault } : office, ceoDefault);
+  // A bare name is left over from Codex: OpenCode's are provider/model. The CEO's field shows what will run instead.
+  const named = cli === 'opencode' && !own.includes('/') ? '' : own;
+  return effectiveModel(named, cli, cli === 'claude' ? { defaultCli: 'claude', defaultModel: ceoDefault } : office, ceoDefault);
 }
 
 /** Claude Code models offered as suggestions in the office's model fields. */

@@ -653,13 +653,13 @@ describe('an OpenCode agent in a terminal', () => {
 
     it("has the office's tools", async () => {
       const { config, meta } = await openCeo();
-      expect(config.mcp.servers.office.url).toMatch(new RegExp(`/api/mcp/${meta.token}$`));
+      expect(config.mcp.servers.cubefarm.url).toMatch(new RegExp(`/api/mcp/${meta.token}$`));
       expect(config.permissions).toEqual(opencodeCeoPermissions(['company_status']));
     });
 
     it("ends when it doesn't take the task, for all their later work would wait", async () => {
       const { cb, handle, later } = await openCeo();
-      handle.send('Are you there?');
+      expect(() => handle.send('Are you there?')).toThrow(expect.objectContaining({ status: 409 })); // the office keeps it for the next session
       await later(59_000);
       expect(cb.finished).not.toHaveBeenCalled();
       await later(1000);
@@ -667,8 +667,9 @@ describe('an OpenCode agent in a terminal', () => {
     });
 
     it('goes on when it took the task', async () => {
-      const { cb, hears, later } = await openCeo();
+      const { cb, handle, hears, later } = await openCeo();
       hears('UserPromptSubmit', { prompt: 'go' });
+      handle.send('One more thing.');
       await later(120_000);
       expect(cb.finished).not.toHaveBeenCalled();
     });

@@ -9,7 +9,7 @@ import { run } from './exec.ts';
 import { ceoCliOf, localModel, type LocalProvider } from '../shared/models.ts';
 import type { AgentCli, AgentRole, CliView, EffortLevel } from '../shared/types.ts';
 import type { BoxVersions } from './boxScripts.ts';
-import { CLAUDE_CEO_DENIED_TOOLS, claudeAddDirs, codexAgentArgs, codexCeoArgs, opencodeCeoPermissions, opencodePermissions } from './cliRules.ts';
+import { CLAUDE_CEO_DENIED_TOOLS, claudeAddDirs, codexAgentArgs, codexCeoArgs, OPENCODE_OFFICE, opencodeCeoPermissions, opencodePermissions } from './cliRules.ts';
 import { GUARDED_COMMAND_SOURCE, type OfficeRules } from './officeRules.ts';
 import { parseVersion, versionAtLeast } from './versions.ts';
 
@@ -452,6 +452,15 @@ export function codexHookArgs(command: string, checked: boolean): string[] {
  */
 export const CROSS_TURN_TOOLS = ['Monitor', 'ScheduleWakeup', 'CronCreate', 'CronDelete', 'CronList', 'RemoteTrigger'];
 
+/** An OpenCode session's MCP servers. Their tools are offered as they are (no Code Mode), and no newer protocol is tried first. */
+function openCodeServers({ browser, office }: LaunchContext) {
+  const common = { codemode: false, protocol: 'legacy' };
+  return {
+    ...(browser && { playwright: { type: 'local', command: [browser.command, ...browser.args], ...common } }),
+    ...(office && { [OPENCODE_OFFICE]: { type: 'remote', url: office.url, oauth: false, ...common } }), // the address is the key to it
+  };
+}
+
 function openCodeLaunch(ctx: LaunchContext): Launch {
   const local = localModel(ctx.model);
   const name = local ? `${local.provider.id}/${local.model}` : ctx.model;
@@ -459,7 +468,6 @@ function openCodeLaunch(ctx: LaunchContext): Launch {
   const named = model && { model: name }; // one it can't read would cost the whole agent
   const { office } = ctx;
   const permissions = ctx.role === 'ceo' ? opencodeCeoPermissions(office?.tools ?? []) : opencodePermissions();
-  const server = { codemode: false, protocol: 'legacy' }; // its tools offered as they are, and no new protocol tried first
   const config = {
     plugins: [{ package: ctx.plugin, options: { sessionID: ctx.sessionId, notifyUrl: ctx.notify.url, agent: OPENCODE_AGENT, ...(model && { model }), ...(ctx.resumeId && { prompt: ctx.prompt }) } }],
     instructions: [ctx.files.system],
@@ -469,13 +477,8 @@ function openCodeLaunch(ctx: LaunchContext): Launch {
     default_agent: OPENCODE_AGENT,
     agents: { [OPENCODE_AGENT]: { description: "The office's sessions", mode: 'primary', hidden: false, ...named, permissions } },
     ...(local && model && opencodeLocal(local.provider, model.id)),
-    mcp: {
-      servers: {
-        ...(ctx.browser && { playwright: { type: 'local', command: [ctx.browser.command, ...ctx.browser.args], ...server } }),
-        ...(office && { office: { type: 'remote', url: office.url, oauth: false, ...server } }), // the address is the key to it
-      },
-    },
-    ...(office && { tool_output: { max_lines: 10_000, max_bytes: 100_000 } }), // the rest of a longer answer goes to a file they can't read
+    mcp: { servers: openCodeServers(ctx) },
+    ...(office && { tool_output: { max_lines: 100_000, max_bytes: 100_000 } }), // the rest of a longer answer goes to a file they can't read
   };
   return {
     // A server of its own (--standalone): the shared one would run every agent with the first one's config. The prompt
