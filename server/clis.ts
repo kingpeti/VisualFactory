@@ -865,7 +865,7 @@ const MISSED = { hook_event_name: 'TurnError', error: 'the office missed how thi
 // OpenCode sets a plugin up again whenever this file or another plugin changes: what its process has done is kept apart,
 // maybe by an older version of this file, which didn't know all of it.
 const kept = (globalThis[Symbol.for('cubefarm.office')] ??= {});
-const state = Object.assign(kept, { up: 0, placed: false, prompted: false, waiting: false, overdue: new Set(), unfinished: false, late: undefined, first: false, stopped: false, turn: undefined, broke: undefined, interrupted: false, message: '', reply: '', line: Promise.resolve(), ...kept });
+const state = Object.assign(kept, { up: 0, reports: 0, placed: false, prompted: false, waiting: false, overdue: new Set(), unfinished: false, late: undefined, first: false, stopped: false, turn: undefined, broke: undefined, interrupted: false, message: '', reply: '', line: Promise.resolve(), ...kept });
 
 export default {
   id: 'cubefarm.office',
@@ -910,6 +910,17 @@ export default {
 
     // One after another: the office must not hear that a turn ended before it hears that it began.
     const tell = (body) => (state.line = state.line.then(() => send(body)));
+    // Whether this plugin is there, until the office has heard it: with no office for two minutes, the terminal keeper drops
+    // what it was told. Not again in line, where it would hold up a prompt.
+    const report = async (hook_event_name) => {
+      const mine = (state.reports += 1);
+      let { heard } = await tell({ hook_event_name });
+      while (!heard) {
+        await new Promise((resolve) => setTimeout(resolve, 5000));
+        if (state.reports !== mine) return;
+        ({ heard } = await send({ hook_event_name }));
+      }
+    };
     const stop = new AbortController();
 
     // Not told at once: a message that waited may go on with the work, and when OpenCode is closing nobody stopped it.
@@ -1053,13 +1064,13 @@ export default {
       });
     }
     state.up += 1;
-    tell({ hook_event_name: 'Ready' });
+    report('Ready');
     return () => {
       stop.abort();
       clearTimeout(ending);
       // One of several, maybe: each folder that OpenCode has open sets it up, and /reload does before it lets the old one go.
       state.up -= 1;
-      if (!state.up) tell({ hook_event_name: 'Gone' });
+      if (!state.up) report('Gone');
     };
   },
 };

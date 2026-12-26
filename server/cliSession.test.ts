@@ -854,9 +854,9 @@ describe('an OpenCode agent in a terminal', () => {
     const { hears, cb, later } = await open();
     hears('Ready');
     hears('UserPromptSubmit', { prompt: 'go' });
-    hears('Gone');
+    expect(hears('Gone')).toEqual({ heard: true }); // else the plugin tells it again
     await later(30_000); // another plugin takes its time
-    hears('Ready');
+    expect(hears('Ready')).toEqual({ heard: true });
     await later(120_000);
     expect(cb.finished).not.toHaveBeenCalled();
     hears('Gone');
@@ -881,6 +881,22 @@ describe('an OpenCode agent in a terminal', () => {
     expect(cb.finished).not.toHaveBeenCalled();
     await later(5500);
     expect(cb.finished).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ok: false, errors: [expect.stringContaining("dropped the office's plugin")] }));
+  });
+
+  it('goes on when the plugin came back while no office was there to hear it', async () => {
+    const { hears, later } = await open();
+    hears('UserPromptSubmit', { prompt: 'go' });
+    hears('Gone');
+    keeper.kept = [keptCli({ ...keeper.started[0].meta, token: 'kept' })];
+    const again = new AgentTerminal();
+    await reconnectClis(() => again);
+    const cb = callbacks();
+    start(again, cb, { cli: 'opencode', prompt: '', reattach: true, keepAlive: true });
+    await later(5000);
+    expect(handleHook('kept', { hook_event_name: 'Ready' })).toEqual({ heard: true }); // told again
+    expect(keeper.adoptedMeta).toMatchObject({ gone: false });
+    await later(120_000);
+    expect(cb.finished).not.toHaveBeenCalled();
   });
 
   it("is closed at its prompt when OpenCode drops the office's plugin there", async () => {

@@ -295,12 +295,14 @@ function wire(live: LiveCli, office?: OfficeTools, takesKeys = true) {
     clearTimeout(live.goneTimer);
     if (live.gone) live.goneTimer = setTimeout(() => (live.session ? live.session.unplugged?.() : void endLive(live)), GONE_MS);
   };
-  waitForPlugin(); // it may have gone before the office was restarted
+  waitForPlugin(); // it may have gone before the office was restarted, and tells if it's back
   const hook = (body: Record<string, unknown>) => {
     if (body.hook_event_name === 'Ready' || body.hook_event_name === 'Gone') {
       live.gone = body.hook_event_name === 'Gone';
       remember(live);
       waitForPlugin();
+      live.session?.hook(body);
+      return { heard: true }; // or the plugin tells it again
     }
     return live.session ? live.session.hook(body) : idleHook(live, body);
   };

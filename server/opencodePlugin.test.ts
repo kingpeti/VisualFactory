@@ -121,7 +121,7 @@ beforeEach(() => {
   folder = fs.mkdtempSync(path.join(os.tmpdir(), 'opencode plugin-'));
   for (const [name, text] of Object.entries(OPENCODE_PLUGIN_FILES)) fs.writeFileSync(path.join(folder, name), text);
   told.length = asked.length = ready = gone = 0;
-  answers = {};
+  answers = { Ready: () => ({ heard: true }), Gone: () => ({ heard: true }) };
   cleanUps = [];
   delete (globalThis as Record<symbol, unknown>)[Symbol.for('cubefarm.office')];
   vi.stubGlobal('fetch', async (url: string, { body }: { body: string }) => {
@@ -264,6 +264,29 @@ describe("the office's OpenCode plugin", () => {
     stop?.();
     await setUp();
     await vi.waitFor(() => expect([ready, gone]).toEqual([2, 1]));
+  });
+
+  it('tells whether it is there until the office has heard it, and never what no longer holds', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const later = async (ms: number) => {
+      await vi.advanceTimersByTimeAsync(ms);
+      await settle();
+    };
+    answers.Ready = answers.Gone = () => ({}); // the terminal keeper's, for one it held too long
+    const { stop, setUp, submit } = await openCode();
+    await later(11_000);
+    expect([ready, gone]).toEqual([3, 0]);
+    await submit('Build it'); // which doesn't wait for that
+    expect(heard()).toEqual([['UserPromptSubmit', 'Build it']]);
+    stop?.();
+    await later(11_000);
+    expect([ready, gone]).toEqual([3, 3]);
+    await setUp();
+    await later(6000);
+    expect([ready, gone]).toEqual([5, 3]);
+    answers.Ready = () => ({ heard: true });
+    await later(60_000);
+    expect([ready, gone]).toEqual([6, 3]);
   });
 
   it('is there as long as one of several is, whichever goes first', async () => {
