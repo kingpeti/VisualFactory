@@ -703,13 +703,16 @@ describe('an OpenCode agent in a terminal', () => {
   });
 
   it('is stopped when it goes on by itself with nobody following, not while the office does', async () => {
-    const { hears, later } = await open();
+    const { terminal, hears, later } = await open();
+    terminal.onIdleRefusal = vi.fn();
     hears('UserPromptSubmit', { prompt: 'go' });
     expect(hears('StepStarted')).toEqual({});
     hears('TurnComplete', { last_assistant_message: 'Done.' });
     await later(3000);
     expect(hears('UserPromptSubmit')).toEqual({}); // /compact begins like that
+    expect(terminal.onIdleRefusal).not.toHaveBeenCalled();
     expect(hears('StepStarted')).toEqual({ decision: 'block' });
+    expect(terminal.onIdleRefusal).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('the office stopped it'));
   });
 
   it("is interrupted when its plugin says so, not at an Esc, which asks for a second one", async () => {
@@ -757,7 +760,7 @@ describe('an OpenCode agent in a terminal', () => {
   });
 
   it('tells the manager why a follow-up they typed there was refused, and leaves it out of the next message', async () => {
-    const { terminal, hears, later, run, id } = await open();
+    const { terminal, hears, later, run, id, meta } = await open();
     hears('UserPromptSubmit', { prompt: 'go' });
     hears('TurnComplete', { last_assistant_message: 'Done.' });
     await later(3000);
@@ -766,10 +769,18 @@ describe('an OpenCode agent in a terminal', () => {
     const answer = hears('UserPromptSubmit', { prompt: 'more' });
     expect(answer).toMatchObject({ decision: 'block' });
     expect(terminal.onIdleRefusal).toHaveBeenCalledExactlyOnceWith(answer.reason);
-    const next = run({ prompt: 'Fix it', resumeSessionId: id }, callbacks()); // OpenCode has put "more" back into its input
+    expect(keeper.started[0].meta).toMatchObject({ refused: true }); // OpenCode has put "more" back into its input
+    const next = run({ prompt: 'Fix it', resumeSessionId: id }, callbacks());
     next.send('And that');
-    expect(keeper.typed.filter((keys) => keys !== '\r')).toEqual(['\x1b[1;2H\x7f\x1b[200~Fix it\x1b[201~', '\x1b[200~And that\x1b[201~']);
+    expect(keeper.typed.filter((keys) => keys !== '\r')).toEqual(['\x1b[1;2H\x7f', '\x1b[200~Fix it\x1b[201~', '\x1b[200~And that\x1b[201~']);
+    expect(keeper.started[0].meta).toMatchObject({ refused: false });
     next.stop();
+    keeper.typed.length = 0;
+    keeper.kept = [keptCli({ ...kept('issue'), ...meta, cli: 'opencode', busy: false, refused: true })]; // the office was restarted
+    const again = new AgentTerminal();
+    await reconnectClis(() => again);
+    start(again, callbacks(), { cli: 'opencode', prompt: 'Fix it', resumeSessionId: meta.resumeId }).stop();
+    expect(keeper.typed[0]).toBe('\x1b[1;2H\x7f');
   });
 
   it("isn't started on a model it can't read, which would cost it the office's agent", async () => {

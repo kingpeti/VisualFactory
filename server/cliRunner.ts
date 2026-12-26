@@ -204,7 +204,7 @@ interface LiveCli {
   rules?: OfficeRules;
   /** launchMark; absent for one from before the git guard. */
   guard?: string;
-  /** The office refused the last prompt typed there. */
+  /** OpenCode: its input holds a prompt that the office refused. */
   refused?: boolean;
 }
 const lives = new Map<AgentTerminal, LiveCli>();
@@ -265,9 +265,10 @@ interface CliMeta {
   /** Absent for a CLI started before the office had rules or the git guard (reconnectClis closes it). */
   rules?: OfficeRules;
   guard?: string;
+  refused?: boolean;
 }
 
-const metaOf = (live: LiveCli): CliMeta => ({ agentId: live.agentId, cli: live.cli, token: live.token, dir: live.dir, resumeId: live.resumeId, opening: live.opening, busy: !!live.session || !!live.unfollowed, rules: live.rules, guard: live.guard });
+const metaOf = (live: LiveCli): CliMeta => ({ agentId: live.agentId, cli: live.cli, token: live.token, dir: live.dir, resumeId: live.resumeId, opening: live.opening, busy: !!live.session || !!live.unfollowed, rules: live.rules, guard: live.guard, refused: live.refused });
 const remember = (l: LiveCli) => l.proc?.setMeta(metaOf(l));
 
 /** A CLI is running in its terminal: its output, its hooks, the terminal's size and (`takesKeys`) what is typed there are connected. */
@@ -331,7 +332,7 @@ export async function reconnectClis(terminalFor: (agentId: string) => AgentTermi
     }
     const rules = officeRulesSchema.safeParse(meta.rules).data;
     if (meta.rules && !rules) debugLog('rules', 'dropped saved rules', { agentId: meta.agentId });
-    const live: LiveCli = { agentId: meta.agentId, cli: meta.cli, term, proc: adoptPty(heldCli), token: meta.token, dir: meta.dir, resumeId: meta.resumeId ?? null, opening: meta.opening, statusLine: '🏢 cubefarm', shots: new Set(), session: null, unfollowed: !!meta.busy, rules, guard: meta.guard };
+    const live: LiveCli = { agentId: meta.agentId, cli: meta.cli, term, proc: adoptPty(heldCli), token: meta.token, dir: meta.dir, resumeId: meta.resumeId ?? null, opening: meta.opening, statusLine: '🏢 cubefarm', shots: new Set(), session: null, unfollowed: !!meta.busy, rules, guard: meta.guard, refused: meta.refused };
     wire(live, undefined, hasGuards(live));
     if ((isEnforced(live.cli, false) && !rules) || (!meta.busy && !hasGuards(live))) {
       // Its hooks, static rules and git guard are launch settings, which it can't take on any more: a fresh CLI goes on
@@ -528,14 +529,16 @@ function idleHook(live: LiveCli, b: Record<string, unknown>): Record<string, unk
     case 'UserPromptSubmit': {
       const text = String(b.prompt ?? '').trim();
       if (!text) return {};
-      live.refused = !live.term.onIdlePrompt?.(text);
-      if (!live.refused) return {};
+      const taken = live.term.onIdlePrompt?.(text);
+      live.refused = live.cli === 'opencode' && !taken;
+      remember(live);
+      if (taken) return {};
       const reason = "The office couldn't take that on as a follow-up right now (see the agent's panel). Nothing was sent.";
-      if (live.cli === 'opencode') live.term.onIdleRefusal?.(reason); // its own screen only says that something failed
+      if (live.refused) live.term.onIdleRefusal?.(reason); // its own screen only says that something failed
       return { decision: 'block', reason };
     }
     case 'StepStarted': // OpenCode went on by itself: its plugin stops it
-      debugLog('opencode', 'stopped work nobody follows', { agentId: live.agentId });
+      live.term.onIdleRefusal?.('OpenCode went on after the task was done (something it had left running ended, or a command like /goal), so the office stopped it. Send a message to go on.');
       return { decision: 'block' };
     case 'StatusLine':
       return { statusLine: live.statusLine };
@@ -929,10 +932,12 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
       // Pasted, so newlines stay in the message instead of sending it early; then Enter.
       const clean = text.replace(/\x1b\[20[01]~/g, '').replace(/\r\n?/g, '\n');
       launched.push(clean.trim());
-      // OpenCode puts a prompt the office refused back into its input: Shift+Home and Backspace empty it.
-      const left = cli === 'opencode' && live?.refused ? '\x1b[1;2H\x7f' : '';
-      if (live) live.refused = false;
-      quietly(() => proc.write(`${left}\x1b[200~${clean}\x1b[201~`));
+      if (live?.refused) {
+        quietly(() => proc.write('\x1b[1;2H\x7f')); // Shift+Home, Backspace: OpenCode put it back into its input
+        live.refused = false;
+        remember(live);
+      }
+      quietly(() => proc.write(`\x1b[200~${clean}\x1b[201~`));
       setTimeout(() => quietly(() => live?.proc?.write('\r')), 150);
     },
     stop() {

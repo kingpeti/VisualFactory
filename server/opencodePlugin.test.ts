@@ -222,6 +222,18 @@ describe("the office's OpenCode plugin", () => {
     answers.StepStarted = () => ({ decision: 'block' });
     turn();
     await vi.waitFor(() => expect(did).toEqual([['interrupt', { sessionID: SESSION }]]));
+    // It isn't the manager who stopped that: the office may have a new session there by the time it would hear of it.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    says('execution.interrupted', { reason: 'user' });
+    await settle();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(heard().at(-1)?.[0]).toBe('StepStarted');
+    answers = {};
+    turn();
+    says('execution.interrupted', { reason: 'user' });
+    await settle();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(heard().at(-1)?.[0]).toBe('Interrupt');
   });
 
   it('says why a turn failed', async () => {

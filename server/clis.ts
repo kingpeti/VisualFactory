@@ -825,7 +825,7 @@ process.stdin.on('end', async () => {
 const OPENCODE_PLUGIN_SOURCE = String.raw`// cubefarm: tells the office what OpenCode's session does, and puts its prompts on the agent and model it was started for.
 const EVENTS = ['session.text.ended', 'session.step.started', 'session.execution.started', 'session.execution.succeeded', 'session.execution.failed', 'session.execution.interrupted'];
 // OpenCode sets a plugin up again whenever this file or another plugin changes: what its process has done is kept apart.
-const state = (globalThis[Symbol.for('cubefarm.office')] ??= { placed: false, prompted: false, waiting: false, commands: new Set(), unfinished: false, late: undefined, first: false, message: '', reply: '', line: Promise.resolve() });
+const state = (globalThis[Symbol.for('cubefarm.office')] ??= { placed: false, prompted: false, waiting: false, commands: new Set(), unfinished: false, late: undefined, first: false, stopped: false, message: '', reply: '', line: Promise.resolve() });
 
 export default {
   id: 'cubefarm.office',
@@ -883,11 +883,18 @@ export default {
             clearTimeout(ending);
             clearTimeout(state.late);
             state.first = true;
+            state.stopped = false;
             tell({ hook_event_name: 'UserPromptSubmit' }); // one no prompt began, too: a subagent's result, say
           } else if (type === 'session.step.started') {
             // Something it left behind ended after the office was done with it (Esc, a server the office stopped): it
             // would work on with nobody following. Not known before the model is asked: /compact begins the same way.
-            if (state.first) tell({ hook_event_name: 'StepStarted' }).then((answer) => answer.decision === 'block' && ctx.session.interrupt({ sessionID })).catch(() => {});
+            if (state.first) {
+              tell({ hook_event_name: 'StepStarted' }).then((answer) => {
+                if (answer.decision !== 'block') return;
+                state.stopped = true;
+                return ctx.session.interrupt({ sessionID });
+              }).catch(() => {});
+            }
             state.first = false;
           } else if (type === 'session.execution.succeeded') {
             if (state.waiting) continue;
@@ -895,7 +902,7 @@ export default {
             else over();
           } else if (type === 'session.execution.failed') {
             tell({ hook_event_name: 'TurnError', error: String(data.error?.message || data.error?.type || 'error') });
-          } else {
+          } else if (!state.stopped) {
             // Not when a message that waited goes on at once, nor when OpenCode is closing.
             ending = setTimeout(() => tell({ hook_event_name: 'Interrupt' }), 1000);
           }

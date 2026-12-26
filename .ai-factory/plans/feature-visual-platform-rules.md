@@ -2015,7 +2015,7 @@ launchArgs); demo ids change in Task 83.
   Logging: one `console.warn` with the count ("Dropped <n> OpenCode 1.x sessions: those agents start a fresh OpenCode 2
   session."); `debugLog('opencode', 'dropped V1 session', { agentId })`.
 
-- [ ] Task 84: Docs. (depends on 80-83) (#19)
+- [x] Task 84: Docs. (depends on 80-83) (#19)
   docs/agents.md :28-37 (OpenCode 2 finds Ollama and LM Studio itself; CUBEFARM_<ID>_URL becomes the provider's baseURL;
   llama.cpp and oMLX are compatible providers; vLLM discovery shares oMLX's port 8000; a resumed session keeps its first
   model; effort unused). how-it-works :80 (plugin folder, a private --standalone server per agent, office ses_cubefarm
@@ -2024,7 +2024,7 @@ launchArgs); demo ids change in Task 83.
   rules still rely on prompts for them, which PR 18 replaces with the office rules).
   CLAUDE.md code map :76-77, :84. docs/fork.md ledger row (droidsembly 8adf85b, fa4e3fa, b10b23b; hand port).
 
-- [ ] Task 85: Verify and open the PR. (depends on 80-84)
+- [x] Task 85: Verify and open the PR. (depends on 80-84)
   Gates: typecheck; `npx vitest run server/clis.test.ts server/cliRules.test.ts server/browser.test.ts
   server/opencodePlugin.test.ts`; full `npm test`; `npm run build`. Demo (4391): Real terminals, an OpenCode agent's
   fake session runs labelled OpenCode and finishes; after a demo restart no "Dropped" warning. No UI change: no screenshots.
@@ -2054,6 +2054,8 @@ As built (2026-12-26), where it differs from the tasks above (measured on OpenCo
   refused), and one end for every turn. Subagents work in the background, and a command that runs over its time limit
   moves there: a turn that waits for one isn't over (for a command, 10 minutes at most: it may be a server). What ends
   later wakes OpenCode by itself, and the plugin stops that when no session of the office follows it.
+- Esc before the first answer: OpenCode takes the prompt out of the conversation and puts it back into its input, and the
+  office leaves it there. It goes out with the next message, which would be the only thing the agent knew otherwise.
 - After a failed turn the CLI closes instead of waiting for a follow-up: its input takes nothing while its model is gone.
 - The agent's commands don't inherit the office's config: an `opencode` they run would load the plugin and send the task
   again.
@@ -2065,6 +2067,8 @@ As built (2026-12-26), where it differs from the tasks above (measured on OpenCo
   `provider/model` is refused at the start (OpenCode would drop the whole agent; Claude Code's own bare names count as
   none, as for Codex), self-update off through the environment
   (the config key does nothing), and quitting in the middle of a turn isn't "done".
+- The gate ran on the real CLI through the office's runner, with a stand-in model on this computer (no sign-in, no global
+  install). A real model and a whole issue on the scratch repository are still the owner's to try.
 
 ### Phase 17: CEO on OpenCode 2 (M2, PR 17)
 PR: `feat(ceo): run the CEO read-only on OpenCode 2`. Closes #21. Branch `feature/visual-ceo-opencode`. Depends on PR 14, 16.
