@@ -66,11 +66,10 @@ describe('the read-only CEO', () => {
     expect(codexCeoArgs(true).join(' ')).toContain('-c windows.sandbox="unelevated" --sandbox read-only');
   });
 
-  it('has web search and the office tools on OpenCode, and nothing else', () => {
+  it('has the office tools on OpenCode, and nothing else', () => {
     // The last rule that fits decides, and a * in an action would take in the tools of the manager's own servers.
     expect(opencodeCeoPermissions(['company_status', 'save_notes'])).toEqual([
       { action: '*', resource: '*', effect: 'deny' },
-      { action: 'websearch', resource: '*', effect: 'allow' },
       { action: 'cubefarm_company_status', resource: '*', effect: 'allow' },
       { action: 'cubefarm_save_notes', resource: '*', effect: 'allow' },
     ]);

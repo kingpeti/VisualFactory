@@ -2163,9 +2163,12 @@ method or CEO tool; the demo CEO changes in Task 89.
   issues. No AI attribution (D37). Tick Tasks 86-91.
 
 As built (2026-12-26), where it differs from the tasks above (measured on OpenCode 2.4.4 and 2.6.7, on Windows):
-- Everything is denied but `websearch` and the office's tools, instead of a list of denies: OpenCode has more ways to act than shell, edits and subagents (Code Mode, other sessions, automations,
+- Everything is denied but the office's tools, instead of a list of denies: OpenCode has more ways to act than shell, edits and subagents (Code Mode, other sessions, automations,
   publishing artifacts), and gets new ones. That also takes the tools of the manager's own MCP servers from the CEO, as on
   the other two CLIs, so this residual is gone; the servers still start.
+- No `websearch` either: until somebody has chosen a provider in OpenCode, it opens a form and waits, and the CEO with it.
+  A plugin can cancel that form in 2.6.7 (`ctx.session.form`), not in 2.4.4, and can't see whether one was chosen. The
+  agents of #111 have the same form.
 - The office's server is `mcp.servers.cubefarm`, so its tools are `cubefarm_<tool>`: a manager may well have a server
   called `office`. They are allowed by name (`OfficeTools.names`), since `cubefarm_*` would let in others.
 - The CEO reads with the office's `list_directory` and `read_file`, as on Codex, not with OpenCode's `read`, `glob` and
@@ -2184,8 +2187,7 @@ As built (2026-12-26), where it differs from the tasks above (measured on OpenCo
 - Task 91's gate, 2026-12-26, Windows, OpenCode 2.6.7 with Claude Sonnet 5.6 ($0.41): a review with notes and a floor
   profile; no tool for a shell command, a file edit, a web page or a subagent; two files outside the clones refused;
   a message of 10,663 characters read from its task file; a message sent in the middle of a turn; a stop; a job done
-  again after the office was killed. Web search was offered, but that OpenCode account has no credit for it (HTTP 402).
-  2.4.4 ran with the stand-in model only.
+  again after the office was killed. 2.4.4 ran with the stand-in model only.
 - `CEO_CLIS` is gone, with the picker's `only`: the CEO can run every CLI.
 - A manager's own OpenCode with a shared server doesn't pick up the CEO's or an agent's session that is at work or was
   stopped (tried): it doesn't know the agent `cubefarm`, or finds the port taken.
