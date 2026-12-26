@@ -2179,7 +2179,8 @@ As built (2026-12-26), where it differs from the tasks above (measured on OpenCo
   could carry off what the CEO read. The cost: the CEO can't open a page that a brief links to.
 - A CEO whose OpenCode doesn't take the task within a minute (no model, nobody signed in) ends with that reason. Agents
   have the watchdog; the CEO's later work would have waited for ever. A message sent before then goes to their next
-  session, and a review that failed is due again though nothing changed, after twice the wait (on every coding agent).
+  session, and a review that failed is due again though nothing changed (on every coding agent). Each failure in
+  a row doubles the interval, counted from the start of the last review, up to 16 times.
 - The demo keeps the office tools' `mcp__office__` names, which the signs' icons go by (`shared/activity.ts`).
 - `tool_output` is raised to 100,000 lines or 100 KB for the CEO: OpenCode cuts an answer at 2,000 lines or 50 KB unless
   told otherwise, and puts the whole in a file that the CEO may not read.

@@ -226,6 +226,7 @@ interface CeoState {
   job: CeoJob | null; // the job the CEO is on right now
   lastReviewAt: number | null;
   lastFingerprint: string | null; // company state at the last review; unchanged means the next review is skipped
+  failedReviews: number; // since a job of theirs went well
 }
 
 /** An open issue whose PR was closed: auto-assign leaves it for the manager (closeCleanup.ts toHold). */
@@ -574,7 +575,7 @@ export class Swarm {
     agents: [],
     qa: [],
     requests: [],
-    ceo: { queue: [], job: null, lastReviewAt: null, lastFingerprint: null },
+    ceo: { queue: [], job: null, lastReviewAt: null, lastFingerprint: null, failedReviews: 0 },
     messages: [],
     phoneReadAt: 0,
     prLimits: PR_LIMITS_VERSION,
@@ -646,7 +647,6 @@ export class Swarm {
   private previews: Previews;
   private officeHead: string | null = null; // the commit the office runs (null: not a git checkout, so no self-update)
   private upstreamDrift: UpstreamDrift | null = null; // the manager's last upstream Check now, kept until a restart
-  private failedReviews = 0; // the CEO's reviews that failed since a job of theirs went well
   private officeUpdate = {
     behind: 0,
     requested: false,
@@ -5071,14 +5071,14 @@ export class Swarm {
       a.lastError = result.errors.join('; ') || 'Session failed';
       if (job?.kind === 'review') {
         this.state.ceo.lastFingerprint = null; // nobody looked: the next one is due though nothing changes
-        this.failedReviews++;
+        this.state.ceo.failedReviews++;
       }
       this.appendLog(a, [{ kind: 'error', text: `✗ ${a.lastError}` }]);
       const what = job ? jobLabel(job, this.ceoFloor(job.repoId)).toLowerCase() : 'working';
       this.postMessage('office', `⚠️ ${a.name} hit a problem while ${what}: ${a.lastError.slice(0, 240)}`);
     } else {
       a.status = 'done';
-      this.failedReviews = 0;
+      this.state.ceo.failedReviews = 0;
       const filed = this.ceoIssues.total ? ` · ${this.ceoIssues.total} issue${this.ceoIssues.total === 1 ? '' : 's'} filed` : '';
       this.appendLog(a, [{ kind: 'done', text: `✔ Done in ${this.minutes(a)}m · ${a.turns} turns${filed}` }]);
     }
@@ -5147,7 +5147,7 @@ export class Swarm {
 
   /** When the CEO's next review is due. Each one that fails doubles the wait, or a CEO who can't work would fail all night. */
   private reviewDueAt(): number {
-    return (this.state.ceo.lastReviewAt ?? 0) + this.state.settings.ceoHeartbeatMin * 60_000 * 2 ** Math.min(this.failedReviews, 4);
+    return (this.state.ceo.lastReviewAt ?? 0) + this.state.settings.ceoHeartbeatMin * 60_000 * 2 ** Math.min(this.state.ceo.failedReviews, 4);
   }
 
   private maybeHeartbeat() {
@@ -6202,6 +6202,7 @@ export class Swarm {
     const body = `${String(x.body ?? '').trim()}\n\n---\n_Filed by ${this.ceo().name}, the cubefarm CEO._`;
     const n = await this.backend.createIssue(repo.fullName, title, body);
     jobIssues.record(repo.id);
+    if (jobIssues !== this.ceoIssues || !this.state.ceo.job) void this.syncRepo(repo.id); // the end of the job came too early to do it
     return `Filed #${n} on floor ${repo.floor}: ${title}.`;
   }
 

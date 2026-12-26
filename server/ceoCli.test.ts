@@ -22,7 +22,7 @@ interface Agent {
 }
 
 type Internals = {
-  state: { agents: Agent[]; repos: { id: string }[]; qa: object[]; ceo: { queue: object[]; lastReviewAt: number | null }; settings: { ceoHeartbeatMin: number } };
+  state: { agents: Agent[]; repos: { id: string }[]; qa: object[]; ceo: { queue: object[]; lastReviewAt: number | null; failedReviews: number }; settings: { ceoHeartbeatMin: number } };
   repoRt: Map<string, { cloneStatus: string }>;
   agentRt: Map<string, { log: LogEntry[]; session: unknown; qaResume?: object; terminal: { outputAt: number } | null }>;
   activity: Map<string, number>;
@@ -178,22 +178,34 @@ describe("the CEO's coding agent", () => {
       review.callbacks.finished({ ...DONE, ok: false });
       expect([wait, dueAfter(wait - 0.5), dueAfter(wait + 0.5)]).toEqual([wait, false, true]);
     }
+    expect(ceo.failedReviews).toBe(5); // saved with the rest: a restart doesn't start over
     (await chat('Are you there?')).callbacks.finished(DONE);
     expect([dueAfter(0.5), dueAfter(1.5)]).toEqual([false, true]);
   });
 
   it('counts an issue in the job that filed it, though the next one has begun', async () => {
-    const { internals, backend, chat } = await office();
+    const { swarm, internals, backend, chat } = await office();
     let answer = (_issue: number) => {};
     vi.spyOn(backend, 'createIssue').mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    const sync = vi.spyOn(swarm, 'syncRepo').mockResolvedValue(undefined);
+    const file = () => internals.fileIssue({ floor: 1, title: 'Add a dark mode', body: '' });
     const first = await chat('File an issue.');
     const firstIssues = internals.ceoIssues;
-    const filing = internals.fileIssue({ floor: 1, title: 'Add a dark mode', body: '' });
+    const filing = file();
     first.callbacks.finished({ ...DONE, ok: false });
-    await chat('Did you?');
+    const second = await chat('Did you?');
+    expect(sync).not.toHaveBeenCalled();
     answer(7);
     await filing;
-    expect([firstIssues.total, internals.ceoIssues.total]).toEqual([1, 0]);
+    expect([firstIssues.total, internals.ceoIssues.total, sync.mock.calls.length]).toEqual([1, 0, 1]);
+
+    await file();
+    expect(sync).toHaveBeenCalledTimes(1); // the end of the job does it
+    const late = file();
+    second.callbacks.finished(DONE);
+    expect(sync).toHaveBeenCalledTimes(2);
+    await late;
+    expect(sync).toHaveBeenCalledTimes(3); // with no job after it, too
   });
 
   it('is what the prompt preview and the CEO’s own details go by', async () => {
