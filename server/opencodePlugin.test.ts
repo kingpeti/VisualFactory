@@ -37,6 +37,7 @@ async function openCode(options: object = OPTIONS, { refuse }: { refuse?: object
     options,
     session: { hook: async (name: string, handler: Handler) => void hooks.set(name, handler), switchAgent: record('switchAgent'), switchModel: record('switchModel'), prompt: record('prompt'), interrupt: record('interrupt') },
     shell: { hook: async (name: string, handler: Handler) => void hooks.set(name, handler) },
+    tool: { hook: async (name: string, handler: Handler) => void hooks.set(name, handler) },
     event: {
       async *subscribe({ types, signal }: { types: string[]; signal: AbortSignal }) {
         streams += 1;
@@ -59,12 +60,15 @@ async function openCode(options: object = OPTIONS, { refuse }: { refuse?: object
     did, stop, setUp, bus,
     streams: () => streams,
     submit: async (text: string, sessionID = SESSION) => hooks.get('prompt')?.({ sessionID, prompt: { text } }),
-    /** Runs a command, as its shell tool does; timeout 0: started in the background. */
-    command: (command: string, timeout: number, env: Record<string, string> = {}) => {
-      hooks.get('create.before')?.({ command, timeout, env });
+    /** What a command that the agent runs gets of this environment. */
+    environment: (env: Record<string, string>) => {
+      hooks.get('create.before')?.({ command: 'npm test', env });
       return env;
     },
-    idle: (...background: { kind: string; sessionID: string; command?: string }[]) => hooks.get('experimental.idle')?.({ sessionID: SESSION, background }),
+    /** A tool call returns; with a shellID its command still runs. */
+    returns: (input: object, metadata?: object) => hooks.get('execute.after')?.({ tool: 'shell', sessionID: SESSION, input, status: 'completed', result: { output: '', metadata } }),
+    fails: () => hooks.get('execute.after')?.({ tool: 'shell', sessionID: SESSION, input: undefined, status: 'error', error: {} }),
+    idle: (...background: { kind: string; sessionID: string; shellID?: string }[]) => hooks.get('experimental.idle')?.({ sessionID: SESSION, background }),
     otherIdle: () => hooks.get('experimental.idle')?.({ sessionID: 'ses_subagent', background: [] }),
     says: (type: string, data: object = {}) => bus.emit('event', { type: `session.${type}`, data: { sessionID: SESSION, ...data } }),
   };
@@ -184,12 +188,14 @@ describe("the office's OpenCode plugin", () => {
 
   it('waits for a command that ran over its time limit, but not for ever, nor for one started in the background', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    const { says, idle, command, stop } = await openCode();
-    command('npm run dev', 10_000); // tried first, then started for good
-    command('npm run dev', 0);
-    command('npm test', 120_000);
-    const server = { kind: 'shell', sessionID: SESSION, command: 'npm run dev' };
-    const tests = { kind: 'shell', sessionID: SESSION, command: 'npm test' };
+    const { says, idle, returns, fails, stop } = await openCode();
+    // The same command each time: only the shell tells them apart.
+    returns({ command: 'npm test' }, { status: 'completed', exit: 0 });
+    returns({ command: 'npm test', timeout: 1000 }, { status: 'running', shellID: 'sh_tests' });
+    returns({ command: 'npm test', background: true }, { status: 'running', shellID: 'sh_server' });
+    fails();
+    const server = { kind: 'shell', sessionID: SESSION, shellID: 'sh_server' };
+    const tests = { kind: 'shell', sessionID: SESSION, shellID: 'sh_tests' };
     idle(server);
     says('execution.succeeded');
     await settle();
@@ -216,8 +222,8 @@ describe("the office's OpenCode plugin", () => {
   });
 
   it("keeps the office's config from the commands the agent runs", async () => {
-    const { command } = await openCode();
-    expect(command('opencode run hi', 0, { OPENCODE_CONFIG_CONTENT: '{}', OPENCODE_CLI_CONFIG_CONTENT: '{}', PATH: '/bin' })).toEqual({ PATH: '/bin' });
+    const { environment } = await openCode();
+    expect(environment({ OPENCODE_CONFIG_CONTENT: '{}', OPENCODE_CLI_CONFIG_CONTENT: '{}', PATH: '/bin' })).toEqual({ PATH: '/bin' });
   });
 
   it('stops what goes on by itself once the office follows it no more', async () => {

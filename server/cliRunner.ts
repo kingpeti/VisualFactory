@@ -936,7 +936,8 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
       const clean = text.replace(/\x1b\[20[01]~/g, '').replace(/\r\n?/g, '\n');
       launched.push(clean.trim());
       if (live?.refused) {
-        quietly(() => proc.write('\x1b[1;2H\x7f')); // Shift+Home, Backspace: OpenCode put it back into its input
+        // OpenCode put it back into its input. Shift+Home, Backspace, Shift+End, Backspace: wherever the cursor is.
+        quietly(() => proc.write('\x1b[1;2H\x7f\x1b[1;2F\x7f'));
         live.refused = false;
         remember(live);
       }

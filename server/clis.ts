@@ -830,7 +830,7 @@ process.stdin.on('end', async () => {
 const OPENCODE_PLUGIN_SOURCE = String.raw`// cubefarm: tells the office what OpenCode's session does, and puts its prompts on the agent and model it was started for.
 const EVENTS = ['session.text.ended', 'session.step.started', 'session.execution.started', 'session.execution.succeeded', 'session.execution.failed', 'session.execution.interrupted'];
 // OpenCode sets a plugin up again whenever this file or another plugin changes: what its process has done is kept apart.
-const state = (globalThis[Symbol.for('cubefarm.office')] ??= { placed: false, prompted: false, waiting: false, commands: new Set(), unfinished: false, late: undefined, first: false, stopped: false, lost: false, message: '', reply: '', line: Promise.resolve() });
+const state = (globalThis[Symbol.for('cubefarm.office')] ??= { placed: false, prompted: false, waiting: false, overdue: new Set(), unfinished: false, late: undefined, first: false, stopped: false, lost: false, message: '', reply: '', line: Promise.resolve() });
 
 export default {
   id: 'cubefarm.office',
@@ -868,12 +868,16 @@ export default {
       // An opencode that the command runs would take the office's config, this plugin and its prompt for its own.
       delete event.env.OPENCODE_CONFIG_CONTENT;
       delete event.env.OPENCODE_CLI_CONFIG_CONTENT;
-      state.commands[event.timeout ? 'add' : 'delete'](event.command);
+    });
+    // The result of one that still runs names its shell.
+    await ctx.tool.hook('execute.after', (event) => {
+      const shell = event.result?.metadata?.shellID;
+      if (shell && !event.input?.background) state.overdue.add(shell);
     });
     await ctx.session.hook('experimental.idle', (event) => {
       if (event.sessionID !== sessionID) return;
       state.waiting = event.background.some((work) => work.kind !== 'shell');
-      state.unfinished = event.background.some((work) => state.commands.has(work.command));
+      state.unfinished = event.background.some((work) => state.overdue.has(work.shellID));
     });
     const over = () => tell({ hook_event_name: 'TurnComplete', last_assistant_message: state.reply });
 

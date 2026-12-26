@@ -790,7 +790,7 @@ describe('an OpenCode agent in a terminal', () => {
     expect(keeper.started[0].meta).toMatchObject({ refused: true }); // OpenCode has put "more" back into its input
     const next = run({ prompt: 'Fix it', resumeSessionId: id }, callbacks());
     next.send('And that');
-    expect(keeper.typed.filter((keys) => keys !== '\r')).toEqual(['\x1b[1;2H\x7f', '\x1b[200~Fix it\x1b[201~', '\x1b[200~And that\x1b[201~']);
+    expect(keeper.typed.filter((keys) => keys !== '\r')).toEqual(['\x1b[1;2H\x7f\x1b[1;2F\x7f', '\x1b[200~Fix it\x1b[201~', '\x1b[200~And that\x1b[201~']);
     expect(keeper.started[0].meta).toMatchObject({ refused: false });
     next.stop();
     keeper.typed.length = 0;
@@ -798,7 +798,7 @@ describe('an OpenCode agent in a terminal', () => {
     const again = new AgentTerminal();
     await reconnectClis(() => again);
     start(again, callbacks(), { cli: 'opencode', prompt: 'Fix it', resumeSessionId: meta.resumeId }).stop();
-    expect(keeper.typed[0]).toBe('\x1b[1;2H\x7f');
+    expect(keeper.typed[0]).toBe('\x1b[1;2H\x7f\x1b[1;2F\x7f');
   });
 
   it("isn't started on a model it can't read, which would cost it the office's agent", async () => {
