@@ -453,6 +453,40 @@ export function codexHookArgs(command: string, checked: boolean): string[] {
  */
 export const CROSS_TURN_TOOLS = ['Monitor', 'ScheduleWakeup', 'CronCreate', 'CronDelete', 'CronList', 'RemoteTrigger'];
 
+function openCodeLaunch(ctx: LaunchContext): Launch {
+  const local = localModel(ctx.model);
+  const name = local ? `${local.provider.id}/${local.model}` : ctx.model;
+  const model = openCodeModel(name);
+  const named = model && { model: name }; // one it can't read would cost the whole agent
+  const permissions = opencodePermissions();
+  const config = {
+    plugins: [{ package: ctx.plugin, options: { sessionID: ctx.sessionId, notifyUrl: ctx.notify.url, agent: OPENCODE_AGENT, ...(model && { model }), ...(ctx.resumeId && { prompt: ctx.prompt }) } }],
+    instructions: [ctx.files.system],
+    automations: false, // a prompt on a timer would come to a session nobody follows any more
+    ...named, // the terminal UI's first pick, before it knows the agent
+    permissions, // for the subagents too
+    default_agent: OPENCODE_AGENT,
+    agents: { [OPENCODE_AGENT]: { description: "The office's sessions", mode: 'primary', hidden: false, ...named, permissions } },
+    ...(local && model && opencodeLocal(local.provider, model.id)),
+    ...(ctx.browser && { mcp: { servers: { playwright: { type: 'local', command: [ctx.browser.command, ...ctx.browser.args], codemode: false, protocol: 'legacy' } } } }),
+  };
+  return {
+    // A server of its own (--standalone): the shared one would run every agent with the first one's config. The prompt
+    // in one piece: one that begins with a dash is no flag. No project argument: it starts in its terminal's folder,
+    // and a desk path in its command line would make the desk clean-up take it for a leftover.
+    args: ['--standalone', '--auto', '--session', ctx.sessionId, ...(ctx.resumeId ? [] : [`--prompt=${ctx.prompt}`])],
+    env: {
+      // OpenCode fills in {env:NAME} and {file:PATH}, in a prompt as well.
+      OPENCODE_CONFIG_CONTENT: JSON.stringify(config).replace(/\{(?=(?:env|file):)/g, '\\u007b'),
+      // Else what the manager has open or selected in their editor goes along with a prompt.
+      OPENCODE_CLI_CONFIG_CONTENT: JSON.stringify({ prompt: { editor: false } }),
+      OPENCODE_DISABLE_AUTOUPDATE: '1', // several agents at once must not each reinstall it
+      // With no model named, and nobody signed in, it would send the code to a free one that it hosts itself.
+      ...(!model && { OPENCODE_DISABLE_FREE_MODELS: '1' }),
+    },
+  };
+}
+
 export function launchArgs(id: AgentCli, ctx: LaunchContext): Launch {
   switch (id) {
     case 'claude': {
@@ -505,37 +539,8 @@ export function launchArgs(id: AgentCli, ctx: LaunchContext): Launch {
         env: { CUBEFARM_HOOK_URL: ctx.notify.url, ...(!ctx.posix && { CUBEFARM_RULES: ctx.rules.kind }) },
       };
     }
-    case 'opencode': {
-      const local = localModel(ctx.model);
-      const name = local ? `${local.provider.id}/${local.model}` : ctx.model;
-      const model = openCodeModel(name);
-      const named = model && { model: name }; // one it can't read would cost the whole agent
-      const permissions = opencodePermissions();
-      const config = {
-        plugins: [{ package: ctx.plugin, options: { sessionID: ctx.sessionId, notifyUrl: ctx.notify.url, agent: OPENCODE_AGENT, ...(model && { model }), ...(ctx.resumeId && { prompt: ctx.prompt }) } }],
-        instructions: [ctx.files.system],
-        automations: false, // a prompt on a timer would come to a session nobody follows any more
-        ...named, // the terminal UI's first pick, before it knows the agent
-        permissions, // for the subagents too
-        default_agent: OPENCODE_AGENT,
-        agents: { [OPENCODE_AGENT]: { description: "The office's sessions", mode: 'primary', hidden: false, ...named, permissions } },
-        ...(local && model && opencodeLocal(local.provider, model.id)),
-        ...(ctx.browser && { mcp: { servers: { playwright: { type: 'local', command: [ctx.browser.command, ...ctx.browser.args], codemode: false, protocol: 'legacy' } } } }),
-      };
-      return {
-        // A server of its own (--standalone): the shared one would run every agent with the first one's config. The prompt
-        // in one piece: one that begins with a dash is no flag. No project argument: it starts in its terminal's folder,
-        // and a desk path in its command line would make the desk clean-up take it for a leftover.
-        args: ['--standalone', '--auto', '--session', ctx.sessionId, ...(ctx.resumeId ? [] : [`--prompt=${ctx.prompt}`])],
-        env: {
-          // OpenCode fills in {env:NAME} and {file:PATH}, in a prompt as well.
-          OPENCODE_CONFIG_CONTENT: JSON.stringify(config).replace(/\{(?=(?:env|file):)/g, '\\u007b'),
-          // Else what the manager has open or selected in their editor goes along with a prompt.
-          OPENCODE_CLI_CONFIG_CONTENT: JSON.stringify({ prompt: { editor: false } }),
-          OPENCODE_DISABLE_AUTOUPDATE: '1', // several agents at once must not each reinstall it
-        },
-      };
-    }
+    case 'opencode':
+      return openCodeLaunch(ctx);
   }
 }
 
@@ -825,7 +830,7 @@ process.stdin.on('end', async () => {
 const OPENCODE_PLUGIN_SOURCE = String.raw`// cubefarm: tells the office what OpenCode's session does, and puts its prompts on the agent and model it was started for.
 const EVENTS = ['session.text.ended', 'session.step.started', 'session.execution.started', 'session.execution.succeeded', 'session.execution.failed', 'session.execution.interrupted'];
 // OpenCode sets a plugin up again whenever this file or another plugin changes: what its process has done is kept apart.
-const state = (globalThis[Symbol.for('cubefarm.office')] ??= { placed: false, prompted: false, waiting: false, commands: new Set(), unfinished: false, late: undefined, first: false, stopped: false, message: '', reply: '', line: Promise.resolve() });
+const state = (globalThis[Symbol.for('cubefarm.office')] ??= { placed: false, prompted: false, waiting: false, commands: new Set(), unfinished: false, late: undefined, first: false, stopped: false, lost: false, message: '', reply: '', line: Promise.resolve() });
 
 export default {
   id: 'cubefarm.office',
@@ -863,7 +868,7 @@ export default {
       // An opencode that the command runs would take the office's config, this plugin and its prompt for its own.
       delete event.env.OPENCODE_CONFIG_CONTENT;
       delete event.env.OPENCODE_CLI_CONFIG_CONTENT;
-      if (event.timeout) state.commands.add(event.command);
+      state.commands[event.timeout ? 'add' : 'delete'](event.command);
     });
     await ctx.session.hook('experimental.idle', (event) => {
       if (event.sessionID !== sessionID) return;
@@ -884,6 +889,7 @@ export default {
             clearTimeout(state.late);
             state.first = true;
             state.stopped = false;
+            state.lost = false;
             tell({ hook_event_name: 'UserPromptSubmit' }); // one no prompt began, too: a subagent's result, say
           } else if (type === 'session.step.started') {
             // Something it left behind ended after the office was done with it (Esc, a server the office stopped): it
@@ -909,7 +915,9 @@ export default {
         }
       } catch (error) {
         if (stop.signal.aborted) return;
-        tell({ hook_event_name: 'TurnError', error: 'the office lost track of this turn (' + (error?.message ?? error) + ')' });
+        // Once may pass, and the turn goes on. The office would close a CLI whose turn failed.
+        if (state.lost) tell({ hook_event_name: 'TurnError', error: 'the office lost track of this turn (' + (error?.message ?? error) + ')' });
+        state.lost = true;
         setTimeout(follow, 1000);
       }
     };

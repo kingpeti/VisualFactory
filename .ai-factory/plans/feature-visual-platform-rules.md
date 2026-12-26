@@ -2005,7 +2005,7 @@ launchArgs); demo ids change in Task 83.
   Tests: no session harness (D28); ids covered by openCodeSessionId tests, the rest by the manager gate.
   Logging: `debugLog('opencode', 'plugin event', { agentId, event })`, `debugLog('opencode', 'session', { agentId, resumed })`.
 
-- [x] Task 83: Drop OpenCode 1.x resume ids visibly. (depends on 80) (#19)
+- [x] Task 83 (superseded, not built: see "As built" below): Drop OpenCode 1.x resume ids visibly. (depends on 80) (#19)
   Files: `server/clis.ts`, `server/swarm.ts`, `server/demo.ts`, `server/clis.test.ts` (edit).
   Pure `keptSession(sessionId: string | null, sessionCli: AgentCli | null)` returns { sessionId, sessionCli, dropped }: an
   opencode id that isn't an office one becomes nulls (D16). The state load (swarm.ts:726-736) applies it after the legacy
@@ -2057,12 +2057,14 @@ As built (2026-12-26), where it differs from the tasks above (measured on OpenCo
 - Esc before the first answer: OpenCode takes the prompt out of the conversation and puts it back into its input, and the
   office leaves it there. It goes out with the next message, which would be the only thing the agent knew otherwise.
 - After a failed turn the CLI closes instead of waiting for a follow-up: its input takes nothing while its model is gone.
-- The agent's commands don't inherit the office's config: an `opencode` they run would load the plugin and send the task
-  again.
+- The plugin takes the office's config out of the environment of the agent's commands. With it, an `opencode` that they
+  run would load the plugin too and send the task again.
 - The session id is kept once a prompt was taken, not at the start: since PR 14 a saved id says that the conversation has it.
 - Task 83 fell away: OpenCode 2's own migration keeps the ids of OpenCode 1's sessions, so they are resumed; one that is
   gone ends visibly and the next session is a new one, as with Claude Code.
 - Every local provider is declared, Ollama and LM Studio too: OpenCode finds those itself, but after the first prompt went out.
+- With no model named, the free models that OpenCode hosts are switched off (`OPENCODE_DISABLE_FREE_MODELS`), so an agent
+  waits rather than send the code to one nobody chose.
 - Not in the plan: the question deny holds for subagents too, no automations, no editor context, a model that isn't
   `provider/model` is refused at the start (OpenCode would drop the whole agent; Claude Code's own bare names count as
   none, as for Codex), self-update off through the environment

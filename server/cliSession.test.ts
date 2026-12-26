@@ -735,6 +735,23 @@ describe('an OpenCode agent in a terminal', () => {
     expect(cb.finished).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ok: false, errors: ['OpenCode exited before finishing.'] }));
   });
 
+  it("isn't done when it quits in the middle of the next turn, though the one before had a reply", async () => {
+    const { hears, cb } = await open();
+    hears('UserPromptSubmit', { prompt: 'go' });
+    hears('TurnComplete', { last_assistant_message: 'Half of it.' });
+    hears('UserPromptSubmit', { prompt: 'and the rest' });
+    keeper.quit();
+    expect(cb.finished).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ok: false, text: 'Half of it.', errors: ['OpenCode exited before finishing.'] }));
+  });
+
+  it('is done when it quits right after a turn', async () => {
+    const { hears, cb } = await open();
+    hears('UserPromptSubmit', { prompt: 'go' });
+    hears('TurnComplete', { last_assistant_message: 'Done.' });
+    keeper.quit();
+    expect(cb.finished).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ok: true, text: 'Done.' }));
+  });
+
   it("isn't done either when it quits after a turn that failed, though the one before had a reply", async () => {
     const { hears, cb } = await open();
     hears('UserPromptSubmit', { prompt: 'go' });
@@ -756,6 +773,7 @@ describe('an OpenCode agent in a terminal', () => {
     const { later, said } = await open();
     await later(61_000);
     expect(said()).toContain("OpenCode hasn't started on the task yet.");
+    expect(said()).toContain('With no model it waits: name one');
     expect(said()).toContain("the office's plugin didn't load");
   });
 

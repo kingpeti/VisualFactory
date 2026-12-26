@@ -65,6 +65,7 @@ async function openCode(options: object = OPTIONS, { refuse }: { refuse?: object
       return env;
     },
     idle: (...background: { kind: string; sessionID: string; command?: string }[]) => hooks.get('experimental.idle')?.({ sessionID: SESSION, background }),
+    otherIdle: () => hooks.get('experimental.idle')?.({ sessionID: 'ses_subagent', background: [] }),
     says: (type: string, data: object = {}) => bus.emit('event', { type: `session.${type}`, data: { sessionID: SESSION, ...data } }),
   };
 }
@@ -115,7 +116,7 @@ describe("the office's OpenCode plugin", () => {
     expect(did.map(([name]) => name)).toEqual(['switchAgent']);
   });
 
-  it('has nothing to do with other sessions, or without an office', async () => {
+  it('has nothing to do with other sessions', async () => {
     const { submit, says, did } = await openCode();
     await submit('Look around', 'ses_subagent');
     says('execution.started', { sessionID: 'ses_subagent' });
@@ -123,7 +124,15 @@ describe("the office's OpenCode plugin", () => {
     says('execution.started');
     await vi.waitFor(() => expect(heard()).toEqual([['UserPromptSubmit', null]]));
     expect(did).toEqual([]);
-    expect(await (await openCode({})).stop).toBeUndefined();
+  });
+
+  it('does nothing without an office', async () => {
+    const { submit, says, did, stop, streams } = await openCode({ ...OPTIONS, notifyUrl: undefined, prompt: 'Carry on' });
+    await submit('Build it');
+    says('execution.started');
+    says('execution.succeeded');
+    await settle();
+    expect([stop, streams(), did, told]).toEqual([undefined, 0, [], []]);
   });
 
   it('refuses a prompt the office refuses, with its reason', async () => {
@@ -160,9 +169,10 @@ describe("the office's OpenCode plugin", () => {
   });
 
   it("waits for the result of a subagent, or of that one's own, before it says that a turn is over", async () => {
-    const { says, idle } = await openCode();
+    const { says, idle, otherIdle } = await openCode();
     for (const sessionID of [SESSION, 'ses_subagent']) {
       idle({ kind: 'subagent', sessionID });
+      otherIdle(); // a subagent waits for nothing: that says nothing of ours
       says('execution.succeeded');
       await settle();
     }
@@ -175,6 +185,7 @@ describe("the office's OpenCode plugin", () => {
   it('waits for a command that ran over its time limit, but not for ever, nor for one started in the background', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const { says, idle, command, stop } = await openCode();
+    command('npm run dev', 10_000); // tried first, then started for good
     command('npm run dev', 0);
     command('npm test', 120_000);
     const server = { kind: 'shell', sessionID: SESSION, command: 'npm run dev' };
@@ -278,12 +289,21 @@ describe("the office's OpenCode plugin", () => {
     await vi.waitFor(() => expect(heard()).toEqual([[event, reason]]));
   });
 
-  it("says when it loses OpenCode's events, and listens again", async () => {
+  it("listens again when it loses OpenCode's events, and says so when it keeps losing them", async () => {
     const { bus, says, streams } = await openCode();
-    bus.emit('error', new Error('the stream broke'));
-    await vi.waitFor(() => expect(heard()).toEqual([['TurnError', 'the office lost track of this turn (the stream broke)']]));
-    await vi.waitFor(() => expect(streams()).toBe(2), 3000);
     says('execution.started');
-    await vi.waitFor(() => expect(heard().at(-1)?.[0]).toBe('UserPromptSubmit'));
+    await settle();
+    bus.emit('error', new Error('the stream broke'));
+    await vi.waitFor(() => expect(streams()).toBe(2), 3000);
+    says('execution.succeeded');
+    await vi.waitFor(() => expect(heard().map(([name]) => name)).toEqual(['UserPromptSubmit', 'TurnComplete']));
+    bus.emit('error', new Error('the stream broke'));
+    await vi.waitFor(() => expect(heard().at(-1)).toEqual(['TurnError', 'the office lost track of this turn (the stream broke)']));
+    await vi.waitFor(() => expect(streams()).toBe(3), 3000);
+    says('execution.started');
+    await settle();
+    bus.emit('error', new Error('the stream broke'));
+    await vi.waitFor(() => expect(streams()).toBe(4), 3000);
+    expect(heard().at(-1)?.[0]).toBe('UserPromptSubmit');
   });
 });

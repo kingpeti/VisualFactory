@@ -474,7 +474,12 @@ describe('launchArgs', () => {
     const { config, env } = openCode();
     const question = [{ action: 'question', resource: '*', effect: 'deny' }];
     expect(config).toMatchObject({ permissions: question, automations: false, default_agent: 'cubefarm', agents: { cubefarm: { mode: 'primary', hidden: false, permissions: question } } });
-    expect(env).toEqual({ OPENCODE_CONFIG_CONTENT: expect.any(String), OPENCODE_CLI_CONFIG_CONTENT: '{"prompt":{"editor":false}}', OPENCODE_DISABLE_AUTOUPDATE: '1' });
+    expect(env).toEqual({ OPENCODE_CONFIG_CONTENT: expect.any(String), OPENCODE_CLI_CONFIG_CONTENT: '{"prompt":{"editor":false}}', OPENCODE_DISABLE_AUTOUPDATE: '1', OPENCODE_DISABLE_FREE_MODELS: '1' });
+  });
+
+  it("keeps OpenCode off the free models it hosts, unless the agent's model is one", () => {
+    expect(openCode({ model: 'opencode/some-free' }).env).not.toHaveProperty('OPENCODE_DISABLE_FREE_MODELS');
+    expect(openCode({ model: '' }).env).toHaveProperty('OPENCODE_DISABLE_FREE_MODELS', '1');
   });
 
   it("names an agent's model wherever OpenCode looks for one, and none it couldn't read", () => {
@@ -517,7 +522,7 @@ describe('launchArgs', () => {
         models: { 'qwen/coder': { modelID: 'qwen/coder', capabilities: { tools: true, input: ['text'], output: ['text'] } } },
       },
     });
-    expect(Object.keys(openCode({ model: 'ollama/gpt-oss:20b#high' }).config.providers.ollama.models)).toEqual(['gpt-oss:20b']);
+    expect(openCode({ model: 'ollama/gpt-oss:20b#high' }).config.providers.ollama.models).toEqual({ 'gpt-oss:20b': expect.objectContaining({ modelID: 'gpt-oss:20b' }) });
     expect(openCode({ model: 'ollama/qwen3-coder' }).config.providers).toHaveProperty('ollama'); // it finds those itself, but too late for the first prompt
     expect(openCode({ model: 'anthropic/claude-opus-5-5' }).config.providers).toBeUndefined();
   });

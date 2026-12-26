@@ -624,6 +624,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
   let turns = 0;
   let lastText = '';
   let turnError: string | null = null; // the last turn failed (OpenCode)
+  let turnOver = false; // no other one began since
   let begun = false; // the CLI took its first prompt
   let finishTimer: NodeJS.Timeout | undefined;
   let bootTimer: NodeJS.Timeout | undefined;
@@ -709,6 +710,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
    */
   const turnEnded = (text: string) => {
     lastText = text;
+    turnOver = true;
     cb.tool(null);
     clearTimeout(finishTimer);
     finishTimer = setTimeout(() => finish({ ok: !turnError, text: lastText, errors: turnError ? [turnError] : [] }, !turnError), FINISH_GRACE_MS); // OpenCode's screen takes no prompt while its model is gone: a new one does
@@ -716,6 +718,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
   const busy = () => {
     begun = true;
     turnError = null;
+    turnOver = false;
     clearTimeout(finishTimer);
   };
 
@@ -917,7 +920,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
   /** The CLI quit on its own: /exit typed in the terminal, a crash, or it couldn't start (not signed in, bad flag…). */
   const exited = (exitCode: number) => {
     if (cli === 'claude' && opts.resumeSessionId && !begun && lostConversation(term.screen())) return conversationLost();
-    const ok = exitCode === 0 && !turnError && (lastText !== '' || (cli === 'codex' && Date.now() - started > 20_000));
+    const ok = exitCode === 0 && !turnError && ((turnOver && lastText !== '') || (cli === 'codex' && Date.now() - started > 20_000));
     finish({ ok, text: lastText, errors: ok ? [] : [turnError ?? `${label} exited${exitCode ? ` with code ${exitCode}` : ''} before finishing.`] });
   };
 
@@ -1144,7 +1147,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
     }, 1000);
     bootTimer = setTimeout(() => {
       if (done || begun || (cli === 'codex' && !enforced)) return;
-      const unheard = cli === 'opencode' ? " If it is at work there, the office's plugin didn't load, and the office won't hear when it is done." : '';
+      const unheard = cli === 'opencode' ? " With no model it waits: name one in this agent's setup, or sign in there. If it is at work, the office's plugin didn't load, and the office won't hear when it is done." : '';
       log([{ kind: 'error', text: `⚠ ${label} hasn't started on the task yet. Open the terminal to see what it's waiting for.${unheard}` }]);
     }, BOOT_MS + 5000 * addDirs.length);
   };
