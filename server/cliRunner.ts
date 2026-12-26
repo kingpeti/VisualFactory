@@ -28,7 +28,7 @@ import {
   type SessionResult,
 } from './agentRunner.ts';
 import type { OfficeTools } from './ceo.ts';
-import { CLAUDE_ALLOW, claudeAddDirs, claudeHooks, claudeRuleSettings, codexRulesLine, isEnforced, noDecisionAnswer, sessionRulesOf, toolGuard } from './cliRules.ts';
+import { CLAUDE_ALLOW, claudeAddDirs, claudeHooks, claudeRuleSettings, codexRulesLine, noDecisionAnswer, openCodeRulesLine, sessionRulesOf, toolGuard } from './cliRules.ts';
 import { HttpError } from './httpError.ts';
 import { boxGitGuardEnv, gitGuardMark, gitGuardProblem, hasGitGuard, localGitGuardEnv, prepareGitGuard } from './gitGuard.ts';
 import { debugLog } from './log.ts';
@@ -44,7 +44,8 @@ import type { AgentCli, AgentRole } from '../shared/types.ts';
 // office's rules: approved, or refused with the reason, see cliRules.ts), each finished turn (Stop, with the final
 // text), failures (StopFailure) and, through its status line, cost and usage limits. Codex says when a turn ends
 // (notify) and reports its steps through hooks of its own, which ask about every tool call too (a cloud agent's only
-// report, once the manager trusts them in its /hooks). OpenCode's plugin says when it takes a prompt and how a turn ends.
+// report, once the manager trusts them in its /hooks). OpenCode's plugin says when it takes a prompt and how a turn ends,
+// and asks about every tool call.
 //
 // The CLIs run in the office's terminal keeper (ptyClient.ts) and call their hooks there, so an office restart doesn't
 // stop them: the office picks them up again when it's back (reconnectClis). A cloud agent's CLI runs in their Upstash
@@ -59,6 +60,11 @@ const OPENCODE_PLUGIN = path.join(BIN_DIR, 'opencode-plugin');
 const FINISH_GRACE_MS = 3000;
 /** Starting up: how long before the office says the CLI seems to be waiting on something. */
 const BOOT_MS = 60_000;
+/**
+ * How long an OpenCode may be without the office's plugin once it had it. When another of the manager's plugins changes,
+ * the office's is set up again after that one, however long it takes. OpenCode does nothing meanwhile.
+ */
+const GONE_MS = 60_000;
 /** How long Codex's screen has to stay the same before the office takes its error for the end of the turn. */
 const FAILED_QUIET_MS = 15_000;
 /** Codex has long read its config by then: time to see whether that changed after the office looked at it. */
@@ -195,8 +201,10 @@ interface LiveCli {
   /** Browser screenshots already passed on (Codex and OpenCode: collected from the browser's output folder). */
   shots: Set<string>;
   /** The office session driving it; null while it waits at its prompt. */
-  session: { hook(b: Record<string, unknown>): Record<string, unknown>; exited(code: number): void } | null;
+  session: { hook(b: Record<string, unknown>): Record<string, unknown>; exited(code: number): void; unplugged?(): void } | null;
   idleTimer?: NodeJS.Timeout;
+  /** OpenCode took the office's plugin down, and hasn't set it up again yet. */
+  goneTimer?: NodeJS.Timeout;
   /** It was at work when the office closed, and no session follows it again yet: still saved as busy. */
   unfollowed?: boolean;
   /** The cloud agent's Box it runs in (absent: this computer). */
@@ -217,14 +225,17 @@ const IDLE_MS = 30 * 60_000;
 /** The same in a Box: closed sooner, so the Box can pause and stop costing. */
 const BOX_IDLE_MS = 5 * 60_000;
 
-/** In a Codex's launchMark: its hooks were trusted and wait for the office's answer. */
+/** In a Codex's or OpenCode's launchMark: what it calls the office with waits for the answer. */
 const CHECKED = ' checked';
 /** What a CLI was started for. Its environment and flags are fixed then: a task with another mark gets a fresh one. */
-const launchMark = (cli: AgentCli, inBox: boolean, rules: OfficeRules): string => gitGuardMark(rules) + (cli === 'codex' && isEnforced(cli, inBox) ? CHECKED : '');
-/** Whether the office's answer to a tool call counts for this CLI. A Codex from before the office checked its calls only reports them. */
-const asksOffice = ({ cli, box, guard }: Pick<LiveCli, 'cli' | 'box' | 'guard'>): boolean => isEnforced(cli, !!box) && (cli !== 'codex' || !!guard?.endsWith(CHECKED));
+const launchMark = (cli: AgentCli, inBox: boolean, rules: OfficeRules): string => gitGuardMark(rules) + (cli !== 'claude' && !inBox ? CHECKED : '');
+/**
+ * Whether the office's answer to a tool call counts for this CLI: on this computer, but a Codex from before the office checked
+ * its calls only reports them, and such an OpenCode not even that. A Box's hook approves every call by itself.
+ */
+const asksOffice = ({ cli, box, guard }: Pick<LiveCli, 'cli' | 'box' | 'guard'>): boolean => !box && (cli === 'claude' || !!guard?.endsWith(CHECKED));
 /** Started with all the office guards it with today. One without finishes the turn it is in, and no more. */
-const hasGuards = (live: Pick<LiveCli, 'cli' | 'box' | 'guard'>): boolean => hasGitGuard(live.guard) && asksOffice(live) === isEnforced(live.cli, !!live.box);
+const hasGuards = (live: Pick<LiveCli, 'cli' | 'box' | 'guard'>): boolean => hasGitGuard(live.guard) && asksOffice(live) === !live.box;
 
 const toolInput = (b: Record<string, unknown>) => (b.tool_input && typeof b.tool_input === 'object' ? b.tool_input : {}) as Record<string, unknown>;
 
@@ -240,6 +251,7 @@ function endLive(live: LiveCli): Promise<void> {
   if (lives.get(live.term) !== live) return Promise.resolve();
   lives.delete(live.term);
   clearTimeout(live.idleTimer);
+  clearTimeout(live.goneTimer);
   routes.delete(live.token);
   live.term.releaseIdle = null;
   live.term.bind(null);
@@ -276,7 +288,13 @@ const remember = (l: LiveCli) => l.proc?.setMeta(metaOf(l));
 function wire(live: LiveCli, office?: OfficeTools, takesKeys = true) {
   const pty = live.proc!;
   lives.set(live.term, live);
-  routes.set(live.token, { hook: (body) => (live.session ? live.session.hook(body) : idleHook(live, body)), office });
+  const hook = (body: Record<string, unknown>) => {
+    // Without the office's plugin OpenCode does nothing more, and tells nobody.
+    if (body.hook_event_name === 'Ready' || body.hook_event_name === 'Gone') clearTimeout(live.goneTimer);
+    if (body.hook_event_name === 'Gone') live.goneTimer = setTimeout(() => (live.session ? live.session.unplugged?.() : void endLive(live)), GONE_MS);
+    return live.session ? live.session.hook(body) : idleHook(live, body);
+  };
+  routes.set(live.token, { hook, office });
   const write = (data: string) => quietly(() => live.proc?.write(data));
   live.term.bind({ ...(takesKeys && { write }), resize: (cols, rows) => quietly(() => live.proc?.resize(cols, rows)) });
   pty.onData((data) => {
@@ -335,7 +353,7 @@ export async function reconnectClis(terminalFor: (agentId: string) => AgentTermi
     if (meta.rules && !rules) debugLog('rules', 'dropped saved rules', { agentId: meta.agentId });
     const live: LiveCli = { agentId: meta.agentId, cli: meta.cli, term, proc: adoptPty(heldCli), token: meta.token, dir: meta.dir, resumeId: meta.resumeId ?? null, opening: meta.opening, statusLine: '🏢 cubefarm', shots: new Set(), session: null, unfollowed: !!meta.busy, rules, guard: meta.guard, refused: meta.refused };
     wire(live, undefined, hasGuards(live));
-    if ((isEnforced(live.cli, false) && !rules) || (!meta.busy && !hasGuards(live))) {
+    if (!rules || (!meta.busy && !hasGuards(live))) {
       // Its hooks, static rules and git guard are launch settings, which it can't take on any more: a fresh CLI goes on
       // with its work. One at work without a guard finishes its turn first (finish).
       debugLog('rules', 'closed a CLI started without the rules or a guard', { agentId: live.agentId, cli: live.cli, busy: !!meta.busy });
@@ -606,7 +624,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
   const label = cliLabel(cli);
   const box = adopt ? null : (opts.box ?? null);
   const inBox = !!(box ?? live?.box);
-  const enforced = live ? asksOffice(live) : isEnforced(cli, inBox);
+  const enforced = live ? asksOffice(live) : !inBox;
 
   const token = crypto.randomUUID();
   const sessionId = opts.resumeSessionId ?? newSessionId(cli);
@@ -627,6 +645,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
   let turnError: string | null = null; // the last turn failed (OpenCode)
   let turnOver = false; // no other one began since
   let begun = false; // the CLI took its first prompt
+  let plugged = false; // OpenCode has the office's plugin
   let finishTimer: NodeJS.Timeout | undefined;
   let bootTimer: NodeJS.Timeout | undefined;
   let screenTimer: NodeJS.Timeout | undefined;
@@ -779,6 +798,9 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
     if (!enforced) return CLAUDE_ALLOW;
     const { answer, denied } = toolGuard(cli, rules, body);
     if (denied) {
+      const name = String(body.tool_name ?? '');
+      // Of OpenCode's steps only a refused one is shown (#112).
+      if (cli === 'opencode') log([{ kind: 'tool', tool: name, text: `⏺ ${describeTool(opts.cwd, name, toolInput(body))}` }]);
       log([{ kind: 'error', text: denialLine(denied.reason) }]);
       debugLog('rules', 'denied', { agentId: opts.agentId, cli, kind: rules.kind, tool: body.tool_name, rule: denied.rule, subagent });
     }
@@ -804,6 +826,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
     }
     switch (event) {
       case 'PreToolUse': {
+        if (cli === 'opencode') return guard(b, sub);
         const name = String(b.tool_name ?? '');
         const input = toolInput(b);
         if (!sub) {
@@ -909,6 +932,9 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
       case 'SessionLost':
         conversationLost();
         return {};
+      case 'Ready': // OpenCode's plugin is set up
+        plugged = true;
+        return {};
     }
     return {};
   };
@@ -925,6 +951,8 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
     finish({ ok, text: lastText, errors: ok ? [] : [turnError ?? `${label} exited${exitCode ? ` with code ${exitCode}` : ''} before finishing.`] });
   };
 
+  const noPlugin = `${label} runs without the office's plugin, so the office can't check what it does. It did nothing, and was stopped. A \`plugin.use\` policy in your OpenCode config, or your organization's, may keep the plugin out.`;
+  const unplugged = () => finish({ ok: false, text: lastText, errors: [`${label} dropped the office's plugin while it worked, so it could do nothing more and was stopped. A change in your OpenCode config, or your organization's, may have done that.`] });
   /** A CEO whose OpenCode may still be waiting for a model: what is typed there is lost when it never takes the task. */
   const untaken = () => cli === 'opencode' && opts.role === 'ceo' && !kept;
 
@@ -959,7 +987,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
     // Back in the CLI that was waiting at its prompt: same conversation, same terminal.
     clearTimeout(live.idleTimer);
     term.releaseIdle = null;
-    live.session = { hook, exited };
+    live.session = { hook, exited, unplugged };
     Object.assign(live, { statusLine, rules, unfollowed: false });
     remember(live);
     if (!hasGuards(live)) cb.log([{ kind: 'system', text: 'Started before the office was updated: they finish this turn, and take no message or typing until it is over.' }]);
@@ -1105,7 +1133,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
   const header = `── ${label}${opts.label ? ` · ${opts.label}` : ''}${box ? ' · ☁ cloud machine' : ''} ──`;
   term.note(header);
   const resumeId = cli === 'codex' ? (opts.resumeSessionId ?? null) : sessionId;
-  const launching: LiveCli = { agentId: opts.agentId ?? '', cli, term, proc: null, token, dir, resumeId, opening: prompt.trim().slice(0, 40), statusLine, shots: new Set(), session: { hook, exited }, rules, guard: launchMark(cli, inBox, rules), ...(box ? { box: { api: box.api, boxId: box.boxId } } : {}) };
+  const launching: LiveCli = { agentId: opts.agentId ?? '', cli, term, proc: null, token, dir, resumeId, opening: prompt.trim().slice(0, 40), statusLine, shots: new Set(), session: { hook, exited, unplugged }, rules, guard: launchMark(cli, inBox, rules), ...(box ? { box: { api: box.api, boxId: box.boxId } } : {}) };
 
   // Starting up: answer the folder-trust question for the office's own worktrees (the answer that trusts it), and say
   // so when a CLI is waiting on something only the manager can do (signing in). Each --add-dir folder can add one more
@@ -1114,7 +1142,11 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
   const addDirs = cli === 'claude' ? claudeAddDirs(opts.additionalDirectories, rules) : [];
   const watchBoot = (pty: Pty) => {
     screenTimer = setInterval(() => {
-      if (done || Date.now() - started > BOOT_MS * 2 + 5000 * addDirs.length) return clearInterval(screenTimer);
+      if (done || Date.now() - started > BOOT_MS * 2 + 5000 * addDirs.length) {
+        clearInterval(screenTimer);
+        if (cli === 'opencode' && !plugged) finish({ ok: false, text: '', errors: [noPlugin] });
+        return;
+      }
       // Only what this session drew: an earlier one's question can still be on screen above the office's note.
       const screen = screenSince(term.screen(), header);
       const review = hookReviewKey(screen);
@@ -1155,10 +1187,10 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
     bootTimer = setTimeout(() => {
       // Nobody would free the CEO, and all their later work would wait.
       if (!done && untaken()) {
-        return finish({ ok: false, text: '', errors: [`${label} didn't take the task. Name a model for the CEO, as provider/model, or sign in to a provider in ${label}. If it was at work, the office's plugin didn't load.`] });
+        return finish({ ok: false, text: '', errors: [plugged ? `${label} didn't take the task. Name a model for the CEO, as provider/model, or sign in to a provider in ${label}.` : noPlugin] });
       }
       if (done || begun || (cli === 'codex' && !enforced)) return;
-      const unheard = cli === 'opencode' ? " With no model it waits: name one in this agent's setup, or sign in there. If it is at work, the office's plugin didn't load, and the office won't hear when it is done." : '';
+      const unheard = cli !== 'opencode' ? '' : plugged ? " With no model it waits: name one in this agent's setup, or sign in there." : " It does nothing without the office's plugin, which hasn't loaded yet.";
       log([{ kind: 'error', text: `⚠ ${label} hasn't started on the task yet. Open the terminal to see what it's waiting for.${unheard}` }]);
     }, BOOT_MS + 5000 * addDirs.length);
   };
@@ -1246,6 +1278,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
     void checkOpenCodeVersion(cmd).then((problem) => {
       debugLog('opencode', 'pre-spawn version', { agentId: opts.agentId, ok: !problem });
       if (problem) finish({ ok: false, text: '', errors: [problem], cliRefused: true });
+      else if (!done) log([openCodeRulesLine(rules.kind)]);
       begin(); // which only tidies up after a session that is over
     });
   } else begin();

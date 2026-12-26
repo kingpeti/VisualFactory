@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { SessionCallbacks, SessionOptions } from './agentRunner.ts';
 import { createDemoBackend, demoDeniedPush, demoGrow, demoPastWeek, demoShrink, demoTeam, demoUsage, fixPromptPull, qaPromptChecks, type DemoFloor } from './demo.ts';
-import { guardMessage } from './gitGuard.ts';
 import { KEEP_MS, opsView, startOfDay } from './metrics.ts';
 import { checkToolCalls, denialLine, sessionRules } from './officeRules.ts';
 import { qaInstructions } from './qaPrompt.ts';
@@ -150,14 +149,14 @@ describe("the demo CEO's team sizes", () => {
 });
 
 describe("a demo agent's coding agent", () => {
-  it('says how its calls are checked when it is a Codex on this computer', () => {
+  it('says how its calls are checked when it is a Codex or an OpenCode on this computer', () => {
     const said = (options: Partial<SessionOptions>) => {
       const log = vi.fn();
       const callbacks: SessionCallbacks = { log, tool: vi.fn(), sessionId: vi.fn(), browserUrl: vi.fn(), screenshot: vi.fn(), finished: vi.fn() };
       createDemoBackend().startSession({ cwd: '/demo', prompt: 'go', systemAppend: '', model: '', effort: 'low', browserTesting: false, additionalDirectories: [], role: 'agent', terminal: new AgentTerminal(), ...options }, callbacks).stop();
       return log.mock.calls.flat(2).filter(({ text }: { text: string }) => text.includes('Office rules')).length;
     };
-    expect(said({ cli: 'codex' })).toBe(1);
+    expect([said({ cli: 'codex' }), said({ cli: 'opencode' })]).toEqual([1, 1]);
     expect(said({ cli: 'claude' })).toBe(0);
   });
 
@@ -176,28 +175,18 @@ describe("a demo agent's coding agent", () => {
 describe('demoDeniedPush', () => {
   const rules = (defaultBranch: string) => sessionRules({ role: 'agent', task: 'issue', defaultBranch, workDir: process.cwd(), temp: null, readOnlyDirs: [] });
 
-  it.each(['claude', 'codex'] as const)("shows the office rules' own refusal of a push to the default branch on every third issue, for %s", (cli) => {
+  it("shows the office rules' own refusal of a push to the default branch on every third issue", () => {
     const verdict = checkToolCalls(rules('trunk'), [{ kind: 'shell', shell: 'bash', command: 'git push origin trunk' }]);
-    const [refused, answer] = demoDeniedPush(rules('trunk'), 3, cli, false);
+    const [refused, answer] = demoDeniedPush(rules('trunk'), 3, false);
     expect(refused).toEqual([
       { kind: 'tool', tool: 'Bash', text: '⏺ $ git push origin trunk' },
       { kind: 'error', text: verdict.allow ? 'allowed' : denialLine(verdict.reason) },
     ]);
     expect(answer).toMatchObject([{ kind: 'text' }]);
-    expect(demoDeniedPush(rules('main'), 4, cli, false)).toEqual([]);
+    expect(demoDeniedPush(rules('main'), 4, false)).toEqual([]);
   });
 
-  it("shows git's own refusal for OpenCode, whose calls aren't checked yet", () => {
-    const [refused, answer] = demoDeniedPush(rules('trunk'), 3, 'opencode', false);
-    expect(refused).toEqual([
-      { kind: 'tool', tool: 'Bash', text: '⏺ $ git push origin trunk' },
-      { kind: 'error', text: `  ⎿ ${guardMessage('default-branch', { branch: 'trunk' })}` },
-    ]);
-    expect(answer).toMatchObject([{ kind: 'text' }]);
-    expect(demoDeniedPush(rules('main'), 4, 'opencode', false)).toEqual([]);
-  });
-
-  it("shows none in a cloud machine, where neither is certain", () => {
-    for (const cli of ['claude', 'codex'] as const) expect(demoDeniedPush(rules('main'), 3, cli, true)).toEqual([]);
+  it("shows none in a cloud machine, where no call is checked", () => {
+    expect(demoDeniedPush(rules('main'), 3, true)).toEqual([]);
   });
 });

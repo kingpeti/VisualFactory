@@ -594,6 +594,16 @@ describe('a Claude Code session in a terminal', () => {
     handle.stop();
   });
 
+  it('of another kind is still checked when it is taken back at work', async () => {
+    const terminal = new AgentTerminal();
+    keeper.kept = [keptCli({ ...kept('issue'), guard: `${kept('issue').guard} checked`, cli: 'opencode', busy: true })];
+    await reconnectClis(() => terminal);
+    const handle = start(terminal, callbacks(), { cli: 'opencode', prompt: '', reattach: true, keepAlive: true });
+    const call = (command: string) => handleHook('kept', { hook_event_name: 'PreToolUse', tool_name: 'shell', tool_input: { command } }).hookSpecificOutput;
+    expect([call('git push origin main'), call('npm test')]).toMatchObject([{ permissionDecision: 'deny' }, { permissionDecision: 'allow' }]);
+    handle.stop();
+  });
+
   it('of another kind is taken back at work, its conversation known or not', async () => {
     const terminal = new AgentTerminal();
     keeper.kept = [keptCli({ cli: 'opencode', busy: false })];
@@ -601,10 +611,15 @@ describe('a Claude Code session in a terminal', () => {
     expect(keeper.killed).toBe(1);
 
     keeper.killed = 0;
-    keeper.kept = [keptCli({ cli: 'opencode', busy: true, resumeId: null })];
+    // From before the office checked its calls: it goes on with its turn, and is asked about nothing.
+    keeper.kept = [keptCli({ ...kept('issue'), cli: 'opencode', busy: true, resumeId: null })];
     expect(await reconnectClis(() => terminal)).toMatchObject([{ agentId: 'agent-1', cli: 'opencode', busy: true }]);
     expect(keeper.killed).toBe(0);
-    void terminal.releaseIdle?.();
+    const cb = callbacks();
+    const handle = start(terminal, cb, { cli: 'opencode', prompt: '', reattach: true, keepAlive: true });
+    expect(cb.log).toHaveBeenCalledWith([{ kind: 'system', text: expect.stringContaining('take no message or typing') }]);
+    expect(decisionOn('kept', 'git push origin main')).toBe('allow');
+    handle.stop();
   });
 });
 
@@ -658,7 +673,8 @@ describe('an OpenCode agent in a terminal', () => {
     });
 
     it("ends when it doesn't take the task, for all their later work would wait", async () => {
-      const { cb, handle, later } = await openCeo();
+      const { cb, handle, hears, later } = await openCeo();
+      hears('Ready');
       expect(() => handle.send('Are you there?')).toThrow(expect.objectContaining({ status: 409 })); // the office keeps it for the next session
       await later(59_000);
       expect(cb.finished).not.toHaveBeenCalled();
@@ -807,12 +823,77 @@ describe('an OpenCode agent in a terminal', () => {
     expect(cb.finished).toHaveBeenCalledWith(expect.objectContaining({ ok: false, errors: [expect.stringContaining('the next session starts a new one')] }));
   });
 
-  it("says that it hasn't started, and that the office may not hear of it", async () => {
-    const { later, said } = await open();
+  it("is asked about every call, and only what is refused is shown", async () => {
+    const { hears, said, cb, later } = await open();
+    hears('Ready');
+    hears('UserPromptSubmit', { prompt: 'go' });
+    const decision = (tool_name: string, tool_input: object, more: object = {}) => (hears('PreToolUse', { tool_name, tool_input, ...more }) as { hookSpecificOutput: { permissionDecision: string } }).hookSpecificOutput.permissionDecision;
+    expect(decision('shell', { command: 'npm test' })).toBe('allow');
+    expect(said()).toContain('Office rules (OpenCode)');
+    expect(said()).not.toContain('npm test');
+    expect(cb.tool).not.toHaveBeenCalledWith('shell');
+    expect(decision('shell', { command: 'git push origin main' })).toBe('deny');
+    expect(said()).toMatch(/⏺ \$ git push origin main\n.*⛔ Office rule: agents don't push to main/);
+    expect(decision('write', { path: '../../made.ts' }, { agent_id: 'ses_subagent' })).toBe('deny');
+    expect(said()).toContain('⏺ Write ');
+    hears('TurnComplete', { last_assistant_message: 'Done.' });
+    await later(3000);
+    expect(decision('shell', { command: 'git push origin main' })).toBe('deny'); // at its prompt too
+  });
+
+  it("is stopped without the office's plugin, though it may only be slow at first", async () => {
+    const { cb, later, said } = await open();
+    await later(100_000);
+    expect(said()).toContain("It does nothing without the office's plugin");
+    expect(cb.finished).not.toHaveBeenCalled();
+    await later(25_000);
+    expect(cb.finished).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ok: false, errors: [expect.stringContaining("runs without the office's plugin")] }));
+  });
+
+  it("ends when OpenCode drops the office's plugin, not when that is only set up again", async () => {
+    const { hears, cb, later } = await open();
+    hears('Ready');
+    hears('UserPromptSubmit', { prompt: 'go' });
+    hears('Gone');
+    await later(30_000); // another plugin takes its time
+    hears('Ready');
+    await later(120_000);
+    expect(cb.finished).not.toHaveBeenCalled();
+    hears('Gone');
+    await later(55_000);
+    expect(cb.finished).not.toHaveBeenCalled();
+    await later(5500);
+    expect(cb.finished).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ok: false, errors: [expect.stringContaining("dropped the office's plugin")] }));
+    expect(keeper.killed).toBe(1);
+  });
+
+  it("is closed at its prompt when OpenCode drops the office's plugin there", async () => {
+    const { hears, cb, later, terminal, run, id } = await open();
+    hears('UserPromptSubmit', { prompt: 'go' });
+    hears('TurnComplete', { last_assistant_message: 'Done.' });
+    await later(3000);
+    expect(cb.finished).toHaveBeenCalledOnce();
+    expect(terminal.releaseIdle).not.toBeNull();
+    hears('Gone');
+    await later(60_500);
+    expect(keeper.killed).toBe(1);
+    run({ prompt: 'One more thing', resumeSessionId: id }, callbacks()).stop();
+    expect(keeper.typed.join('')).not.toContain('One more thing');
+  });
+
+  it('may wait for a model as long as it takes, once its plugin is there', async () => {
+    const { hears, cb, later } = await open();
+    hears('Ready');
+    await later(200_000);
+    expect(cb.finished).not.toHaveBeenCalled();
+  });
+
+  it("says that it hasn't started, and what it may be waiting for", async () => {
+    const { hears, later, said } = await open();
+    hears('Ready');
     await later(61_000);
     expect(said()).toContain("OpenCode hasn't started on the task yet.");
     expect(said()).toContain('With no model it waits: name one');
-    expect(said()).toContain("the office's plugin didn't load");
   });
 
   it('tells the manager why a follow-up they typed there was refused, and leaves it out of the next message', async () => {

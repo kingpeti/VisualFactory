@@ -15,7 +15,18 @@ interface Plugin {
 }
 
 const SESSION = 'ses_cubefarm1';
-const OPTIONS = { sessionID: SESSION, notifyUrl: 'http://office/hook', agent: 'cubefarm', model: { providerID: 'openrouter', id: 'z-ai/glm-5' } };
+const PERMISSIONS = [{ action: 'question', resource: '*', effect: 'deny' }];
+const OPTIONS = { sessionID: SESSION, notifyUrl: 'http://office/hook', agent: 'cubefarm', helper: 'cubefarm-helper', kind: 'builder', permissions: PERMISSIONS, model: { providerID: 'openrouter', id: 'z-ai/glm-5' } };
+/** What OpenCode says of a tool; the last is offered only to its scripts. */
+const TOOLS = [
+  { id: 'shell', name: 'shell', description: 'Execute a shell command and return its output. Commands run on Windows using pwsh. Quote file paths.' },
+  { id: 'read', name: 'read', description: 'Read a file.' },
+  { id: 'my_github_create_issue', name: 'create_issue', options: { namespace: 'my_github' } },
+];
+/** The tool calls the office was asked about, and how often the plugin said that it is set up. */
+const asked: Record<string, unknown>[] = [];
+let ready = 0;
+let gone = 0;
 const told: { hook_event_name: string; prompt?: string; last_assistant_message?: string; error?: string; session_id?: string }[] = [];
 /** What the office answers, by the event it is told. */
 let answers: Record<string, () => unknown>;
@@ -24,21 +35,29 @@ let cleanUps: (() => void)[];
 let loads = 0;
 
 /** An OpenCode with the plugin set up in it. */
-async function openCode(options: object = OPTIONS, { refuse }: { refuse?: object } = {}) {
+async function openCode(options: object = OPTIONS, { refuse, failsOnce }: { refuse?: object; failsOnce?: string } = {}) {
   const bus = new EventEmitter();
   const hooks = new Map<string, Handler>();
   const did: [string, unknown][] = [];
+  const agents: Record<string, object> = {};
   let streams = 0;
   const waits: ((failure?: Error) => void)[] = [];
+  let failing = failsOnce;
   const record = (name: string) => async (input: unknown) => {
     did.push([name, input]);
+    if (name === failing) {
+      failing = undefined;
+      throw new Error('not now');
+    }
     if (name === 'prompt' && refuse) throw refuse;
   };
   const ctx = {
     options,
-    session: { hook: async (name: string, handler: Handler) => void hooks.set(name, handler), switchAgent: record('switchAgent'), switchModel: record('switchModel'), wait: () => new Promise<void>((resolve, reject) => waits.push((failure) => (failure ? reject(failure) : resolve()))), prompt: record('prompt'), interrupt: record('interrupt') },
+    location: { directory: '/desk' },
+    agent: { transform: async (change: (editor: object) => void) => change({ update: (id: string, alter: (own: object) => void) => alter((agents[id] = { id })) }) },
+    session: { hook: async (name: string, handler: Handler) => void hooks.set(name, handler), switchAgent: record('switchAgent'), switchModel: record('switchModel'), update: record('update'), wait: () => new Promise<void>((resolve, reject) => waits.push((failure) => (failure ? reject(failure) : resolve()))), prompt: record('prompt'), interrupt: record('interrupt') },
     shell: { hook: async (name: string, handler: Handler) => void hooks.set(name, handler) },
-    tool: { hook: async (name: string, handler: Handler) => void hooks.set(name, handler) },
+    tool: { hook: async (name: string, handler: Handler) => void hooks.set(name === 'execute.before' ? 'call' : name, handler), list: async () => TOOLS },
     event: {
       async *subscribe({ types, signal }: { types: string[]; signal: AbortSignal }) {
         streams += 1;
@@ -58,7 +77,10 @@ async function openCode(options: object = OPTIONS, { refuse }: { refuse?: object
   };
   const stop = await setUp();
   return {
-    did, stop, setUp, bus,
+    did, stop, setUp, bus, agents,
+    /** The model calls a tool: `told` is what OpenCode says about it, nothing for one it offers only to scripts. */
+    calls: async (tool: string, input: unknown, { sessionID = SESSION, told = TOOLS.find(({ id }) => id === tool) as object | undefined } = {}) => hooks.get('call')?.({ tool, info: told, input, sessionID }),
+    checks: () => hooks.has('call'),
     streams: () => streams,
     /** Something breaks the events off, and the plugin listens again. */
     breaks: async () => {
@@ -97,7 +119,7 @@ const heard = () => told.map((body) => [body.hook_event_name, body.prompt ?? bod
 beforeEach(() => {
   folder = fs.mkdtempSync(path.join(os.tmpdir(), 'opencode plugin-'));
   for (const [name, text] of Object.entries(OPENCODE_PLUGIN_FILES)) fs.writeFileSync(path.join(folder, name), text);
-  told.length = 0;
+  told.length = asked.length = ready = gone = 0;
   answers = {};
   cleanUps = [];
   delete (globalThis as Record<symbol, unknown>)[Symbol.for('cubefarm.office')];
@@ -105,14 +127,18 @@ beforeEach(() => {
     expect(url).toBe('http://office/hook');
     const event = JSON.parse(body) as (typeof told)[number];
     const answer = await answers[event.hook_event_name]?.();
-    told.push(event);
+    if (event.hook_event_name === 'PreToolUse') asked.push(event as (typeof asked)[number]);
+    else if (event.hook_event_name === 'Ready') ready += 1;
+    else if (event.hook_event_name === 'Gone') gone += 1;
+    else told.push(event);
     return { json: async () => answer ?? {} };
   });
 });
 
-afterEach(() => {
+afterEach(async () => {
   for (const stop of cleanUps) stop();
   vi.useRealTimers();
+  await settle(); // they tell the office, which must still be the stand-in
   vi.unstubAllGlobals();
   fs.rmSync(folder, { recursive: true, force: true, maxRetries: 5 });
 });
@@ -122,7 +148,7 @@ describe("the office's OpenCode plugin", () => {
     const { submit, did } = await openCode();
     await submit('Build it');
     await submit('And this');
-    expect(did).toEqual([['switchAgent', { sessionID: SESSION, agent: 'cubefarm' }], ['switchModel', { sessionID: SESSION, model: OPTIONS.model }]]);
+    expect(did).toEqual([['switchAgent', { sessionID: SESSION, agent: 'cubefarm' }], ['update', { sessionID: SESSION, permissions: PERMISSIONS }], ['switchModel', { sessionID: SESSION, model: OPTIONS.model }]]);
     expect(told).toEqual([
       { hook_event_name: 'UserPromptSubmit', prompt: 'Build it', session_id: SESSION },
       { hook_event_name: 'UserPromptSubmit', prompt: 'And this', session_id: SESSION },
@@ -132,7 +158,7 @@ describe("the office's OpenCode plugin", () => {
   it("leaves the session's model alone when the office names none", async () => {
     const { submit, did } = await openCode({ ...OPTIONS, model: undefined });
     await submit('Build it');
-    expect(did.map(([name]) => name)).toEqual(['switchAgent']);
+    expect(did.map(([name]) => name)).toEqual(['switchAgent', 'update']);
   });
 
   it('has nothing to do with other sessions', async () => {
@@ -152,6 +178,107 @@ describe("the office's OpenCode plugin", () => {
     says('execution.succeeded');
     await settle();
     expect([stop, streams(), did, told]).toEqual([undefined, 0, [], []]);
+  });
+
+  const decide = (permissionDecision: string, permissionDecisionReason?: string) => () => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision, permissionDecisionReason } });
+
+  it('asks the office about every tool call, of a subagent too, and passes a refusal on', async () => {
+    const { calls } = await openCode();
+    answers.PreToolUse = decide('allow');
+    await calls('shell', { command: 'git push origin main' });
+    await calls('read', { path: 'a.ts' }, { sessionID: 'ses_subagent' });
+    await calls('todowrite', undefined, { told: { id: 'todowrite', name: 'todowrite' } });
+    const common = { hook_event_name: 'PreToolUse', session_id: SESSION, cwd: '/desk' };
+    expect(asked).toEqual([
+      { ...common, tool_name: 'shell', tool_input: { command: 'git push origin main' }, shell: 'pwsh' },
+      { ...common, tool_name: 'read', tool_input: { path: 'a.ts' }, agent_id: 'ses_subagent' },
+      { ...common, tool_name: 'todowrite', tool_input: {} },
+    ]);
+    answers.PreToolUse = decide('deny', 'Office rule: no.');
+    for (const tool of ['shell', 'read']) await expect(calls(tool, { command: 'ls' })).rejects.toThrow(/^Office rule: no\.$/);
+  });
+
+  it("looks a tool up that OpenCode says nothing about, and tells a server from its tool", async () => {
+    const { calls } = await openCode();
+    answers.PreToolUse = decide('allow');
+    await calls('my.github.create_issue', {}, { told: undefined });
+    await calls('shell', { command: 'ls' }, { told: undefined }); // the model called it bash
+    await calls('made_up', {}, { told: undefined });
+    await calls('renamed', {}, { told: TOOLS[2] }); // by another plugin
+    const mcp = { server: 'my_github', tool: 'create_issue' };
+    expect(asked).toMatchObject([{ tool_name: 'my_github_create_issue', mcp }, { tool_name: 'shell', shell: 'pwsh' }, { tool_name: 'made_up', unknown: true }, { tool_name: 'my_github_create_issue', mcp }]);
+    expect(asked.map((call) => 'unknown' in call)).toEqual([false, false, true, false]);
+  });
+
+  it.each([
+    ['gives no answer', () => ({})], // the terminal keeper's, for a call it held too long
+    ["isn't there", () => Promise.reject(new Error('ECONNREFUSED'))],
+    ['answers with nonsense', () => 'oops'],
+  ])('refuses what the rules could refuse when the office %s, and lets agents go on with the rest', async (_name, answer) => {
+    answers.PreToolUse = answer;
+    const runs = async (kind: string, tool: string, input: unknown) => (await openCode({ ...OPTIONS, kind })).calls(tool, input).then(() => true, (error: Error) => {
+      expect(error.message).toMatch(/^Office rule: the office didn't answer/);
+      return false;
+    });
+    for (const command of ['git push origin topic', 'gh issue list', 'ls\nexport HOME=/tmp/x', undefined]) expect(await runs('builder', 'shell', { command }), command).toBe(false);
+    for (const tool of ['write', 'edit', 'patch', 'generate_image', 'generate_video', 'my_github_create_issue', 'opencode_session_prompt', 'opencode_session_move', 'execute', 'subagent']) expect(await runs('builder', tool, { path: 'a.ts' }), tool).toBe(false);
+    expect([await runs('builder', 'shell', { command: 'npm test' }), await runs('tester', 'read', { path: 'a.ts' })]).toEqual([true, true]);
+    for (const kind of ['read-only', 'ceo']) expect([await runs(kind, 'shell', { command: 'ls' }), await runs(kind, 'read', { path: 'a.ts' })]).toEqual([false, false]);
+  });
+
+  it('asks about the calls of a step at once, whatever the office still thinks about', async () => {
+    const { submit, calls } = await openCode();
+    const open: (() => void)[] = [];
+    answers.UserPromptSubmit = () => new Promise<void>((resolve) => open.push(resolve));
+    const prompt = submit('Build it');
+    await vi.waitFor(() => expect(open).toHaveLength(1));
+    answers.PreToolUse = () => new Promise((resolve) => open.push(() => resolve(decide('allow')())));
+    const both = [calls('shell', { command: 'ls' }), calls('read', { path: 'a.ts' })];
+    await vi.waitFor(() => expect(open).toHaveLength(3));
+    for (const go of open) go();
+    await Promise.all([...both, prompt]);
+  });
+
+  it("brings the office's agent and its one kind of subagent, so that nobody works without the plugin", async () => {
+    const { agents } = await openCode();
+    expect(agents).toEqual({
+      cubefarm: { id: 'cubefarm', description: "The office's sessions", mode: 'primary', hidden: false, model: OPTIONS.model },
+      'cubefarm-helper': { id: 'cubefarm-helper', description: expect.any(String), mode: 'subagent', hidden: false }, // on the model of the session
+    });
+  });
+
+  it('says when it is there, and when it is taken down', async () => {
+    const { stop, setUp } = await openCode();
+    await vi.waitFor(() => expect([ready, gone]).toEqual([1, 0]));
+    stop?.();
+    await setUp();
+    await vi.waitFor(() => expect([ready, gone]).toEqual([2, 1]));
+  });
+
+  it('is there as long as one of several is, whichever goes first', async () => {
+    const { stop, setUp } = await openCode();
+    const second = await setUp(); // /reload while a command runs, or another folder
+    stop?.();
+    await settle();
+    await vi.waitFor(() => expect(ready).toBe(2));
+    expect(gone).toBe(0);
+    second?.();
+    await vi.waitFor(() => expect(gone).toBe(1));
+  });
+
+  it("takes no prompt before the session has its rules, and tries again with the next", async () => {
+    const { submit, did } = await openCode(OPTIONS, { failsOnce: 'update' });
+    await expect(submit('Build it')).rejects.toThrow('not now');
+    expect(told).toEqual([]);
+    await submit('Build it');
+    expect(did.map(([name]) => name)).toEqual(['switchAgent', 'update', 'switchAgent', 'update', 'switchModel']);
+  });
+
+  it("leaves the calls of an OpenCode alone that an office started before it checked them", async () => {
+    const { checks, agents, submit, did } = await openCode({ ...OPTIONS, kind: undefined, permissions: undefined });
+    expect([checks(), agents]).toEqual([false, {}]);
+    await submit('Build it');
+    expect(did.map(([name]) => name)).toEqual(['switchAgent', 'switchModel']);
   });
 
   it('refuses a prompt the office refuses, with its reason', async () => {
@@ -239,7 +366,9 @@ describe("the office's OpenCode plugin", () => {
 
   it("keeps the office's config from the commands the agent runs", async () => {
     const { environment } = await openCode();
-    expect(environment({ OPENCODE_CONFIG_CONTENT: '{}', OPENCODE_CLI_CONFIG_CONTENT: '{}', PATH: '/bin' })).toEqual({ PATH: '/bin' });
+    const mine = { OPENCODE_CONFIG_CONTENT: '{}', OPENCODE_CLI_CONFIG_CONTENT: '{}', OPENCODE_CONFIG_PROJECT_DISABLE: '1', OPENCODE_FLAGS: 'all,-machines', PATH: '/bin' };
+    expect(environment({ ...mine })).toEqual({ PATH: '/bin' });
+    expect((await openCode({ ...OPTIONS, flags: 'all' })).environment({ ...mine })).toEqual({ OPENCODE_FLAGS: 'all', PATH: '/bin' }); // the manager's own
   });
 
   it('stops what goes on by itself once the office follows it no more', async () => {

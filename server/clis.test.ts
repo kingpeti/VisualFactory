@@ -1,10 +1,10 @@
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { boxVersions, ceoCliChoice, CLIS, CODEX_HOOK_EVENTS, codexFailure, codexHookArgs, codexHookCommand, codexHookTrust, codexServersOff, codexVersionProblem, conversationCli, CROSS_TURN_TOOLS, hookReviewKey, interruptions, launchArgs, localUrl, managerQuestion, nextSession, oneAtATime, screenSince, signedOutScreen, startupKey, trustKey, unwrapCmdShim, type LaunchContext } from './clis.ts';
 import { READ_BYTES } from './ceoFiles.ts';
-import { CLAUDE_CEO_DENIED_TOOLS, codexAgentArgs, codexCeoArgs, opencodeCeoPermissions, opencodePermissions } from './cliRules.ts';
+import { CLAUDE_CEO_DENIED_TOOLS, codexAgentArgs, codexCeoArgs, OPENCODE_HELPER, opencodeCeoPermissions, opencodePermissions } from './cliRules.ts';
 import { sessionRules } from './officeRules.ts';
 import { LOCAL_PROVIDERS } from '../shared/models.ts';
 import { describeOfficeTool, describeTool, newScreenshots, screenshotFile, summariseResult } from './agentRunner.ts';
@@ -461,8 +461,40 @@ describe('launchArgs', () => {
 
   it('starts OpenCode on a server of its own, on a chosen session id, with the prompt in one piece', () => {
     expect(openCode().args).toEqual(['--standalone', '--auto', '--session', '11111111-1111-1111-1111-111111111111', '--prompt=--looks like a flag']);
-    expect(openCode().config.plugins).toEqual([{ package: 'file:///plugin', options: { sessionID: '11111111-1111-1111-1111-111111111111', notifyUrl: 'http://127.0.0.1:1/api/hooks/t', agent: 'cubefarm' } }]);
+    expect(openCode().config.plugins).toEqual([{ package: 'file:///plugin', options: { sessionID: '11111111-1111-1111-1111-111111111111', notifyUrl: 'http://127.0.0.1:1/api/hooks/t', agent: 'cubefarm', helper: OPENCODE_HELPER, kind: 'builder', permissions: opencodePermissions('builder') } }]);
     expect(openCode().config.instructions).toEqual(['instructions.md']);
+  });
+
+  it("leaves an OpenCode without the office's plugin nobody who may do anything", () => {
+    const { config } = openCode();
+    expect(config).toMatchObject({ default_agent: 'cubefarm', agents: { build: { mode: 'primary', hidden: false, permissions: [{ action: '*', resource: '*', effect: 'deny' }] } } });
+    expect(Object.keys(config.agents)).toEqual(['build']); // the office's own agent comes with the plugin
+  });
+
+  it.each(['tester', 'read-only', 'ceo'] as const)("tells OpenCode's plugin that it is a %s, and takes the tools of one away", (kind) => {
+    const { config } = openCode({ role: kind === 'ceo' ? 'ceo' : 'agent', rules: { ...ctx().rules, kind } });
+    expect(config.plugins[0].options.kind).toBe(kind);
+    expect(config.permissions).toEqual(kind === 'ceo' ? opencodeCeoPermissions([]) : opencodePermissions(kind));
+  });
+
+  it("switches a repository's OpenCode setup off, but reads its instructions and skills", () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'opencode-project-'));
+    onTestFinished(() => fs.rmSync(folder, { recursive: true, force: true, maxRetries: 5 }));
+    const project = () => openCode({ rules: { ...ctx().rules, workDir: folder } });
+    expect(project().env.OPENCODE_CONFIG_PROJECT_DISABLE).toBe('1');
+    expect(project().config).toMatchObject({ instructions: ['instructions.md'], skills: [] });
+    for (const name of ['.claude/skills', '.opencode/skills', '.opencode/plugins']) fs.mkdirSync(path.join(folder, name), { recursive: true });
+    fs.writeFileSync(path.join(folder, 'CLAUDE.md'), 'x');
+    expect(project().config).toMatchObject({ instructions: ['instructions.md', path.join(folder, 'CLAUDE.md')], skills: [path.join(folder, '.claude', 'skills'), path.join(folder, '.opencode', 'skills')] }); // the last one counts
+    fs.writeFileSync(path.join(folder, 'AGENTS.md'), 'x');
+    expect(project().config.instructions).toEqual(['instructions.md', path.join(folder, 'AGENTS.md')]); // as OpenCode reads them
+  });
+
+  it("switches off what OpenCode's scripts and other computers could do unasked, whatever else the manager switched on", () => {
+    vi.stubEnv('OPENCODE_FLAGS', 'all,artifacts');
+    onTestFinished(() => void vi.unstubAllEnvs());
+    expect(openCode().env.OPENCODE_FLAGS).toBe('all,artifacts,-full_codemode,-codemode_agents,-machines');
+    expect(openCode().config.plugins[0].options.flags).toBe('all,artifacts'); // for what a command starts
   });
 
   it('runs an OpenCode CEO read-only, on the office tools', () => {
@@ -470,10 +502,10 @@ describe('launchArgs', () => {
     const { config } = openCode({ role: 'ceo', office });
     expect(config.mcp.servers).toEqual({ cubefarm: { type: 'remote', url: office.url, oauth: false, codemode: false, protocol: 'legacy' } });
     expect(config.permissions).toEqual(opencodeCeoPermissions(office.tools));
-    expect(config.agents.cubefarm.permissions).toEqual(config.permissions); // the manager's own rules come before the agent's
+    expect(config.plugins[0].options.permissions).toEqual(config.permissions); // for the session, whose rules come after everybody's
     for (const most of [config.tool_output.max_bytes, config.tool_output.max_lines]) expect(most).toBeGreaterThan(READ_BYTES); // a file of empty lines
     expect(openCode().config).not.toHaveProperty('tool_output');
-    expect(openCode().config.permissions).toEqual(opencodePermissions());
+    expect(openCode().config.permissions).toEqual(opencodePermissions('builder'));
   });
 
   it("leaves a resumed session's prompt to the OpenCode plugin, for the terminal UI picks another model with it", () => {
@@ -484,9 +516,9 @@ describe('launchArgs', () => {
 
   it('lets OpenCode run without stopping to ask, updating itself, or sending what the manager has open', () => {
     const { config, env } = openCode();
-    const question = [{ action: 'question', resource: '*', effect: 'deny' }];
-    expect(config).toMatchObject({ permissions: question, automations: false, default_agent: 'cubefarm', agents: { cubefarm: { mode: 'primary', hidden: false, permissions: question } } });
-    expect(env).toEqual({ OPENCODE_CONFIG_CONTENT: expect.any(String), OPENCODE_CLI_CONFIG_CONTENT: '{"prompt":{"editor":false}}', OPENCODE_DISABLE_AUTOUPDATE: '1', OPENCODE_DISABLE_FREE_MODELS: '1' });
+    expect(config.permissions).toContainEqual({ action: 'question', resource: '*', effect: 'deny' });
+    expect(config.automations).toBe(false);
+    expect(env).toMatchObject({ OPENCODE_CONFIG_CONTENT: expect.any(String), OPENCODE_CLI_CONFIG_CONTENT: '{"prompt":{"editor":false}}', OPENCODE_DISABLE_AUTOUPDATE: '1', OPENCODE_DISABLE_FREE_MODELS: '1' });
   });
 
   it("keeps OpenCode off the free models it hosts, unless the agent's model is one", () => {
@@ -496,11 +528,11 @@ describe('launchArgs', () => {
 
   it("names an agent's model wherever OpenCode looks for one, and none it couldn't read", () => {
     const { config } = openCode({ model: 'openrouter/z-ai/glm-5#high' });
-    expect([config.model, config.agents.cubefarm.model]).toEqual(['openrouter/z-ai/glm-5#high', 'openrouter/z-ai/glm-5#high']);
+    expect(config.model).toBe('openrouter/z-ai/glm-5#high');
     expect(config.plugins[0].options.model).toEqual({ providerID: 'openrouter', id: 'z-ai/glm-5', variant: 'high' });
     for (const model of ['', 'gpt-5.5', '/glm', 'openrouter/']) {
       const without = openCode({ model }).config;
-      expect([without.model, without.agents.cubefarm.model, without.plugins[0].options.model]).toEqual([undefined, undefined, undefined]);
+      expect([without.model, without.plugins[0].options.model]).toEqual([undefined, undefined]);
     }
   });
 
