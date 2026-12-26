@@ -316,7 +316,7 @@ describe("the office's OpenCode plugin", () => {
     expect(heard().at(-1)).toEqual(['UserPromptSubmit', 'Go on, with a picture']);
   });
 
-  it.each([['taken', {}, 'UserPromptSubmit'], ['refused', { decision: 'block', reason: 'Not now.' }, 'Interrupt']])('leaves an interruption to an office that answers late: a prompt that was %s', async (_, answer, last) => {
+  it.each([['taken', {}, 'UserPromptSubmit'], ['refused', { decision: 'block', reason: 'Not now.' }, 'Interrupt']])('leaves an interruption to an office that answers late: a prompt that was %s', async (outcome, answer, last) => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const { says, submit } = await openCode();
     says('execution.started');
@@ -325,11 +325,11 @@ describe("the office's OpenCode plugin", () => {
     answers.UserPromptSubmit = () => new Promise((resolve) => (reply = resolve));
     says('execution.interrupted', { reason: 'user' });
     await settle();
-    const submitted = submit('Go on').catch(() => undefined);
+    const submitted = submit('Go on').then(() => 'taken', () => 'refused');
     await settle();
     await vi.advanceTimersByTimeAsync(3000);
     reply(answer);
-    await submitted;
+    expect(await submitted).toBe(outcome);
     await vi.advanceTimersByTimeAsync(1000);
     await settle();
     expect(heard().at(-1)?.[0]).toBe(last);
