@@ -231,7 +231,7 @@ export interface CliView {
   version: string | null;
   /** Why an installed one can't run, in the manager's words. */
   problem?: string;
-  /** Hooks report every tool call and enforce the office rules (on this computer); the others report only when a turn ends. */
+  /** Hooks report every tool call and enforce the office rules (on this computer); OpenCode reports only the prompts it takes and how each turn ends. */
   integrated: boolean;
 }
 

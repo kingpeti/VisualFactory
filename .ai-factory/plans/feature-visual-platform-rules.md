@@ -2051,13 +2051,19 @@ As built (2026-12-26), where it differs from the tasks above (measured on OpenCo
 - `--prompt=<text>` in one piece (OpenCode reads a prompt that begins with a dash as flags), with \n line ends (the UI
   never sends one with \r\n), and `{env:` / `{file:` escaped in the config, which carries prompts now.
 - The plugin reports each prompt with its text (what the manager types at a waiting CLI becomes a follow-up, and can be
-  refused), and one end for every turn. Subagents work in the background, so a turn that waits for one isn't over.
+  refused), and one end for every turn. Subagents work in the background, and a command that runs over its time limit
+  moves there: a turn that waits for one isn't over (for a command, 10 minutes at most: it may be a server). What ends
+  later wakes OpenCode by itself, and the plugin stops that when no session of the office follows it.
+- After a failed turn the CLI closes instead of waiting for a follow-up: its input takes nothing while its model is gone.
+- The agent's commands don't inherit the office's config: an `opencode` they run would load the plugin and send the task
+  again.
 - The session id is kept once a prompt was taken, not at the start: since PR 14 a saved id says that the conversation has it.
 - Task 83 fell away: OpenCode 2's own migration keeps the ids of OpenCode 1's sessions, so they are resumed; one that is
   gone ends visibly and the next session is a new one, as with Claude Code.
 - Every local provider is declared, Ollama and LM Studio too: OpenCode finds those itself, but after the first prompt went out.
 - Not in the plan: the question deny holds for subagents too, no automations, no editor context, a model that isn't
-  `provider/model` is refused at the start (OpenCode would drop the whole agent), self-update off through the environment
+  `provider/model` is refused at the start (OpenCode would drop the whole agent; Claude Code's own bare names count as
+  none, as for Codex), self-update off through the environment
   (the config key does nothing), and quitting in the middle of a turn isn't "done".
 
 ### Phase 17: CEO on OpenCode 2 (M2, PR 17)

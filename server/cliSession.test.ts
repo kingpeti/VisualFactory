@@ -684,19 +684,32 @@ describe('an OpenCode agent in a terminal', () => {
   });
 
   it('ends with a failed turn, unless the next one makes up for it at once', async () => {
-    const failed = await open();
-    failed.hears('UserPromptSubmit', { prompt: 'go' });
-    failed.hears('TurnError', { error: 'Model unavailable: a/b' });
-    await failed.later(3000);
-    expect(failed.cb.finished).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ok: false, errors: ['OpenCode: Model unavailable: a/b'] }));
-    expect(keeper.killed).toBe(0);
-    const next = callbacks();
-    failed.run({ resumeSessionId: failed.id }, next);
-    failed.hears('TurnError', { error: 'overloaded' });
-    failed.hears('UserPromptSubmit', { prompt: 'try again' });
-    failed.hears('TurnComplete', { last_assistant_message: 'Done.' });
-    await failed.later(3000);
-    expect(next.finished).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ok: true, text: 'Done.' }));
+    const { hears, cb, later } = await open();
+    hears('UserPromptSubmit', { prompt: 'go' });
+    hears('TurnError', { error: 'overloaded' });
+    hears('UserPromptSubmit', { prompt: 'try again' });
+    hears('TurnComplete', { last_assistant_message: 'Done.' });
+    await later(3000);
+    expect(cb.finished).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ok: true, text: 'Done.' }));
+  });
+
+  it("isn't kept after a failed turn: its screen takes no prompt while its model is gone, and a new one asks for the new model", async () => {
+    const { hears, cb, later } = await open();
+    hears('UserPromptSubmit', { prompt: 'go' });
+    hears('TurnError', { error: 'Model unavailable: a/b' });
+    await later(3000);
+    expect(cb.finished).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ok: false, errors: ['OpenCode: Model unavailable: a/b'] }));
+    expect(keeper.killed).toBe(1);
+  });
+
+  it('is stopped when it goes on by itself with nobody following, not while the office does', async () => {
+    const { hears, later } = await open();
+    hears('UserPromptSubmit', { prompt: 'go' });
+    expect(hears('StepStarted')).toEqual({});
+    hears('TurnComplete', { last_assistant_message: 'Done.' });
+    await later(3000);
+    expect(hears('UserPromptSubmit')).toEqual({}); // /compact begins like that
+    expect(hears('StepStarted')).toEqual({ decision: 'block' });
   });
 
   it("is interrupted when its plugin says so, not at an Esc, which asks for a second one", async () => {
@@ -743,8 +756,8 @@ describe('an OpenCode agent in a terminal', () => {
     expect(said()).toContain("the office's plugin didn't load");
   });
 
-  it('tells the manager why a follow-up they typed there was refused: its own screen does not', async () => {
-    const { terminal, hears, later } = await open();
+  it('tells the manager why a follow-up they typed there was refused, and leaves it out of the next message', async () => {
+    const { terminal, hears, later, run, id } = await open();
     hears('UserPromptSubmit', { prompt: 'go' });
     hears('TurnComplete', { last_assistant_message: 'Done.' });
     await later(3000);
@@ -753,6 +766,10 @@ describe('an OpenCode agent in a terminal', () => {
     const answer = hears('UserPromptSubmit', { prompt: 'more' });
     expect(answer).toMatchObject({ decision: 'block' });
     expect(terminal.onIdleRefusal).toHaveBeenCalledExactlyOnceWith(answer.reason);
+    const next = run({ prompt: 'Fix it', resumeSessionId: id }, callbacks()); // OpenCode has put "more" back into its input
+    next.send('And that');
+    expect(keeper.typed.filter((keys) => keys !== '\r')).toEqual(['\x1b[1;2H\x7f\x1b[200~Fix it\x1b[201~', '\x1b[200~And that\x1b[201~']);
+    next.stop();
   });
 
   it("isn't started on a model it can't read, which would cost it the office's agent", async () => {

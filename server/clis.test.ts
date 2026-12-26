@@ -517,6 +517,7 @@ describe('launchArgs', () => {
         models: { 'qwen/coder': { modelID: 'qwen/coder', capabilities: { tools: true, input: ['text'], output: ['text'] } } },
       },
     });
+    expect(Object.keys(openCode({ model: 'ollama/gpt-oss:20b#high' }).config.providers.ollama.models)).toEqual(['gpt-oss:20b']);
     expect(openCode({ model: 'ollama/qwen3-coder' }).config.providers).toHaveProperty('ollama'); // it finds those itself, but too late for the first prompt
     expect(openCode({ model: 'anthropic/claude-opus-5-5' }).config.providers).toBeUndefined();
   });

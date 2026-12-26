@@ -406,16 +406,14 @@ export function openCodeModel(name: string): { providerID: string; id: string; v
  * OpenCode's provider for a local model, through the server's OpenAI-compatible API. It finds Ollama and LM Studio
  * itself, but only some time after it started: a prompt sent by then would run on another model.
  */
-function opencodeLocal(local: ReturnType<typeof localModel>): Record<string, unknown> {
-  if (!local) return {};
-  const { provider } = local;
+function opencodeLocal(provider: LocalProvider, id: string): Record<string, unknown> {
   return {
     providers: {
       [provider.id]: {
         name: provider.label,
         package: '@opencode/ai/providers/openai-compatible',
         settings: { baseURL: localUrl(provider) },
-        models: { [local.model]: { modelID: local.model, capabilities: { tools: true, input: ['text'], output: ['text'] } } },
+        models: { [id]: { modelID: id, capabilities: { tools: true, input: ['text'], output: ['text'] } } },
       },
     },
   };
@@ -521,7 +519,7 @@ export function launchArgs(id: AgentCli, ctx: LaunchContext): Launch {
         permissions, // for the subagents too
         default_agent: OPENCODE_AGENT,
         agents: { [OPENCODE_AGENT]: { description: "The office's sessions", mode: 'primary', hidden: false, ...named, permissions } },
-        ...opencodeLocal(local),
+        ...(local && model && opencodeLocal(local.provider, model.id)),
         ...(ctx.browser && { mcp: { servers: { playwright: { type: 'local', command: [ctx.browser.command, ...ctx.browser.args], codemode: false, protocol: 'legacy' } } } }),
       };
       return {
@@ -825,9 +823,9 @@ process.stdin.on('end', async () => {
  * session's prompt it sends itself: the UI wouldn't while the model the session had is gone.
  */
 const OPENCODE_PLUGIN_SOURCE = String.raw`// cubefarm: tells the office what OpenCode's session does, and puts its prompts on the agent and model it was started for.
-const EVENTS = ['session.text.ended', 'session.execution.started', 'session.execution.succeeded', 'session.execution.failed', 'session.execution.interrupted'];
+const EVENTS = ['session.text.ended', 'session.step.started', 'session.execution.started', 'session.execution.succeeded', 'session.execution.failed', 'session.execution.interrupted'];
 // OpenCode sets a plugin up again whenever this file or another plugin changes: what its process has done is kept apart.
-const state = (globalThis[Symbol.for('cubefarm.office')] ??= { placed: false, prompted: false, waiting: false, message: '', reply: '', line: Promise.resolve() });
+const state = (globalThis[Symbol.for('cubefarm.office')] ??= { placed: false, prompted: false, waiting: false, commands: new Set(), unfinished: false, late: undefined, first: false, message: '', reply: '', line: Promise.resolve() });
 
 export default {
   id: 'cubefarm.office',
@@ -859,11 +857,20 @@ export default {
       state.reply = '';
     });
 
-    // A subagent always works in the background: the turn that started it ends, and its result begins another one. A
-    // shell left running there may be a dev server, which never ends.
-    await ctx.session.hook('experimental.idle', (event) => {
-      if (event.sessionID === sessionID) state.waiting = event.background.some((work) => work.sessionID === sessionID && work.kind !== 'shell');
+    // A subagent always works in the background, and a command does once it runs over its time limit: the turn ends, and
+    // the result begins another one. A command that was started there may be a dev server, which never ends.
+    await ctx.shell.hook('create.before', (event) => {
+      // An opencode that the command runs would take the office's config, this plugin and its prompt for its own.
+      delete event.env.OPENCODE_CONFIG_CONTENT;
+      delete event.env.OPENCODE_CLI_CONFIG_CONTENT;
+      if (event.timeout) state.commands.add(event.command);
     });
+    await ctx.session.hook('experimental.idle', (event) => {
+      if (event.sessionID !== sessionID) return;
+      state.waiting = event.background.some((work) => work.kind !== 'shell');
+      state.unfinished = event.background.some((work) => state.commands.has(work.command));
+    });
+    const over = () => tell({ hook_event_name: 'TurnComplete', last_assistant_message: state.reply });
 
     const follow = async () => {
       try {
@@ -874,9 +881,18 @@ export default {
             state.message = data.assistantMessageID;
           } else if (type === 'session.execution.started') {
             clearTimeout(ending);
+            clearTimeout(state.late);
+            state.first = true;
             tell({ hook_event_name: 'UserPromptSubmit' }); // one no prompt began, too: a subagent's result, say
+          } else if (type === 'session.step.started') {
+            // Something it left behind ended after the office was done with it (Esc, a server the office stopped): it
+            // would work on with nobody following. Not known before the model is asked: /compact begins the same way.
+            if (state.first) tell({ hook_event_name: 'StepStarted' }).then((answer) => answer.decision === 'block' && ctx.session.interrupt({ sessionID })).catch(() => {});
+            state.first = false;
           } else if (type === 'session.execution.succeeded') {
-            if (!state.waiting) tell({ hook_event_name: 'TurnComplete', last_assistant_message: state.reply });
+            if (state.waiting) continue;
+            if (state.unfinished) state.late = setTimeout(over, 600000); // a server after all
+            else over();
           } else if (type === 'session.execution.failed') {
             tell({ hook_event_name: 'TurnError', error: String(data.error?.message ?? data.error?.type ?? 'error') });
           } else {

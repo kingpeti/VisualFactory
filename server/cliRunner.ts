@@ -204,6 +204,8 @@ interface LiveCli {
   rules?: OfficeRules;
   /** launchMark; absent for one from before the git guard. */
   guard?: string;
+  /** The office refused the last prompt typed there. */
+  refused?: boolean;
 }
 const lives = new Map<AgentTerminal, LiveCli>();
 let leaving = false; // the office is stopping: no CLI starts any more
@@ -525,11 +527,16 @@ function idleHook(live: LiveCli, b: Record<string, unknown>): Record<string, unk
     }
     case 'UserPromptSubmit': {
       const text = String(b.prompt ?? '').trim();
-      if (!text || live.term.onIdlePrompt?.(text)) return {};
+      if (!text) return {};
+      live.refused = !live.term.onIdlePrompt?.(text);
+      if (!live.refused) return {};
       const reason = "The office couldn't take that on as a follow-up right now (see the agent's panel). Nothing was sent.";
       if (live.cli === 'opencode') live.term.onIdleRefusal?.(reason); // its own screen only says that something failed
       return { decision: 'block', reason };
     }
+    case 'StepStarted': // OpenCode went on by itself: its plugin stops it
+      debugLog('opencode', 'stopped work nobody follows', { agentId: live.agentId });
+      return { decision: 'block' };
     case 'StatusLine':
       return { statusLine: live.statusLine };
   }
@@ -701,7 +708,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
     lastText = text;
     cb.tool(null);
     clearTimeout(finishTimer);
-    finishTimer = setTimeout(() => finish({ ok: !turnError, text: lastText, errors: turnError ? [turnError] : [] }, true), FINISH_GRACE_MS);
+    finishTimer = setTimeout(() => finish({ ok: !turnError, text: lastText, errors: turnError ? [turnError] : [] }, !turnError), FINISH_GRACE_MS); // OpenCode's screen takes no prompt while its model is gone: a new one does
   };
   const busy = () => {
     begun = true;
@@ -922,7 +929,10 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
       // Pasted, so newlines stay in the message instead of sending it early; then Enter.
       const clean = text.replace(/\x1b\[20[01]~/g, '').replace(/\r\n?/g, '\n');
       launched.push(clean.trim());
-      quietly(() => proc.write(`\x1b[200~${clean}\x1b[201~`));
+      // OpenCode puts a prompt the office refused back into its input: Shift+Home and Backspace empty it.
+      const left = cli === 'opencode' && live?.refused ? '\x1b[1;2H\x7f' : '';
+      if (live) live.refused = false;
+      quietly(() => proc.write(`${left}\x1b[200~${clean}\x1b[201~`));
       setTimeout(() => quietly(() => live?.proc?.write('\r')), 150);
     },
     stop() {
@@ -966,7 +976,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
     return handle;
   }
   if (cli === 'opencode' && opts.model && !openCodeModel(opts.model)) {
-    setTimeout(() => finish({ ok: false, text: '', errors: [`${label} names a model as provider/model, like anthropic/claude-opus-5-5. Change this agent's model, "${opts.model}", or leave it empty for ${label}'s own default.`] }), 0);
+    setTimeout(() => finish({ ok: false, text: '', errors: [`${label} names a model as provider/model, like anthropic/claude-opus-5-5. Change the model "${opts.model}" in this agent's setup, or in Settings if it is the office's default.`] }), 0);
     return handle;
   }
   // cmd.exe runs a batch file, and after a quote in the task takes its words for commands: the CEO has no shell, so

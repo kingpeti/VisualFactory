@@ -21,6 +21,7 @@ const told: { hook_event_name: string; prompt?: string; last_assistant_message?:
 let answers: Record<string, () => unknown>;
 let folder: string;
 let cleanUps: (() => void)[];
+let loads = 0;
 
 /** An OpenCode with the plugin set up in it. */
 async function openCode(options: object = OPTIONS, { refuse }: { refuse?: string } = {}) {
@@ -34,7 +35,8 @@ async function openCode(options: object = OPTIONS, { refuse }: { refuse?: string
   };
   const ctx = {
     options,
-    session: { hook: async (name: string, handler: Handler) => void hooks.set(name, handler), switchAgent: record('switchAgent'), switchModel: record('switchModel'), prompt: record('prompt') },
+    session: { hook: async (name: string, handler: Handler) => void hooks.set(name, handler), switchAgent: record('switchAgent'), switchModel: record('switchModel'), prompt: record('prompt'), interrupt: record('interrupt') },
+    shell: { hook: async (name: string, handler: Handler) => void hooks.set(name, handler) },
     event: {
       async *subscribe({ types, signal }: { types: string[]; signal: AbortSignal }) {
         streams += 1;
@@ -46,8 +48,8 @@ async function openCode(options: object = OPTIONS, { refuse }: { refuse?: string
       },
     },
   };
-  const { default: plugin } = (await import(pathToFileURL(path.join(folder, 'index.js')).href)) as { default: Plugin };
   const setUp = async () => {
+    const { default: plugin } = (await import(`${pathToFileURL(path.join(folder, 'index.js')).href}?reload=${(loads += 1)}`)) as { default: Plugin }; // as OpenCode loads a changed one
     const stop = await plugin.setup(ctx);
     if (stop) cleanUps.push(stop);
     return stop;
@@ -57,7 +59,12 @@ async function openCode(options: object = OPTIONS, { refuse }: { refuse?: string
     did, stop, setUp, bus,
     streams: () => streams,
     submit: async (text: string, sessionID = SESSION) => hooks.get('prompt')?.({ sessionID, prompt: { text } }),
-    idle: (...background: { kind: string; sessionID: string }[]) => hooks.get('experimental.idle')?.({ sessionID: SESSION, background }),
+    /** Runs a command, as its shell tool does; timeout 0: started in the background. */
+    command: (command: string, timeout: number, env: Record<string, string> = {}) => {
+      hooks.get('create.before')?.({ command, timeout, env });
+      return env;
+    },
+    idle: (...background: { kind: string; sessionID: string; command?: string }[]) => hooks.get('experimental.idle')?.({ sessionID: SESSION, background }),
     says: (type: string, data: object = {}) => bus.emit('event', { type: `session.${type}`, data: { sessionID: SESSION, ...data } }),
   };
 }
@@ -140,26 +147,81 @@ describe("the office's OpenCode plugin", () => {
     await vi.waitFor(() => expect(heard()).toEqual([['UserPromptSubmit', null], ['TurnComplete', 'Done.\nPR #7.']]));
   });
 
-  it("doesn't take the reply of the turn before for one that says nothing", async () => {
+  it('gives the last reply again after a /compact, which no prompt begins, but not for the next prompt', async () => {
     const { says, submit } = await openCode();
     says('text.ended', { assistantMessageID: 'm1', text: 'Done.' });
     says('execution.succeeded');
-    await vi.waitFor(() => expect(told).toHaveLength(1));
-    await submit('/compact');
+    says('execution.started');
+    says('execution.succeeded');
+    await vi.waitFor(() => expect(heard()).toEqual([['TurnComplete', 'Done.'], ['UserPromptSubmit', null], ['TurnComplete', 'Done.']]));
+    await submit('Say nothing');
     says('execution.succeeded');
     await vi.waitFor(() => expect(heard().at(-1)).toEqual(['TurnComplete', '']));
   });
 
-  it("waits for a subagent's result before it says that a turn is over, not for a shell left running", async () => {
+  it("waits for the result of a subagent, or of that one's own, before it says that a turn is over", async () => {
     const { says, idle } = await openCode();
-    idle({ kind: 'subagent', sessionID: SESSION });
+    for (const sessionID of [SESSION, 'ses_subagent']) {
+      idle({ kind: 'subagent', sessionID });
+      says('execution.succeeded');
+      await settle();
+    }
+    expect(told).toEqual([]);
+    idle();
+    says('execution.succeeded');
+    await vi.waitFor(() => expect(heard().map(([name]) => name)).toEqual(['TurnComplete']));
+  });
+
+  it('waits for a command that ran over its time limit, but not for ever, nor for one started in the background', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const { says, idle, command, stop } = await openCode();
+    command('npm run dev', 0);
+    command('npm test', 120_000);
+    const server = { kind: 'shell', sessionID: SESSION, command: 'npm run dev' };
+    const tests = { kind: 'shell', sessionID: SESSION, command: 'npm test' };
+    idle(server);
     says('execution.succeeded');
     await settle();
-    says('execution.started');
-    idle({ kind: 'shell', sessionID: SESSION }, { kind: 'subagent', sessionID: 'ses_subagent' });
+    expect(told).toHaveLength(1);
+
+    idle(server, tests);
     says('execution.succeeded');
-    await vi.waitFor(() => expect(heard().at(-1)?.[0]).toBe('TurnComplete'));
-    expect(heard().map(([name]) => name)).toEqual(['UserPromptSubmit', 'TurnComplete']);
+    await settle();
+    await vi.advanceTimersByTimeAsync(9 * 60_000);
+    expect(told).toHaveLength(1);
+    says('execution.started'); // the tests are done
+    idle(server);
+    says('execution.succeeded');
+    await settle();
+    await vi.advanceTimersByTimeAsync(9 * 60_000);
+    expect(heard().map(([name]) => name)).toEqual(['TurnComplete', 'UserPromptSubmit', 'TurnComplete']);
+
+    idle(tests);
+    says('execution.succeeded');
+    await settle();
+    stop?.(); // set up anew meanwhile
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(told).toHaveLength(4);
+  });
+
+  it("keeps the office's config from the commands the agent runs", async () => {
+    const { command } = await openCode();
+    expect(command('opencode run hi', 0, { OPENCODE_CONFIG_CONTENT: '{}', OPENCODE_CLI_CONFIG_CONTENT: '{}', PATH: '/bin' })).toEqual({ PATH: '/bin' });
+  });
+
+  it('stops what goes on by itself once the office follows it no more', async () => {
+    const { says, did } = await openCode();
+    const turn = () => {
+      says('execution.started');
+      says('step.started');
+      says('step.started');
+    };
+    turn();
+    await vi.waitFor(() => expect(heard().map(([name]) => name)).toEqual(['UserPromptSubmit', 'StepStarted']));
+    expect(did).toEqual([]);
+    answers.StepStarted = () => ({ decision: 'block' });
+    turn();
+    await vi.waitFor(() => expect(did).toEqual([['interrupt', { sessionID: SESSION }]]));
   });
 
   it('says why a turn failed', async () => {
