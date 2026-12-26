@@ -229,10 +229,10 @@ describe("the office's OpenCode plugin", () => {
     for (const kind of ['read-only', 'ceo']) expect([await runs(kind, 'shell', { command: 'ls' }), await runs(kind, 'read', { path: 'a.ts' })]).toEqual([false, false]);
   });
 
-  it("refuses each command that the rules refuse a builder, also when the office doesn't answer", async () => {
+  it("refuses each command that the rules refuse a builder or a tester, also when the office doesn't answer", async () => {
     answers.PreToolUse = () => ({});
     const { calls } = await openCode();
-    const refused = OFFICE_RULE_SAMPLES.filter(({ kind, allow }) => kind === 'builder' && !allow);
+    const refused = OFFICE_RULE_SAMPLES.filter(({ kind, allow }) => (kind === 'builder' || kind === 'tester') && !allow);
     expect(refused.length).toBeGreaterThan(300);
     for (const { command } of refused) await expect(calls('shell', { command }), command).rejects.toThrow("the office didn't answer");
   });

@@ -136,6 +136,7 @@ export const OFFICE_RULE_SAMPLES: OfficeRuleSample[] = [
   { command: 'exec -a ship -c ./ship.sh', shell: 'bash', kind: 'builder', allow: false, rule: 'R3' },
   { command: 'sudo ./ship.sh', shell: 'bash', kind: 'builder', allow: false, rule: 'R3' },
   { command: 'Remove-Item Environment::*; ./ship.ps1', shell: 'powershell', kind: 'builder', allow: false, rule: 'R3' },
+  { command: '& {env -i ./ship.sh}', shell: 'powershell', kind: 'builder', allow: false, rule: 'R3' },
   { command: 'exec -c gh pr list', shell: 'bash', kind: 'builder', allow: false, rule: 'R3' },
   { command: 'sudo git push origin "$B"', shell: 'bash', kind: 'builder', allow: false, rule: 'R3' },
   { command: 'read GH_CONFIG_DIR <<< /tmp/x', shell: 'bash', kind: 'builder', allow: false, rule: 'R3' },
