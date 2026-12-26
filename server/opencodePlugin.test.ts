@@ -316,6 +316,25 @@ describe("the office's OpenCode plugin", () => {
     expect(heard().at(-1)).toEqual(['UserPromptSubmit', 'Go on, with a picture']);
   });
 
+  it.each([['taken', {}, 'UserPromptSubmit'], ['refused', { decision: 'block', reason: 'Not now.' }, 'Interrupt']])('leaves an interruption to an office that answers late: a prompt that was %s', async (_, answer, last) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const { says, submit } = await openCode();
+    says('execution.started');
+    await settle();
+    let reply: (answer: object) => void = () => undefined;
+    answers.UserPromptSubmit = () => new Promise((resolve) => (reply = resolve));
+    says('execution.interrupted', { reason: 'user' });
+    await settle();
+    const submitted = submit('Go on').catch(() => undefined);
+    await settle();
+    await vi.advanceTimersByTimeAsync(3000);
+    reply(answer);
+    await submitted;
+    await vi.advanceTimersByTimeAsync(1000);
+    await settle();
+    expect(heard().at(-1)?.[0]).toBe(last);
+  });
+
   it.each([
     ['a failure', 'execution.failed', { error: { message: 'out of credit' } }, ['TurnError', 'out of credit']],
     ['an interruption', 'execution.interrupted', { reason: 'user' }, ['Interrupt', null]],
@@ -338,7 +357,7 @@ describe("the office's OpenCode plugin", () => {
     expect(heard().at(-1)?.[0]).toBe('TurnComplete');
   });
 
-  it('takes a /compact long after an interruption for no part of it', async () => {
+  it('takes no /compact for the end of what broke off before the last prompt', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const { says, submit } = await openCode();
     says('execution.started');
@@ -346,10 +365,12 @@ describe("the office's OpenCode plugin", () => {
     await settle();
     await vi.advanceTimersByTimeAsync(1000);
     says('execution.started');
+    await settle();
+    await submit('Go on'); // while it runs
     says('execution.succeeded');
     await settle();
-    expect(heard().map(([name]) => name)).toEqual(['UserPromptSubmit', 'Interrupt', 'UserPromptSubmit', 'TurnComplete']);
-    await submit('Go on'); // while another one runs
+    expect(heard().map(([name]) => name)).toEqual(['UserPromptSubmit', 'Interrupt', 'UserPromptSubmit', 'UserPromptSubmit', 'TurnComplete']);
+    await submit('And this'); // before another one begins
     says('execution.started');
     says('execution.succeeded');
     await settle();
@@ -443,6 +464,23 @@ describe("the office's OpenCode plugin", () => {
       says('execution.started'); // the subagent's result
       await settle();
       await breaks();
+      await rests();
+      expect(heard().at(-1)).toEqual(['TurnError', 'the office missed how this turn ended']);
+    });
+
+    it('says so when it missed the whole turn that a subagent it waited for began', async () => {
+      const { says, idle, breaks, rests } = await openCode();
+      says('execution.started');
+      idle({ kind: 'subagent', sessionID: SESSION });
+      says('execution.succeeded');
+      says('execution.started');
+      says('execution.succeeded'); // a /compact meanwhile
+      await settle();
+      await breaks();
+      await rests();
+      expect(heard().map(([name]) => name)).toEqual(['UserPromptSubmit', 'UserPromptSubmit']); // it still works
+      await breaks();
+      idle(); // that turn's end, by the hook alone
       await rests();
       expect(heard().at(-1)).toEqual(['TurnError', 'the office missed how this turn ended']);
     });

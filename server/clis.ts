@@ -858,7 +858,6 @@ export default {
       state.interrupted = true;
       ending = setTimeout(() => {
         state.interrupted = false;
-        state.broke = undefined;
         tell({ hook_event_name: 'Interrupt' });
       }, 1000);
     };
@@ -874,9 +873,14 @@ export default {
         if (model) await ctx.session.switchModel({ sessionID, model });
         state.placed = true;
       }
+      const stopped = state.interrupted;
+      goesOn(); // the office may take longer to answer than the interruption waits
       const answer = await tell({ hook_event_name: 'UserPromptSubmit', prompt: event.prompt.text });
-      if (answer.decision === 'block') throw new Error(answer.reason);
-      goesOn();
+      if (answer.decision === 'block') {
+        if (stopped) interrupted();
+        throw new Error(answer.reason);
+      }
+      state.broke = undefined;
       state.reply = '';
       state.turn ??= {};
     });
@@ -901,7 +905,7 @@ export default {
     });
     const over = () => tell({ hook_event_name: 'TurnComplete', last_assistant_message: state.reply });
     const ended = (report) => {
-      state.turn = undefined;
+      state.turn = state.waiting ? { ended: true } : undefined; // waiting: the turn that ends it may go by unheard
       if (state.waiting) return;
       if (state.unfinished) state.late = setTimeout(report, 600000); // a server after all
       else report();
@@ -913,7 +917,7 @@ export default {
       await ctx.session.wait({ sessionID }).catch(() => {});
       setTimeout(() => {
         if (state.turn !== turn || stop.signal.aborted) return;
-        if (!turn.idled) state.waiting = state.unfinished = false; // what the turn before waited for
+        if (!turn.idled && !turn.ended) state.waiting = state.unfinished = false; // what the turn before waited for
         ended(() => tell(MISSED));
       }, 1000);
     };
