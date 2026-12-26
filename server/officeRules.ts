@@ -24,7 +24,8 @@ export interface OfficeRules {
 
 export type ToolCall =
   // An adapter that finds no command or path in a call leaves it empty: such a call is refused.
-  | { kind: 'shell'; shell: 'bash' | 'powershell'; command: string }
+  // 'windows': PowerShell, unless the agent picked another shell for it, which the office isn't told (Codex).
+  | { kind: 'shell'; shell: 'bash' | 'powershell' | 'windows'; command: string }
   | { kind: 'write'; path: string }
   | { kind: 'mcp'; server: string; tool: string }
   | { kind: 'other'; name: string };
@@ -304,7 +305,7 @@ export function checkToolCalls(rules: OfficeRules, calls: ToolCall[], platform: 
 function checkCall(rules: OfficeRules, call: ToolCall, platform: NodeJS.Platform): Verdict {
   switch (call.kind) {
     case 'shell':
-      return checkShell(rules, call.command, call.shell);
+      return call.shell === 'windows' ? checkWindowsShell(rules, call.command) : checkShell(rules, call.command, call.shell);
     case 'write':
       return checkWrite(rules, call.path, platform);
     case 'mcp':
@@ -331,7 +332,7 @@ function pathApi(platform: NodeJS.Platform): typeof path.posix {
 const LONG_PATH_PREFIX = /^[\\/]{2}\?[\\/](UNC[\\/])?/i;
 
 /** A home (`~`) or network (UNC) path: never inside a session's folders. */
-function outsideShape(target: string, platform: NodeJS.Platform): boolean {
+export function outsideShape(target: string, platform: NodeJS.Platform): boolean {
   if (target.startsWith('~')) return true;
   if (platform !== 'win32') return false;
   const match = LONG_PATH_PREFIX.exec(target);
@@ -383,7 +384,7 @@ function checkWrite(rules: OfficeRules, target: string, platform: NodeJS.Platfor
   if (rules.kind === 'ceo') {
     return denial('ceo', `the CEO writes no files (${target}). Use the office tools instead; mcp__office__save_notes keeps your notes.`);
   }
-  if (!target.trim()) return denial('unreadable', 'this call names no file. Say which file to write.');
+  if (!target.trim()) return denial('unreadable', "it isn't clear which file this call writes. Name the file. A patch goes through the patch tool, or alone in a command (apply_patch <<'EOF'), instead.");
   const resolved = resolveTarget(target, rules.workDir, platform);
   if (resolved === null) {
     return denial('write', `${target} is a home or network path. Write inside your checkout (${rules.workDir}) instead.`);
@@ -404,7 +405,7 @@ const MCP_CONTENT_WRITES = new Set(['push_files', 'create_or_update_file', 'dele
 const MCP_WRITE_PREFIXES = ['create_', 'update_', 'delete_', 'merge_', 'push_', 'add_', 'submit_', 'request_', 'fork_'];
 
 function checkMcp(rules: OfficeRules, server: string, tool: string): Verdict {
-  if (server === 'office') return ALLOW;
+  if (server === 'office' && rules.kind === 'ceo') return ALLOW; // nobody else gets the office's: one by that name is the manager's own
   const name = tool.toLowerCase();
   if (MCP_MERGE_OR_REVIEW.test(name) || MCP_CONTENT_WRITES.has(name)) {
     const instead = rules.kind === 'builder' ? 'Push your branch with git and leave merging and reviews to the office.' : insteadFor(rules.kind);
@@ -440,6 +441,33 @@ function checkShell(rules: OfficeRules, line: string, shell: 'bash' | 'powershel
   for (const command of commands) {
     const verdict = checkCommand(rules, command);
     if (!verdict.allow) return verdict;
+  }
+  return ALLOW;
+}
+
+/**
+ * PowerShell's here-strings (with their quote), and what else may hold an `@'`: a comment, a string.
+ * One without an end goes to the end of the line, so the line is read once. (Bash reads no line with a `<# #>`.)
+ */
+const POWERSHELL_TEXT = /(?<![^\s;(){}|&])#[^\n]*|(?<![^\s(=,;{|&])@(['"])[^\S\n]*(?=\n)[\s\S]*?(?:\n\1@|$)|'[^']*(?:'|$)|"[^"`]*(?:`[\s\S]?[^"`]*)*(?:"|$)/g;
+
+/** What only PowerShell has, as bash would say it: a here-string, and a backquote that carries a command on in the next line. */
+const asBash = (line: string): string => line
+  .replace(POWERSHELL_TEXT, (text: string, quote?: string) => (quote && text.endsWith(`\n${quote}@`) ? "'text'" : text))
+  .replace(/(\s)`\r?\n/g, '$1');
+
+/**
+ * A line for an unknown Windows shell: refused when PowerShell, the usual one, would run something refused, or bash
+ * surely would (`if true; then gh pr merge 5; fi`). There a variable counts as one word, as PowerShell has it:
+ * `git commit -m $message` is fine, and most lines are PowerShell's, as is one bash can't read. Lines aren't read as
+ * cmd's, which has no single quotes: it would take the words of a commit message for commands.
+ */
+function checkWindowsShell(rules: OfficeRules, line: string): Verdict {
+  const verdict = checkShell(rules, line, 'powershell');
+  if (!verdict.allow) return verdict;
+  for (const command of splitCommands(asBash(line), 'bash') ?? []) {
+    const other = checkCommand(rules, { ...command, splits: command.splits.map(() => null), parts: command.parts.map(() => []) });
+    if (!other.allow) return other;
   }
   return ALLOW;
 }

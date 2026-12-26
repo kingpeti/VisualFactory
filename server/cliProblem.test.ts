@@ -6,7 +6,7 @@ import type { AgentCli, CliView } from '../shared/types.ts';
 import type { SessionCallbacks, SessionResult } from './agentRunner.ts';
 import type { BoxApi } from './box.ts';
 import { detachBoxClis, startBoxSignIn, startCliSession } from './cliRunner.ts';
-import { checkOpenCodeVersion, cliProblem, commandFor, openCodeVersionProblem } from './clis.ts';
+import { checkOpenCodeVersion, cliProblem, commandFor, detectClis, openCodeVersionProblem } from './clis.ts';
 import { HOME_DIR, STATE_FILE } from './config.ts';
 import { createDemoBackend } from './demo.ts';
 import { Swarm } from './swarm.ts';
@@ -97,13 +97,20 @@ describe('an opencode on this computer', { timeout: 30_000 }, () => {
   let folder: string;
 
   /** A command that only prints a version, in a form npm's shims don't have. */
-  const install = (version: string) =>
+  const install = (version: string, name = 'opencode') =>
     process.platform === 'win32'
-      ? fs.writeFileSync(path.join(folder, 'opencode.cmd'), `@echo opencode v${version}
+      ? fs.writeFileSync(path.join(folder, `${name}.cmd`), `@echo ${name} v${version}
 `)
-      : fs.writeFileSync(path.join(folder, 'opencode'), `#!/bin/sh
-echo opencode v${version}
+      : fs.writeFileSync(path.join(folder, name), `#!/bin/sh
+echo ${name} v${version}
 `, { mode: 0o755 });
+
+  it('is looked at with the codex, which can be too old too', async () => {
+    install('0.128.0', 'codex');
+    expect((await detectClis()).find(({ id }) => id === 'codex')).toMatchObject({ version: 'codex v0.128.0', problem: expect.stringContaining('Codex 0.128.0 is too old') });
+    install('0.166.0', 'codex');
+    expect((await detectClis()).find(({ id }) => id === 'codex')?.problem).toBeUndefined();
+  });
 
   beforeEach(() => {
     folder = fs.mkdtempSync(path.join(os.tmpdir(), 'cubefarm opencode (1)-'));

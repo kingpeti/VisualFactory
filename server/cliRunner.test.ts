@@ -62,15 +62,15 @@ describe('idleGuard', () => {
   const decision = (permissionDecision: string) => ({ hookSpecificOutput: { permissionDecision } });
 
   it("checks a waiting CLI's calls by its last session's rules", () => {
-    expect(idleGuard(true, rules, push('main'))).toMatchObject({ answer: decision('deny'), refusal: expect.stringContaining("agents don't push to main") });
-    expect(idleGuard(true, rules, push('topic'))).toMatchObject({ answer: decision('allow'), refusal: null });
+    expect(idleGuard('claude', rules, push('main'))).toMatchObject({ answer: decision('deny'), refusal: expect.stringContaining("agents don't push to main") });
+    expect(idleGuard('claude', rules, push('topic'))).toMatchObject({ answer: decision('allow'), refusal: null });
   });
 
   it('refuses every call while it has no rules', () => {
-    expect(idleGuard(true, undefined, push('topic'))).toMatchObject({ answer: decision('deny'), refusal: expect.stringMatching(/^Office rule: /) });
+    expect(idleGuard('claude', undefined, push('topic'))).toMatchObject({ answer: decision('deny'), refusal: expect.stringMatching(/^Office rule: /) });
   });
 
-  it("approves as before where the answer doesn't decide (Codex, a Box)", () => {
-    expect(idleGuard(false, undefined, push('main'))).toMatchObject({ answer: decision('allow'), refusal: null });
+  it("approves as before where the answer doesn't decide (OpenCode, a Box)", () => {
+    expect(idleGuard(null, undefined, push('main'))).toMatchObject({ answer: decision('allow'), refusal: null });
   });
 });

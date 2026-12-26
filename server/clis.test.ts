@@ -1,9 +1,9 @@
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
-import { describe, expect, it, vi } from 'vitest';
-import { boxVersions, ceoCliChoice, CLIS, CODEX_HOOK_EVENTS, codexFailure, codexHookCommand, codexServersOff, conversationCli, CROSS_TURN_TOOLS, hookReviewKey, interruptions, launchArgs, localUrl, managerQuestion, nextSession, oneAtATime, screenSince, signedOutScreen, startupKey, trustKey, unwrapCmdShim, type LaunchContext } from './clis.ts';
-import { CLAUDE_CEO_DENIED_TOOLS, codexCeoArgs } from './cliRules.ts';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { boxVersions, ceoCliChoice, CLIS, CODEX_HOOK_EVENTS, codexFailure, codexHookArgs, codexHookCommand, codexHookTrust, codexServersOff, codexVersionProblem, conversationCli, CROSS_TURN_TOOLS, hookReviewKey, interruptions, launchArgs, localUrl, managerQuestion, nextSession, oneAtATime, screenSince, signedOutScreen, startupKey, trustKey, unwrapCmdShim, type LaunchContext } from './clis.ts';
+import { CLAUDE_CEO_DENIED_TOOLS, codexAgentArgs, codexCeoArgs } from './cliRules.ts';
 import { sessionRules } from './officeRules.ts';
 import { LOCAL_PROVIDERS } from '../shared/models.ts';
 import { describeOfficeTool, describeTool, newScreenshots, screenshotFile, summariseResult } from './agentRunner.ts';
@@ -273,6 +273,80 @@ describe('signedOutScreen', () => {
   });
 });
 
+describe('codexVersionProblem', () => {
+  it('names a Codex too old to run with the office, and lets any other start', () => {
+    expect(codexVersionProblem('codex-cli 0.128.1')).toMatch(/^Codex 0\.128\.1 is too old .* 0\.130\.0 or later\. Run npm install -g @openai\/codex@latest\.$/);
+    for (const line of ['codex-cli 0.130.0', 'codex-cli 0.166.0', 'codex-cli 1.0.0', 'nonsense', null]) expect(codexVersionProblem(line), String(line)).toBeNull();
+  });
+});
+
+describe('codexHookTrust', () => {
+  let folder: string;
+  beforeAll(() => void (folder = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-trust-'))));
+  afterAll(() => fs.rmSync(folder, { recursive: true, force: true, maxRetries: 5 }));
+  const hook = (event: string, source = 'sessionFlags') => ({ key: `C:\\<session-flags>\\config.toml:${event}`, eventName: event, source, currentHash: `sha256:${event}` });
+  const listed = (...hooks: object[]) => `answer({ id: 2, result: { data: [{ cwd: 'x', hooks: ${JSON.stringify(hooks)} }] } });`;
+  /** A `codex app-server` that says who it is, then does `rest` when asked for the hooks. */
+  const ask = (rest: string, args: string[] = []) => {
+    const script = path.join(folder, 'codex.cjs');
+    fs.writeFileSync(script, `
+      const answer = (message) => process.stdout.write(JSON.stringify(message) + '\\n');
+      require('readline').createInterface({ input: process.stdin }).on('line', (line) => {
+        const { id, method } = JSON.parse(line);
+        if (method === 'initialize') answer({ id, result: { userAgent: 'cubefarm/0.180.0 (Windows 10.0.19045; x86_64)' } });
+        if (method !== 'hooks/list') return;
+        ${rest}
+      });`);
+    return codexHookTrust({ file: process.execPath, args: [script] }, args, folder);
+  };
+
+  it("trusts the office's own hooks by the names and hashes Codex gives them, and no others", async () => {
+    const { version, args } = await ask(`answer({ method: 'note' }); ${listed(hook('preToolUse'), hook('postToolUse'), hook('theirs', 'project'), hook('mine', 'user'))}`);
+    expect(version).toBe('0.180.0');
+    expect(args).toEqual(['-c', 'hooks.state={"C:\\\\<session-flags>\\\\config.toml:preToolUse"={enabled=true,trusted_hash="sha256:preToolUse"},"C:\\\\<session-flags>\\\\config.toml:postToolUse"={enabled=true,trusted_hash="sha256:postToolUse"}}']);
+  });
+
+  it('asks with the flags of the session', async () => {
+    const { args } = await ask(listed(hook('preToolUse')).replace('"sha256:preToolUse"', 'process.argv.slice(2).join(" ")'), ['-c', 'hooks.x=1']);
+    expect(args[1]).toContain('trusted_hash="-c hooks.x=1 app-server"');
+  });
+
+  it.each([
+    ['a Codex too old to say', "answer({ id: 2, error: { message: 'unknown method' } });", 'unknown method'],
+    ['one without a hook before a tool call', listed(hook('postToolUse')), 'no hook before a tool call'],
+    ["one that has only somebody else's", listed(hook('preToolUse', 'user')), 'no hook before a tool call'],
+    ['an answer that is something else', "answer({ id: 2, result: {} });", "can't be read"],
+    ['one that gives up', 'process.exit(3);', 'exited with code 3'],
+  ])('fails for %s', async (_name, rest, why) => {
+    await expect(ask(rest)).rejects.toThrow(why);
+  });
+
+  it('stops one that never answers', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const started = path.join(folder, 'started');
+      const asked = ask(`require('fs').writeFileSync(${JSON.stringify(started)}, String(process.pid)); setInterval(() => undefined, 1000);`).catch((error: Error) => error.message);
+      while (!fs.existsSync(started) || !fs.readFileSync(started, 'utf8')) await new Promise((resolve) => setImmediate(resolve));
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(await asked).toContain('it never answered');
+      const gone = () => {
+        try {
+          return !process.kill(Number(fs.readFileSync(started, 'utf8')), 0);
+        } catch {
+          return true;
+        }
+      };
+      while (!gone()) await new Promise((resolve) => setImmediate(resolve));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("fails when it can't be started", async () => {
+    await expect(codexHookTrust({ file: path.join(folder, 'none.exe'), args: [] }, [], folder)).rejects.toThrow("it didn't say how it runs the office's hooks");
+  });
+});
+
 describe('launchArgs', () => {
   const ctx = (patch: Partial<LaunchContext> = {}): LaunchContext => ({
     prompt: '--looks like a flag',
@@ -355,6 +429,23 @@ describe('launchArgs', () => {
     expect(hooks.map((h) => h.slice(6, h.indexOf('=')))).toEqual(CODEX_HOOK_EVENTS);
     expect(hooks[0]).toContain('type="command"');
     expect(env.CUBEFARM_HOOK_URL).toBe('http://127.0.0.1:1/api/hooks/t');
+  });
+
+  it('has the office check every call of a Codex here, whatever a repository says, and none in a Box yet', () => {
+    const guarded = (args: string[]) => args.filter((arg) => arg.includes('onFailure="block"'));
+    const here = launchArgs('codex', ctx());
+    const command = codexHookCommand(process.execPath, 'codex-hook.cjs');
+    expect(here.args.join(' ')).toContain(codexHookArgs(command, true).join(' ')); // the very flags Codex is asked about
+    expect(here.args).toContain('features.hooks=true');
+    expect(guarded(here.args)).toEqual([expect.stringMatching(/^hooks\.PreToolUse=.*timeout=120,onFailure="block"/)]);
+    expect(here.args.join(' ')).toContain(codexAgentArgs('builder', process.platform === 'win32').join(' '));
+    expect(here.env.CUBEFARM_RULES).toBe('builder');
+
+    const box = launchArgs('codex', ctx({ posix: true, node: 'node' }));
+    expect(guarded(box.args)).toEqual([]);
+    expect(box.args).not.toContain('features.hooks=true');
+    expect(box.args.at(-3)).toBe('--dangerously-bypass-approvals-and-sandbox');
+    expect(box.env).toEqual({ CUBEFARM_HOOK_URL: 'http://127.0.0.1:1/api/hooks/t' });
   });
 
   it('runs the hook program with a command that never starts with a quote on Windows', () => {

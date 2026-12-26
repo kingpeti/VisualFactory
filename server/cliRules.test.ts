@@ -2,9 +2,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { HookCallback } from '@anthropic-ai/claude-agent-sdk';
-import { describe, expect, it, vi } from 'vitest';
-import { CLAUDE_ALLOW, CLAUDE_CEO_DENIED_TOOLS, claudeAddDirs, claudeCanUseTool, claudeDenyRules, claudeHooks, claudeGuard, claudeRuleSettings, claudeSdkOptions, claudeToolCalls, codexCeoArgs, noDecisionAnswer, sessionRulesOf, staticShellDenials } from './cliRules.ts';
-import { checkToolCalls, officeRulesSchema, sessionRules, type OfficeRules, type RulesKind } from './officeRules.ts';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { CLAUDE_ALLOW, CLAUDE_CEO_DENIED_TOOLS, claudeAddDirs, claudeCanUseTool, claudeDenyRules, claudeHooks, claudeRuleSettings, claudeSdkOptions, claudeToolCalls, codexAgentArgs, codexCeoArgs, codexRulesLine, codexToolCalls, isEnforced, noDecisionAnswer, sessionRulesOf, staticShellDenials, toolGuard } from './cliRules.ts';
+import { checkToolCalls, officeRulesSchema, sessionRules, type OfficeRules, type RulesKind, type ToolCall } from './officeRules.ts';
 import { OFFICE_RULE_SAMPLES } from './officeRules.samples.ts';
 
 const rulesOf = (kind: RulesKind, overrides: Partial<OfficeRules> = {}): OfficeRules => ({
@@ -38,7 +38,7 @@ describe('claudeToolCalls', () => {
       { kind: 'mcp', server: 'my', tool: 'github__push_files' },
       { kind: 'mcp', server: 'my__github', tool: 'push_files' },
     ]);
-    expect(claudeGuard(rulesOf('builder'), preToolUse('mcp__my__github__push_files', {}), 'linux').denied).toMatchObject({ rule: 'R5' });
+    expect(toolGuard('claude', rulesOf('builder'), preToolUse('mcp__my__github__push_files', {}), 'linux').denied).toMatchObject({ rule: 'R5' });
   });
 
   it.each(['Bash', 'PowerShell', 'Write', 'Edit', 'NotebookEdit'])('%s without its command or path is refused', (tool) => {
@@ -53,9 +53,9 @@ describe('the read-only CEO', () => {
     expect(CLAUDE_CEO_DENIED_TOOLS).toEqual(['Bash', 'PowerShell', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
     for (const tool of CLAUDE_CEO_DENIED_TOOLS) {
       const input = { command: 'ls', file_path: '/work/app/NOTES.md', notebook_path: '/work/app/a.ipynb' };
-      expect(claudeGuard(rulesOf('ceo'), preToolUse(tool, input), 'linux').denied).toMatchObject({ rule: 'ceo' });
+      expect(toolGuard('claude', rulesOf('ceo'), preToolUse(tool, input), 'linux').denied).toMatchObject({ rule: 'ceo' });
     }
-    for (const tool of ['Read', 'Glob', 'Grep', 'mcp__office__save_notes']) expect(claudeGuard(rulesOf('ceo'), preToolUse(tool, {}), 'linux').denied).toBeNull();
+    for (const tool of ['Read', 'Glob', 'Grep', 'mcp__office__save_notes']) expect(toolGuard('claude', rulesOf('ceo'), preToolUse(tool, {}), 'linux').denied).toBeNull();
   });
 
   it('has no shell, no subagents, nothing to write and nobody to ask on Codex', () => {
@@ -171,17 +171,17 @@ describe('settings and hooks', () => {
 
 describe('claudeGuard', () => {
   it('allows what the rules allow', () => {
-    expect(claudeGuard(rulesOf('builder'), preToolUse('Bash', { command: 'git push -u origin HEAD' }), 'linux')).toEqual({ answer: CLAUDE_ALLOW, denied: null });
+    expect(toolGuard('claude', rulesOf('builder'), preToolUse('Bash', { command: 'git push -u origin HEAD' }), 'linux')).toEqual({ answer: CLAUDE_ALLOW, denied: null });
   });
 
   it('refuses the rest with the reason, for the model and for the log', () => {
-    const { answer, denied } = claudeGuard(rulesOf('builder'), { ...preToolUse('Bash', { command: 'git push origin main' }), agent_id: 'sub-1' }, 'linux');
+    const { answer, denied } = toolGuard('claude', rulesOf('builder'), { ...preToolUse('Bash', { command: 'git push origin main' }), agent_id: 'sub-1' }, 'linux');
     expect(denied).toMatchObject({ allow: false, rule: 'R1', reason: expect.stringMatching(/^Office rule: /) });
     expect(answer).toEqual({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: denied?.reason } });
   });
 
   it.each([{}, null, 'text', preToolUse('', {}), { hook_event_name: 'PreToolUse', tool_name: 'Read' }, { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: 'ls' }])('refuses a call it can not read: %j', (body) => {
-    const { answer, denied } = claudeGuard(rulesOf('builder'), body, 'linux');
+    const { answer, denied } = toolGuard('claude', rulesOf('builder'), body, 'linux');
     expect(denied).toMatchObject({ rule: 'unreadable' });
     expect(answer).toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny' } });
   });
@@ -191,14 +191,14 @@ describe('a command written into a skill', () => {
   const skillCommand = (command: string) => ({ hook_event_name: 'PreSkillShellCommand', tool_name: 'Bash', tool_input: { command }, command_name: 'ship' });
 
   it('is judged like a tool call and answered in its own event', () => {
-    expect(claudeGuard(rulesOf('builder'), skillCommand('git status'), 'linux')).toEqual({ answer: {}, denied: null });
-    const { answer, denied } = claudeGuard(rulesOf('builder'), skillCommand('gh api -X PUT repos/o/r/pulls/7/merge'), 'linux');
+    expect(toolGuard('claude', rulesOf('builder'), skillCommand('git status'), 'linux')).toEqual({ answer: {}, denied: null });
+    const { answer, denied } = toolGuard('claude', rulesOf('builder'), skillCommand('gh api -X PUT repos/o/r/pulls/7/merge'), 'linux');
     expect(answer).toEqual({ hookSpecificOutput: { hookEventName: 'PreSkillShellCommand', permissionDecision: 'deny', permissionDecisionReason: denied?.reason } });
   });
 
   it('is refused when it can not be read or decided', () => {
     const refusal = { hookSpecificOutput: { hookEventName: 'PreSkillShellCommand', permissionDecision: 'deny' } };
-    expect(claudeGuard(rulesOf('builder'), { hook_event_name: 'PreSkillShellCommand' }, 'linux').answer).toMatchObject(refusal);
+    expect(toolGuard('claude', rulesOf('builder'), { hook_event_name: 'PreSkillShellCommand' }, 'linux').answer).toMatchObject(refusal);
     expect(noDecisionAnswer(skillCommand('ls'), 'why')).toMatchObject(refusal);
   });
 });
@@ -211,12 +211,98 @@ describe('folders reached through a link', () => {
     for (const folder of ['work', 'linked']) fs.mkdirSync(path.join(real, folder), { recursive: true });
     fs.symlinkSync(real, link, 'junction');
     const rules = rulesOf('builder', { workDir: path.join(link, 'work'), writable: [], readOnlyDirs: [path.join(link, 'linked')] });
-    const deniedAt = (file: string) => claudeGuard(rules, preToolUse('Write', { file_path: file })).denied;
+    const deniedAt = (file: string) => toolGuard('claude', rules, preToolUse('Write', { file_path: file })).denied;
     expect(deniedAt(path.join(link, 'work', 'a.ts'))).toBeNull();
     expect(deniedAt(path.join(real, 'work', 'src', 'a.ts'))).toBeNull();
     expect(deniedAt(path.join(real, 'linked', 'a.ts'))).toMatchObject({ rule: 'write', reason: expect.stringContaining('read-only folder') });
     expect(deniedAt(path.join(real, 'other', 'a.ts'))).toMatchObject({ rule: 'write' });
+    const temp = path.join(link, 'temp'); // swept away meanwhile
+    expect(toolGuard('claude', { ...rules, writable: [temp] }, preToolUse('Write', { file_path: path.join(temp, 'a.ts') })).denied).toBeNull();
     fs.rmSync(base, { recursive: true, force: true, maxRetries: 5 });
+  });
+});
+
+it("a folder's short name on Windows is the same folder", () => {
+  const base = path.join(process.cwd(), 'nowhere');
+  const real = vi.spyOn(fs.realpathSync, 'native').mockImplementation((file) => {
+    if (/nowhere.*(?:work|temp)/.test(String(file))) throw new Error('not there yet');
+    return String(file).replace('ALONGN~1', 'a long name');
+  });
+  try {
+    for (const [root, named] of [['a long name', 'ALONGN~1'], ['ALONGN~1', 'a long name']]) {
+      const rules = rulesOf('builder', { workDir: path.join(base, root, 'work'), writable: [path.join(base, root, 'temp')], readOnlyDirs: [] });
+      for (const folder of ['work', 'temp', 'other']) {
+        const { denied } = toolGuard('claude', rules, preToolUse('Write', { file_path: path.join(base, named, folder, 'a.ts') }));
+        expect(denied?.rule, `${root}: ${folder}`).toBe(folder === 'other' ? 'write' : undefined);
+      }
+    }
+  } finally {
+    real.mockRestore();
+  }
+});
+
+describe('a link in the checkout', () => {
+  it('that leads out of it is no way to write there', () => {
+    const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'rules-way-out-')));
+    onTestFinished(() => fs.rmSync(base, { recursive: true, force: true, maxRetries: 5 }));
+    const work = path.join(base, 'work');
+    for (const folder of ['work/src', 'elsewhere']) fs.mkdirSync(path.join(base, folder), { recursive: true });
+    fs.symlinkSync(path.join(base, 'elsewhere'), path.join(work, 'out'), 'junction');
+    fs.symlinkSync(path.join(work, 'src'), path.join(work, 'in'), 'junction');
+    const rules = rulesOf('builder', { workDir: work, writable: [], readOnlyDirs: [] });
+    const patched = (file: string) => toolGuard('codex', rules, { ...preToolUse('apply_patch', { command: `*** Begin Patch\n*** Add File: ${file}\n+x\n*** End Patch` }), cwd: work }).denied;
+    expect(patched('out/new folder/a.ts')).toMatchObject({ rule: 'write', reason: expect.stringContaining(`${path.join('elsewhere', 'new folder', 'a.ts')} is outside your checkout`) });
+    for (const file of [path.join(work, 'out', 'a.ts'), 'out/a.ts']) expect(toolGuard('claude', rules, preToolUse('Write', { file_path: file })).denied, file).toMatchObject({ rule: 'write' });
+    for (const file of ['in/a.ts', 'src/a.ts', 'not/there/yet.ts']) expect(patched(file), file).toBeNull();
+    fs.symlinkSync(path.join(base, 'gone'), path.join(work, 'dangling'), 'junction'); // leads to nothing yet
+    expect(patched('dangling/a.ts')).toMatchObject({ rule: 'write' });
+    for (const [from, to] of [['round', 'about'], ['about', 'round']]) fs.symlinkSync(path.join(work, to), path.join(work, from), 'junction');
+    expect(patched('round/a.ts')).toMatchObject({ rule: 'unreadable' });
+  });
+});
+
+it.skipIf(process.platform === 'win32')("'..' leaves the folder the link before it leads to", () => {
+  const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'rules-dots-')));
+  onTestFinished(() => fs.rmSync(base, { recursive: true, force: true }));
+  for (const folder of ['work', 'elsewhere/deep']) fs.mkdirSync(path.join(base, folder), { recursive: true });
+  fs.symlinkSync('../elsewhere/deep', path.join(base, 'work', 'first'));
+  fs.symlinkSync('first/../new.txt', path.join(base, 'work', 'second'));
+  const deniedAt = (file: string) => toolGuard('claude', rulesOf('builder', { workDir: path.join(base, 'work'), writable: [], readOnlyDirs: [] }), preToolUse('Write', { file_path: file })).denied;
+  const outside = { rule: 'write', reason: expect.stringContaining(path.join(base, 'elsewhere', 'new.txt')) };
+  for (const file of [`${base}/work/second`, `${base}/work/first/../new.txt`, 'first/../new.txt']) expect(deniedAt(file), file).toMatchObject(outside);
+  expect(deniedAt(`${base}/work/src/../new.txt`)).toBeNull();
+  const patched = (tool: string, command: string) => toolGuard('codex', rulesOf('builder', { workDir: path.join(base, 'work'), writable: [], readOnlyDirs: [] }), { ...preToolUse(tool, { command }), cwd: path.join(base, 'work') }).denied;
+  const patch = (file: string) => `*** Begin Patch\n*** Add File: ${file}\n+x\n*** End Patch`;
+  expect(patched('apply_patch', patch('first/../new.txt'))).toMatchObject(outside);
+  expect(patched('Bash', `cd first/.. && apply_patch <<'EOF'\n${patch('new.txt')}\nEOF`)).toMatchObject(outside);
+  expect(patched('Bash', `cd src/.. && apply_patch <<'EOF'\n${patch('new.txt')}\nEOF`)).toBeNull();
+});
+
+describe.runIf(process.platform === 'win32')('on Windows', () => {
+  const work = process.cwd();
+  const deniedAt = (file: string, workDir = work) => toolGuard('claude', rulesOf('builder', { workDir, writable: [], readOnlyDirs: [] }), preToolUse('Write', { file_path: file })).denied;
+
+  it("a file of the checkout may be named as Git Bash does", () => {
+    const inGitBash = work.replace(/^([A-Z]):/i, (_drive, letter: string) => `/${letter.toLowerCase()}`).replaceAll('\\', '/');
+    expect(deniedAt(`${inGitBash}/src/a.ts`)).toBeNull();
+    expect(deniedAt(`${inGitBash}/../a.ts`)).toMatchObject({ rule: 'write' });
+  });
+
+  it('a network path is refused without a look at it, also behind a link, unless the office itself lives there', () => {
+    const shared = path.join(work, 'shared');
+    const links = vi.spyOn(fs, 'readlinkSync').mockImplementation((file) => {
+      if (file === shared) return String.raw`\\server\share`;
+      throw new Error('no link');
+    });
+    const real = vi.spyOn(fs.realpathSync, 'native');
+    try {
+      for (const file of [String.raw`\\server\share\a.ts`, path.join(shared, 'notes', 'a.ts')]) expect(deniedAt(file), file).toMatchObject({ rule: 'write', reason: expect.stringContaining('network path') });
+      expect(deniedAt(path.join(shared, 'desk', 'a.ts'), path.join(shared, 'desk'))).toBeNull();
+      expect([...links.mock.calls, ...real.mock.calls].flat()).not.toContainEqual(expect.stringContaining('server'));
+    } finally {
+      links.mockRestore();
+      real.mockRestore();
+    }
   });
 });
 
@@ -265,4 +351,98 @@ describe('sessionRulesOf', () => {
 it('officeRulesSchema reads back the rules saved with a kept CLI', () => {
   const rules = sessionRules({ role: 'agent', task: 'fix', defaultBranch: 'main', workDir: 'C:\\w', temp: 'C:\\t', readOnlyDirs: ['C:\\linked'] });
   expect(officeRulesSchema.parse(JSON.parse(JSON.stringify(rules)))).toEqual(rules);
+});
+
+describe("Codex's tool calls", () => {
+  const patch = ['*** Begin Patch', '*** Add File: src/new.ts', '+*** Add File: only text', ' *** Delete File: /etc/old.ts ', '*** Update File: a b.ts', '*** Move to: ../moved.ts', '@@', '-x', '+y', ' *** Delete File: /etc/a-line-that-stays', '*** Add File: last.ts', '+x', '*** End Patch'].join('\n');
+  const files = (calls: ToolCall[]) => calls.flatMap((call) => (call.kind === 'write' ? [call.path] : []));
+
+  it('are read as commands of a shell it does not name on Windows, patches and server tools', () => {
+    expect(codexToolCalls('Bash', { command: 'git status' }, 'C:\\work', 'win32')).toEqual([{ kind: 'shell', shell: 'windows', command: 'git status' }]);
+    expect(codexToolCalls('Bash', { command: 'git status' }, '/work', 'linux')).toEqual([{ kind: 'shell', shell: 'bash', command: 'git status' }]);
+    expect(codexToolCalls('Bash', { cmd: 'git status' }, '/work', 'linux')).toEqual([{ kind: 'shell', shell: 'bash', command: '' }]);
+    expect(codexToolCalls('mcp__github__merge_pull_request', {}, '/work', 'linux')).toEqual([{ kind: 'mcp', server: 'github', tool: 'merge_pull_request' }]);
+    expect(codexToolCalls('collaborationspawn_agent', {}, '/work', 'linux')).toEqual([{ kind: 'other', name: 'collaborationspawn_agent' }]);
+  });
+
+  it("name every file a patch touches, from the call's own folder, and none it only mentions", () => {
+    expect(files(codexToolCalls('apply_patch', { command: patch }, '/work/app', 'linux'))).toEqual(['/work/app/src/new.ts', '/etc/old.ts', '/work/app/a b.ts', '/work/app/../moved.ts', '/work/app/last.ts']);
+    expect(files(codexToolCalls('apply_patch', { command: patch.replaceAll('\n', '\r\n') }, 'C:\\work\\app', 'win32'))).toEqual(['C:\\work\\app\\src\\new.ts', 'C:\\etc\\old.ts', 'C:\\work\\app\\a b.ts', 'C:\\work\\moved.ts', 'C:\\work\\app\\last.ts']);
+    expect(codexToolCalls('apply_patch', { patch }, '/work', 'linux')).toEqual([{ kind: 'write', path: '' }]); // which is refused
+  });
+
+  it('judge a shell line that is only a patch by its files, and any other line as a command too', () => {
+    const alone = `apply_patch <<'EOF'\n${patch}\nEOF\n`;
+    expect(codexToolCalls('Bash', { command: alone }, '/work/app', 'linux').map(({ kind }) => kind)).toEqual(['write', 'write', 'write', 'write', 'write']);
+    expect(files(codexToolCalls('Bash', { command: `cd "sub dir" && ${alone}` }, '/work/app', 'linux'))[0]).toBe('/work/app/sub dir/src/new.ts');
+    for (const command of [`${alone}git push origin main`, `gh pr merge 5; ${alone}`, `${alone}git push origin main\ncat <<'EOF'\nEOF`, alone.replace("'EOF'", 'EOF')]) {
+      expect(codexToolCalls('Bash', { command }, '/work/app', 'linux'), command).toEqual([{ kind: 'shell', shell: 'bash', command }, { kind: 'write', path: '' }]);
+    }
+  });
+
+  it('refuse a patch with anything else in its line, where nobody can tell which files it changes', () => {
+    const denied = (command: string, platform: NodeJS.Platform) => toolGuard('codex', rulesOf('builder', { workDir: '/work' }), { ...preToolUse('Bash', { command }), cwd: '/work' }, platform).denied;
+    const heredoc = (word: string) => `apply_patch <<${word}\n*** Begin Patch\n*** Add File: x.ts\n+x\n*** End Patch\nEOF`;
+    for (const platform of ['linux', 'win32'] as const) {
+      for (const before of ['cd ..\n', 'cd "$HOME/x" && ', 'c""d .. && ', 'Set-Location ..; ', 'echo "*** Begin Patch"; cd ..; ']) {
+        expect(denied(before + heredoc("'EOF'"), platform), before).toMatchObject({ reason: expect.stringContaining('A patch goes through the patch tool') });
+      }
+      expect(denied(heredoc("'EOF'"), platform)).toBeNull();
+      for (const folder of ['src', 'C:/a-b/c', '"a b"', '"src\\ui"', 'a~1'].filter((name) => platform === 'win32' || !name.includes(':'))) expect(denied(`cd ${folder} && ${heredoc("'EOF'")}`, platform)?.rule, folder).toBe(folder.includes(':') ? 'write' : undefined);
+      for (const folder of ['~', '~/x', '"~"', '-', 's*', '{a,b}', '#x', '.\\./x', '\nsrc', '".\\\n./x"']) expect(denied(`cd ${folder} && ${heredoc("'EOF'")}`, platform), folder).toMatchObject({ rule: 'unreadable' });
+      expect(denied('grep -n "*** Begin Patch" notes.md', platform)).toBeNull(); // only talks about one
+      expect(denied(heredoc("'EOF'").replace('apply_patch', 'cat > x.patch'), platform)).toBeNull();
+    }
+  });
+
+  it('get the verdicts of the sample lines', () => {
+    for (const { command, shell, kind, allow, rule } of OFFICE_RULE_SAMPLES) {
+      const { denied } = toolGuard('codex', rulesOf(kind), preToolUse('Bash', { command }), shell === 'powershell' ? 'win32' : 'linux');
+      expect(denied === null, `${kind}: ${command}`).toBe(allow);
+      if (denied) expect(denied.rule, `${kind}: ${command}`).toBe(rule);
+    }
+  });
+
+  it('are judged in the folder they run in, and refused outside the checkout', () => {
+    const verdict = (cwd: string | undefined, file: string) => toolGuard('codex', rulesOf('builder'), { ...preToolUse('apply_patch', { command: `*** Begin Patch\n*** Add File: ${file}\n+x\n*** End Patch` }), cwd }, 'linux').denied?.rule ?? null;
+    expect(verdict('/work/app/src', '../made.ts')).toBeNull();
+    expect(verdict('/work/app', '../made.ts')).toBe('write');
+    expect(verdict(undefined, 'made.ts')).toBeNull();
+    expect(verdict('/srv/linked', 'made.ts')).toBe('write');
+    expect(toolGuard('codex', rulesOf('ceo'), preToolUse('apply_patch', { command: 'x' }), 'linux').denied?.rule).toBe('ceo');
+    expect(toolGuard('codex', rulesOf('builder'), { hook_event_name: 'PreToolUse', tool_input: {} }, 'linux').denied?.rule).toBe('unreadable');
+  });
+});
+
+describe("Codex's flags", () => {
+  const readOnly = ['--sandbox', 'read-only', '--ask-for-approval', 'never'];
+  const bypass = '--dangerously-bypass-approvals-and-sandbox';
+
+  it('give builders and testers no sandbox, and a read-only session one', () => {
+    for (const win of [true, false]) {
+      for (const kind of ['builder', 'tester'] as const) expect(codexAgentArgs(kind, win).slice(-1)).toEqual([bypass]);
+      expect(codexAgentArgs('read-only', win).slice(-4)).toEqual(readOnly);
+      expect(codexAgentArgs('read-only', win)).not.toContain(bypass);
+      expect(codexAgentArgs('read-only', win).includes('windows.sandbox="unelevated"')).toBe(win);
+    }
+  });
+
+  it("let nobody trust every hook, type into a running shell, or use Codex's own worktrees, sessions and memories", () => {
+    for (const args of [codexAgentArgs('builder', true), codexAgentArgs('read-only', false), codexCeoArgs(true)]) {
+      expect(args).not.toContain('--dangerously-bypass-hook-trust'); // a repository's hooks would run too, and rewrite calls
+      expect(args).toContain('features.memories=false');
+      for (const server of ['codex_worktrees', 'codex_tui']) expect(args).toContain(`mcp_servers.${server}={command="none",enabled=false}`);
+    }
+    expect(codexAgentArgs('builder', true)).toContain('features.unified_exec_tty=false');
+  });
+
+  it('come with a line that says what is checked, or that this Codex is too old to be sure', () => {
+    expect(codexRulesLine('builder', '0.180.0')).toEqual({ kind: 'system', text: '🛡 Office rules (Codex 0.180.0): every tool call is checked, and refused when the check fails.' });
+    expect(codexRulesLine('ceo', '0.173.0').text).toContain('read-only sandbox');
+    for (const version of ['0.172.9', '0.166.0', null]) expect(codexRulesLine('builder', version)).toMatchObject({ kind: 'error', text: expect.stringContaining('npm install -g @openai/codex@latest') });
+  });
+});
+
+it('checks Claude Code and Codex on this computer', () => {
+  expect((['claude', 'codex', 'opencode'] as const).map((cli) => [isEnforced(cli, false), isEnforced(cli, true)])).toEqual([[true, false], [true, false], [false, false]]);
 });

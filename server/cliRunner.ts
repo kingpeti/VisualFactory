@@ -9,7 +9,7 @@ import { HOME_DIR } from './config.ts';
 import { BOX_CDP, BoxPty, boxHooksReady, finishedTurn, lookAtBoxCli, readFrom, type BoxCliRecord } from './boxCli.ts';
 import { BOX_BIN, BOX_CLI_BIN, BOX_HOME, boxSessionDir, signInCommand, tmuxKill } from './boxScripts.ts';
 import { BOX_ENV } from './cloud.ts';
-import { ADD_DIR_TITLE, bundledClaude, checkOpenCodeVersion, cliLabel, CLIS, CODEX_HOOK_SOURCE, codexFailure, codexServersOff, codexThread, commandFor, hookReviewKey, interruptions, isCli, launchArgs, managerQuestion, NOTIFY_SOURCE, OPENCODE_PLUGIN_SOURCE, screenSince, signedOutScreen, startupKey, STATUSLINE_SOURCE, trustKey } from './clis.ts';
+import { ADD_DIR_TITLE, bundledClaude, checkCodexVersion, checkOpenCodeVersion, cliLabel, CLIS, CODEX_HOOK_SOURCE, codexFailure, codexHookArgs, codexHookCommand, codexHookTrust, codexServersOff, codexThread, commandFor, hookReviewKey, interruptions, isCli, launchArgs, managerQuestion, NOTIFY_SOURCE, OPENCODE_PLUGIN_SOURCE, screenSince, signedOutScreen, startupKey, STATUSLINE_SOURCE, trustKey } from './clis.ts';
 import { adoptPty, discardPty, hooksReady as keeperHooksReady, keeperHookUrl, keeperPid, leaveKeeper, spawnPty, startKeeper, terminalsAvailable, type Pty } from './ptyClient.ts';
 import type { BoxApi } from './box.ts';
 import {
@@ -28,7 +28,7 @@ import {
   type SessionResult,
 } from './agentRunner.ts';
 import type { OfficeTools } from './ceo.ts';
-import { CLAUDE_ALLOW, claudeAddDirs, claudeGuard, claudeHooks, claudeRuleSettings, isEnforced, noDecisionAnswer, sessionRulesOf } from './cliRules.ts';
+import { CLAUDE_ALLOW, claudeAddDirs, claudeHooks, claudeRuleSettings, codexRulesLine, isEnforced, noDecisionAnswer, sessionRulesOf, toolGuard } from './cliRules.ts';
 import { HttpError } from './httpError.ts';
 import { boxGitGuardEnv, gitGuardMark, gitGuardProblem, hasGitGuard, localGitGuardEnv, prepareGitGuard } from './gitGuard.ts';
 import { debugLog } from './log.ts';
@@ -42,8 +42,8 @@ import type { AgentCli, AgentRole } from '../shared/types.ts';
 // Claude Code reports through HTTP hooks passed with --settings: every tool call (PreToolUse also answers it by the
 // office's rules: approved, or refused with the reason, see cliRules.ts), each finished turn (Stop, with the final
 // text), failures (StopFailure) and, through its status line, cost and usage limits. Codex says when a turn ends
-// (notify) and, once the manager trusts the office's hooks in its /hooks, reports its steps through them too.
-// OpenCode's plugin only says when a turn ends.
+// (notify) and reports its steps through hooks of its own, which ask about every tool call too (a cloud agent's only
+// report, once the manager trusts them in its /hooks). OpenCode's plugin only says when a turn ends.
 //
 // The CLIs run in the office's terminal keeper (ptyClient.ts) and call their hooks there, so an office restart doesn't
 // stop them: the office picks them up again when it's back (reconnectClis). A cloud agent's CLI runs in their Upstash
@@ -196,7 +196,7 @@ interface LiveCli {
   box?: { api: BoxApi; boxId: string };
   /** Its last session's rules. */
   rules?: OfficeRules;
-  /** gitGuardMark of its environment; absent for one from before the git guard. */
+  /** launchMark; absent for one from before the git guard. */
   guard?: string;
 }
 const lives = new Map<AgentTerminal, LiveCli>();
@@ -208,6 +208,14 @@ const IDLE_MS = 30 * 60_000;
 /** The same in a Box: closed sooner, so the Box can pause and stop costing. */
 const BOX_IDLE_MS = 5 * 60_000;
 
+/** In a Codex's launchMark: its hooks were trusted and wait for the office's answer. */
+const CHECKED = ' checked';
+/** What a CLI was started for. Its environment and flags are fixed then: a task with another mark gets a fresh one. */
+const launchMark = (cli: AgentCli, inBox: boolean, rules: OfficeRules): string => gitGuardMark(rules) + (cli === 'codex' && isEnforced(cli, inBox) ? CHECKED : '');
+/** Whether the office's answer to a tool call counts for this CLI. A Codex from before the office checked its calls only reports them. */
+const asksOffice = ({ cli, box, guard }: Pick<LiveCli, 'cli' | 'box' | 'guard'>): boolean => isEnforced(cli, !!box) && (cli !== 'codex' || !!guard?.endsWith(CHECKED));
+/** Started with all the office guards it with today. One without finishes the turn it is in, and no more. */
+const hasGuards = (live: Pick<LiveCli, 'cli' | 'box' | 'guard'>): boolean => hasGitGuard(live.guard) && asksOffice(live) === isEnforced(live.cli, !!live.box);
 
 const toolInput = (b: Record<string, unknown>) => (b.tool_input && typeof b.tool_input === 'object' ? b.tool_input : {}) as Record<string, unknown>;
 
@@ -296,6 +304,13 @@ export interface ReconnectedCli {
  */
 export async function reconnectClis(terminalFor: (agentId: string) => AgentTerminal | null): Promise<ReconnectedCli[]> {
   const held = await startKeeper(HOME_DIR, handleHook);
+  // The CLIs it kept run these too, and an office of another version may have written its own.
+  try {
+    writeHelpers();
+  } catch (error) {
+    // Tried again for the next new CLI. The kept ones go on with what is there, most often the same programs.
+    console.warn(`could not write the programs CLIs report through to ${BIN_DIR}: those kept running may use older ones`, error);
+  }
   const back: ReconnectedCli[] = [];
   const closing: Promise<void>[] = [];
   for (const heldCli of held) {
@@ -309,11 +324,11 @@ export async function reconnectClis(terminalFor: (agentId: string) => AgentTermi
     const rules = officeRulesSchema.safeParse(meta.rules).data;
     if (meta.rules && !rules) debugLog('rules', 'dropped saved rules', { agentId: meta.agentId });
     const live: LiveCli = { agentId: meta.agentId, cli: meta.cli, term, proc: adoptPty(heldCli), token: meta.token, dir: meta.dir, resumeId: meta.resumeId ?? null, opening: meta.opening, statusLine: '🏢 cubefarm', shots: new Set(), session: null, unfollowed: !!meta.busy, rules, guard: meta.guard };
-    wire(live, undefined, hasGitGuard(live.guard));
-    if ((isEnforced(live.cli, false) && !rules) || (!meta.busy && !hasGitGuard(meta.guard))) {
+    wire(live, undefined, hasGuards(live));
+    if ((isEnforced(live.cli, false) && !rules) || (!meta.busy && !hasGuards(live))) {
       // Its hooks, static rules and git guard are launch settings, which it can't take on any more: a fresh CLI goes on
-      // with its work. One at work without the git guard finishes its turn first (finish).
-      debugLog('rules', 'closed a CLI started without the rules or the git guard', { agentId: live.agentId, cli: live.cli, busy: !!meta.busy });
+      // with its work. One at work without a guard finishes its turn first (finish).
+      debugLog('rules', 'closed a CLI started without the rules or a guard', { agentId: live.agentId, cli: live.cli, busy: !!meta.busy });
       closing.push(endLive(live));
       continue;
     }
@@ -479,14 +494,14 @@ export function detachBoxClis() {
   for (const l of lives.values()) if (l.box) (l.proc as BoxPty | null)?.detach();
 }
 
-/** The answer to a tool call from a CLI waiting at its prompt, and why it's refused: its last session's rules still hold. */
-export function idleGuard(enforced: boolean, rules: OfficeRules | undefined, body: Record<string, unknown>): { answer: Record<string, unknown>; refusal: string | null } {
-  if (!enforced) return { answer: CLAUDE_ALLOW, refusal: null };
+/** The answer to a tool call from a CLI waiting at its prompt, and why it's refused: its last session's rules still hold. `cli` null: one whose calls aren't checked. */
+export function idleGuard(cli: AgentCli | null, rules: OfficeRules | undefined, body: Record<string, unknown>): { answer: Record<string, unknown>; refusal: string | null } {
+  if (!cli) return { answer: CLAUDE_ALLOW, refusal: null };
   if (!rules) {
     const refusal = "Office rule: the office has no rules for this session yet, so it can't check this call. Try it again in a moment.";
     return { answer: noDecisionAnswer(body, refusal), refusal };
   }
-  const { answer, denied } = claudeGuard(rules, body);
+  const { answer, denied } = toolGuard(cli, rules, body);
   return { answer, refusal: denied?.reason ?? null };
 }
 
@@ -495,7 +510,7 @@ function idleHook(live: LiveCli, b: Record<string, unknown>): Record<string, unk
   switch (String(b.hook_event_name ?? '')) {
     case 'PreToolUse':
     case 'PreSkillShellCommand': {
-      const { answer, refusal } = idleGuard(isEnforced(live.cli, !!live.box), live.rules, b);
+      const { answer, refusal } = idleGuard(asksOffice(live) ? live.cli : null, live.rules, b);
       if (refusal) {
         debugLog('rules', 'denied at the prompt', { agentId: live.agentId, cli: live.cli, tool: b.tool_name });
         live.term.onIdleRefusal?.(refusal);
@@ -516,9 +531,9 @@ function idleHook(live: LiveCli, b: Record<string, unknown>): Record<string, unk
 // ---------- the session ----------
 
 /**
- * The Claude Code session a hook reports, once its conversation is on disk: only then can --resume pick it up. Claude
- * writes the file during the first turn, after SessionStart and UserPromptSubmit, so a session the office keeps any
- * earlier could be one that never existed.
+ * The session a hook reports, once its conversation is on disk: only then can it be resumed. Claude Code writes the file
+ * during the first turn, after SessionStart and UserPromptSubmit, so a session the office keeps any earlier could be one
+ * that never existed. Codex has written it before it calls a hook.
  */
 export function resumableSession(b: Record<string, unknown>, exists: (file: string) => boolean): string | null {
   const id = typeof b.session_id === 'string' ? b.session_id : '';
@@ -543,13 +558,15 @@ function dropTaskFiles(folder: string) {
 }
 
 /**
- * Before Codex starts: it won't resume a thread the office archived (see codexThread), so that is unarchived; and the
- * flags that switch the manager's own MCP servers off, for the CEO.
+ * Before Codex starts: it won't resume a thread the office archived (see codexThread), so that is unarchived; the flags
+ * that make it run the office's hooks; and, for the CEO, the ones that switch the manager's own MCP servers off.
  */
-async function readyCodex(command: { file: string; args: string[] }, opts: SessionOptions): Promise<string[]> {
+async function readyCodex(command: { file: string; args: string[] }, opts: SessionOptions) {
   const unarchived = opts.resumeSessionId ? codexThread('unarchive', opts.resumeSessionId) : undefined;
-  const [serversOff] = await Promise.all([opts.role === 'ceo' ? codexServersOff(command, opts.cwd) : [], unarchived]);
-  return serversOff;
+  const hookArgs = codexHookArgs(codexHookCommand(process.execPath, path.join(BIN_DIR, 'codex-hook.cjs')), true);
+  // Asked in the office's own folder: a repository's config can't have a say, and its folder isn't held open.
+  const [hooks, serversOff] = await Promise.all([codexHookTrust(command, hookArgs, BIN_DIR), opts.role === 'ceo' ? codexServersOff(command, opts.cwd) : [], unarchived]);
+  return { hooks, serversOff };
 }
 
 export function startCliSession(opts: SessionOptions, callbacks: SessionCallbacks): SessionHandle {
@@ -562,7 +579,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
   const sameHost = (prev?.box?.boxId ?? null) === (opts.box?.boxId ?? null);
   const rules = sessionRulesOf(opts);
   // One the manager just typed at is already working: that isn't the moment to replace it.
-  const sameGuard = !!opts.typed || prev?.guard === gitGuardMark(rules);
+  const sameGuard = !!opts.typed || (!!prev && prev.guard === launchMark(prev.cli, !!prev.box, rules));
   const adopt = waiting && (!!opts.reattach || (sameHost && sameGuard && prev!.cli === (opts.cli ?? 'claude') && !!opts.resumeSessionId && prev!.resumeId === opts.resumeSessionId));
   if (prev && !adopt) endLive(prev);
   let live: LiveCli | null = adopt ? prev! : null;
@@ -570,7 +587,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
   const label = cliLabel(cli);
   const box = adopt ? null : (opts.box ?? null);
   const inBox = !!(box ?? live?.box);
-  const enforced = isEnforced(cli, inBox);
+  const enforced = live ? asksOffice(live) : isEnforced(cli, inBox);
 
   const token = crypto.randomUUID();
   const sessionId = opts.resumeSessionId ?? crypto.randomUUID();
@@ -581,7 +598,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
   const officePrompts: string[] = []; // prompts the office typed, so the ones the manager typed are told apart
   const launched: string[] = []; // every prompt the CLI was given, as given (Codex: finds its main thread)
   let mainThread: string | null = opts.resumeSessionId ?? null;
-  let kept: string | null = null; // the Claude session that has the prompt, as the office was told
+  let kept: string | null = null; // the session that has the prompt, as a hook told the office
   const usageResets = new Map<string, number | null>();
   const warned = new Set<string>();
   let done = false;
@@ -604,7 +621,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
   const cb: SessionCallbacks = { ...callbacks };
   const log = (entries: LogEntry[]) => entries.length && cb.log(entries);
 
-  /** Codex and OpenCode don't report tool results: pass on the screenshots their browser saved instead. all: the last look. */
+  /** Codex and OpenCode don't send a screenshot along: pass on those their browser saved. all: the last look. */
   const collectShots = (all = false) => {
     const l = live;
     if (!l || l.box || cli === 'claude' || !opts.browserTesting) return;
@@ -656,7 +673,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
     const close = () => {
       if (ending && lives.get(term) === ending) {
         ending.session = null;
-        if (keep && opts.keepAlive && ending.proc && hasGitGuard(ending.guard)) waitAtPrompt(ending);
+        if (keep && opts.keepAlive && ending.proc && hasGuards(ending)) waitAtPrompt(ending);
         else endLive(ending);
       }
       cb.tool(null);
@@ -668,8 +685,8 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
   };
 
   /**
-   * A turn ended: finished, unless the CLI picks up another prompt within the grace period. One without the git guard
-   * is closed then, not at once: that would lose a prompt it already had, and after a restart this may be an earlier
+   * A turn ended: finished, unless the CLI picks up another prompt within the grace period. One without a guard is
+   * closed then, not at once: that would lose a prompt it already had, and after a restart this may be an earlier
    * turn's end, held by the keeper or read again in a Box (readFrom). It gets no new one (wire's takesKeys, send).
    */
   const turnEnded = (text: string) => {
@@ -737,7 +754,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
   /** A guard event's answer by the session's rules; a refusal is logged with its reason. */
   const guard = (body: Record<string, unknown>, subagent: boolean): Record<string, unknown> => {
     if (!enforced) return CLAUDE_ALLOW;
-    const { answer, denied } = claudeGuard(rules, body);
+    const { answer, denied } = toolGuard(cli, rules, body);
     if (denied) {
       log([{ kind: 'error', text: denialLine(denied.reason) }]);
       debugLog('rules', 'denied', { agentId: opts.agentId, cli, kind: rules.kind, tool: body.tool_name, rule: denied.rule, subagent });
@@ -748,12 +765,12 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
   const hook = (b: Record<string, unknown>): Record<string, unknown> => {
     const event = String(b.hook_event_name ?? '');
     const sub = typeof b.agent_id === 'string' && b.agent_id !== ''; // a subagent's call: kept off the log
-    // Not yet for a notification: it can come from a question asked before the prompt is taken.
-    if (cli === 'claude' && !sub && event !== 'Notification' && b.session_id !== kept) {
+    // Not yet for a notification, which can come from a question asked before the prompt is taken, or Codex's start.
+    if (cli !== 'opencode' && !sub && event !== 'Notification' && event !== 'SessionStart' && b.session_id !== kept) {
       // In a Box, its hook script looked for the transcript there.
       const id = resumableSession(b, inBox ? () => b.transcript_exists === true : fs.existsSync);
       if (id) {
-        kept = id;
+        kept = mainThread = id;
         if (live) {
           live.resumeId = id; // /clear and /resume change it
           remember(live);
@@ -784,7 +801,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
         if (sub) return {};
         const name = toolNames.get(String(b.tool_use_id ?? '')) ?? String(b.tool_name ?? '');
         const out = toolOutput(b.tool_response);
-        // Codex's unnamed screenshots are collected from the browser's folder (its hooks may not be trusted yet).
+        // Codex's unnamed screenshots are collected from the browser's folder (a cloud agent's hooks may not be trusted yet).
         if (cli === 'claude') for (const img of out.images) cb.screenshot(Buffer.from(img.data, 'base64'), img.mime);
         const shot = name === 'mcp__playwright__browser_take_screenshot' && !out.images.length;
         const saved = shot && !inBox ? screenshotFile(opts.cwd, out.text) : null;
@@ -838,9 +855,10 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
       case 'TurnComplete': {
         const thread = typeof b.session_id === 'string' ? b.session_id : '';
         if (cli === 'codex' && thread !== mainThread) {
-          // Codex also runs side threads (it titles each task in one): the main thread is the one given our prompt.
+          // Codex also runs side threads (it titles each task in one): the main thread is the one a hook named, or, as
+          // long as none did, the one given our prompt (another than before, when that was typed after a /new).
           const input = String(b.input ?? '').trim();
-          if (mainThread || !launched.some((p) => input.startsWith(p.slice(0, 40)))) return {};
+          if (kept || !launched.some((p) => input.startsWith(p.slice(0, 40)))) return {};
           mainThread = thread;
         }
         if (thread) {
@@ -881,7 +899,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
   const handle: SessionHandle = {
     send(text) {
       if (!done && !live) throw new HttpError(409, `${label} is still starting; send it again in a moment.`);
-      if (!done && live && !hasGitGuard(live.guard)) throw new HttpError(409, 'This agent is finishing a turn from before the office was updated and takes no new message. Send it again when the turn is over.');
+      if (!done && live && !hasGuards(live)) throw new HttpError(409, 'This agent is finishing a turn from before the office was updated and takes no new message. Send it again when the turn is over.');
       const proc = live?.proc;
       if (done || !proc) return;
       busy();
@@ -905,10 +923,11 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
     live.session = { hook, exited };
     Object.assign(live, { statusLine, rules, unfollowed: false });
     remember(live);
-    if (!hasGitGuard(live.guard)) cb.log([{ kind: 'system', text: 'Started before the office was updated: they finish this turn, and take no message or typing until it is over.' }]);
+    if (!hasGuards(live)) cb.log([{ kind: 'system', text: 'Started before the office was updated: they finish this turn, and take no message or typing until it is over.' }]);
     if (opts.typed || opts.reattach) {
       busy(); // typed at the prompt, or still at it after a restart: already running
-      if (!live.resumeId && live.opening) launched.push(live.opening);
+      if (opts.typed) launched.push(opts.prompt.trim());
+      else if (!live.resumeId && live.opening) launched.push(live.opening);
     } else handle.send(opts.prompt);
     shotTimer = setInterval(collectShots, 2000);
     return handle;
@@ -970,7 +989,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
     const boxHook = `node ${BOX_BIN}/hook.cjs ${events}`;
     // Only the office's own copy: an older Claude Code stops at an event it doesn't know.
     const guardsSkills = enforced && bundledClaude() !== null;
-    if (enforced && !guardsSkills) debugLog('rules', "commands written into skills aren't checked: not the Agent SDK's Claude Code", { agentId: opts.agentId });
+    if (cli === 'claude' && enforced && !guardsSkills) debugLog('rules', "commands written into skills aren't checked: not the Agent SDK's Claude Code", { agentId: opts.agentId });
     const settings = {
       ...claudeRuleSettings(rules, box ? 'linux' : process.platform),
       hooks: claudeHooks(guardsSkills ? [...HOOK_EVENTS, 'PreSkillShellCommand'] : HOOK_EVENTS, box ? { type: 'command', command: boxHook, timeout: 30 } : { type: 'http', url: hookUrl, timeout: keeper ? 120 : 30 }),
@@ -1043,7 +1062,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
   const header = `── ${label}${opts.label ? ` · ${opts.label}` : ''}${box ? ' · ☁ cloud machine' : ''} ──`;
   term.note(header);
   const resumeId = cli === 'claude' ? sessionId : (opts.resumeSessionId ?? null);
-  const launching: LiveCli = { agentId: opts.agentId ?? '', cli, term, proc: null, token, dir, resumeId, opening: prompt.trim().slice(0, 40), statusLine, shots: new Set(), session: { hook, exited }, rules, guard: gitGuardMark(rules), ...(box ? { box: { api: box.api, boxId: box.boxId } } : {}) };
+  const launching: LiveCli = { agentId: opts.agentId ?? '', cli, term, proc: null, token, dir, resumeId, opening: prompt.trim().slice(0, 40), statusLine, shots: new Set(), session: { hook, exited }, rules, guard: launchMark(cli, inBox, rules), ...(box ? { box: { api: box.api, boxId: box.boxId } } : {}) };
 
   // Starting up: answer the folder-trust question for the office's own worktrees (the answer that trusts it), and say
   // so when a CLI is waiting on something only the manager can do (signing in). Each --add-dir folder can add one more
@@ -1069,7 +1088,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
         if (!review) log([{ kind: 'system', text: `✓ Trusted ${ADD_DIR_TITLE.test(screen) ? 'an added folder' : 'the worktree'} for ${label}.` }]);
         else if (!hooksHinted) {
           hooksHinted = true;
-          log([{ kind: 'system', text: `ℹ To see ${label}'s steps here, trust the office's hooks once: in this terminal, type /hooks and press t. Until then the office shows its task.` }]);
+          log([{ kind: 'system', text: enforced ? `ℹ ${label} has hooks, yours or the repository's, that you haven't reviewed: they stay off. To review them, type /hooks in this terminal.` : `ℹ To see ${label}'s steps here, trust the office's hooks once: in this terminal, type /hooks and press t. Until then the office shows its task.` }]);
         }
         quietly(() => pty.write('\r'));
       }
@@ -1091,7 +1110,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
       }
     }, 1000);
     bootTimer = setTimeout(() => {
-      if (!done && !begun && cli === 'claude') log([{ kind: 'error', text: `⚠ ${label} hasn't started on the task yet. Open the terminal to see what it's waiting for.` }]);
+      if (!done && !begun && (cli === 'claude' || enforced)) log([{ kind: 'error', text: `⚠ ${label} hasn't started on the task yet. Open the terminal to see what it's waiting for.` }]);
     }, BOOT_MS + 5000 * addDirs.length);
   };
 
@@ -1162,12 +1181,14 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
   };
 
   if (box) void beginInBox(box);
-  else if (cli === 'codex' && cmd && (opts.role === 'ceo' || opts.resumeSessionId)) {
-    void readyCodex(cmd, opts).then((serversOff) => {
-      begin(serversOff);
+  else if (cli === 'codex' && cmd) {
+    void readyCodex(cmd, opts).then(({ hooks, serversOff }) => {
+      if (!done) log([codexRulesLine(rules.kind, hooks.version)]);
+      begin([...serversOff, ...hooks.args]);
       if (opts.role === 'ceo' && !done) watchServers(cmd, serversOff);
-    }, (error: Error) => {
-      finish({ ok: false, text: '', errors: [`Could not start the CEO on your Codex: ${clip(error.message, 240)}`] });
+    }, async (error: Error) => {
+      const tooOld = await checkCodexVersion(cmd); // installed since the office looked
+      finish({ ok: false, text: '', errors: [tooOld ?? `Could not start ${opts.role === 'ceo' ? 'the CEO on ' : ''}your Codex: ${clip(error.message, 240)}`], cliRefused: !!tooOld });
       begin(); // which only tidies up after a session that is over
     });
   }

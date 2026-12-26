@@ -1801,7 +1801,18 @@ This is a hand port of francovp 625e1df + 7685466 (upstream #299) without the Op
 PR: `feat(clis): enforce office rules on Codex agents`. Refs #22. Branch `feature/visual-codex-rules`. Depends on PR 14.
 Manager gate: real Codex checks (Task 79) on codex-cli 0.166.0 and on the latest; win32 sandbox per PR 14's D19 outcome.
 
-- [ ] Task 74: Codex launch rules and tool translation (pure). (depends on PR 14) (#22)
+Changed while building (2026-12-25), each because the real Codex (0.166.0 and 0.180.0) or its source said otherwise; the tasks below keep their first text:
+  - Task 74: no `--dangerously-bypass-hook-trust` (this replaces D20's split): it also runs a repository's own hooks, and one of those rewrote a command the office had allowed. Instead `codexHookTrust` in `clis.ts` asks Codex (`codex app-server`, `hooks/list`) for the names and hashes of the office's own hooks and trusts just those with `-c hooks.state={...}`, for the CEO too. An agent whose Codex won't say doesn't start.
+  - Task 74: `onFailure="block"` is always passed, since a Codex before 0.173 ignores it, so nothing asks for a version before the launch. The version in the start line comes from the same answer.
+  - Task 74: the ways around the hook are closed: `features.unified_exec_tty=false` (typing into a running shell reaches no hook), and Codex's own servers `codex_worktrees` and `codex_tui` off (its new name in 0.180), for the CEO too, with `features.multi_agent_v2=false`. Codex's memories are off as well: a thread of its own writes them, and its calls would pass for the agent's.
+  - Task 74: the hook gets a line and never which shell runs it, so there is no argv to unwrap. `ToolCall` has a shell `'windows'`: judged as PowerShell, then as bash. Reading it as cmd too refused 47 of 306 ordinary PowerShell lines and is left out. A patch in a shell line counts only when it is alone there, or behind one plain `cd <dir> &&`; with anything else the line is refused.
+  - Task 74: a write is judged by where it lands, links followed, for Claude Code too. Calls to a server called `office` pass unlooked for the CEO alone, whose server is the office's own; everybody else's are judged like those to any other server.
+  - Task 75: without an answer the script also refuses `gh` and MCP calls and patches in a shell line, out of the folder they run in or through a link. It passes on that the office takes no typed prompt, which Codex then doesn't run.
+  - Tasks 76 and 77: no `cliVersion`, `canAdopt` or `rulesAdapter`. The mark a kept CLI already had (PR 12) says `checked` for a Codex whose calls the office answers; one without it is closed at a restart when it waits at its prompt, and finishes its turn first when at work. The hooks now tell the thread of a session from its first prompt on. A Codex before 0.130 can't name its hooks, so its agents take no work. The start line is `codexRulesLine`: `🛡`, or `⚠` below 0.173 or unknown.
+  - Task 78: `scripts/codex-rules.ts` replaces the probe. It runs the real Codex through the office's own code against a stand-in model (no login, no usage) and checks each rule by itself, in a repository that tries to switch the hooks off.
+  - Task 79: the real office ran on 0.166.0. The latest (0.180.0) was checked with the script, in a Codex folder of its own, so as not to upgrade the manager's.
+
+- [x] Task 74: Codex launch rules and tool translation (pure). (depends on PR 14) (#22)
   Files: `server/cliRules.ts`, `server/cliRules.test.ts` (edit).
   `codexReadOnlySandbox(win): string[] | null` (`--sandbox read-only --ask-for-approval never` plus D19's win32 part;
   null on win32 under D19's hooks-only outcome). `codexRuleArgs(kind, { win }): string[]`: builder and tester
@@ -1835,7 +1846,7 @@ Manager gate: real Codex checks (Task 79) on codex-cli 0.166.0 and on the latest
   each row's allow and rule.
   Logging: none (pure).
 
-- [ ] Task 75: Make the Codex hook script answer. (depends on 74) (#22)
+- [x] Task 75: Make the Codex hook script answer. (depends on 74) (#22)
   Files: `server/clis.ts` (edit CODEX_HOOK_SOURCE :452-461, comment :227-232), `server/codexHook.test.ts` (new).
   Import-free CommonJS; embeds `${JSON.stringify(GUARDED_COMMAND_SOURCE)}` (`server/officeRules.ts`, PR 10). Other events:
   POST as today, print `{}`. PreToolUse: POST with `AbortSignal.timeout(115000)` (keeper answers `{}` at 110 s); a
@@ -1848,7 +1859,7 @@ Manager gate: real Codex checks (Task 79) on codex-cli 0.166.0 and on the latest
   denied, `ls` `{}`); read-only denies `ls`; an empty-reason deny is no decision; other events `{}`; exit 0, JSON out.
   Logging: none (stdout is Codex's decision channel; stderr would show in its TUI).
 
-- [ ] Task 76: Pass the rules kind and CLI version to Codex. (depends on 74) (#22)
+- [x] Task 76: Pass the rules kind and CLI version to Codex. (depends on 74) (#22)
   Files: `server/clis.ts`, `server/agentRunner.ts`, `server/swarm.ts`, `server/cliRunner.ts`, `server/clis.test.ts`
   (edit), `server/browser.test.ts` (edit: `cliVersion: null` in the ctx literal at :51).
   `LaunchContext.cliVersion: string | null` (D4), `SessionOptions.cliVersion?`; `Swarm.sessionRuntime` (:2860-2871)
@@ -1861,7 +1872,7 @@ Manager gate: real Codex checks (Task 79) on codex-cli 0.166.0 and on the latest
   a Codex CEO on win32 still has the windows sandbox flag (when PR 14's CODEX_WINDOWS_SANDBOX is set).
   Logging: none (Task 77 logs the launch).
 
-- [ ] Task 77: Codex decisions, adoption and start line in cliRunner. (depends on 75, 76) (#22)
+- [x] Task 77: Codex decisions, adoption and start line in cliRunner. (depends on 75, 76) (#22)
   Files: `server/cliRunner.ts`, `server/cliRunner.test.ts`, `README.md`, `docs/how-it-works.md`, `CLAUDE.md`,
   `docs/agents.md` (edit).
   PreToolUse (:655-667) and idleHook (:444-447, live.rules): next to PR 11's claude-only branch (D33), `cli ===
@@ -1888,7 +1899,7 @@ Manager gate: real Codex checks (Task 79) on codex-cli 0.166.0 and on the latest
   unchecked); CLAUDE.md:75-77 and the cliRules.ts entry, and SAFETY: PR 11's "Codex, OpenCode and Box agents still rely on
   prompts (PRs 15, 18, Box follow-up)" becomes "OpenCode and Box agents still rely on prompts (PR 18, Box follow-up)"; docs/agents.md one Codex line.
 
-- [ ] Task 78: Demo parity and the manager's probe. (depends on 76) (#22)
+- [x] Task 78: Demo parity and the manager's probe. (depends on 76) (#22)
   Files: `server/demo.ts`, `server/demo.test.ts` (edit), `scripts/rules-probe.ts` (new).
   Export pure `demoRulesLine(opts): LogEntry | null` (enforcementLine, version 'demo'); inTerminal (demo.ts:493) logs
   it and draws it (`ANSI[kind]`) after its header, so demo Codex agents and a Codex CEO show 🛡; In
@@ -1902,7 +1913,7 @@ Manager gate: real Codex checks (Task 79) on codex-cli 0.166.0 and on the latest
   ⛔ reason, opencode still the guard text.
   Logging: the probe prints `[probe] <tool> -> allow|deny: <reason>` to stderr.
 
-- [ ] Task 79: Verify and open the PR. (depends on 74-78)
+- [x] Task 79: Verify and open the PR. (depends on 74-78)
   Gates: `npm run typecheck`; `npx vitest run server/cliRules.test.ts server/codexHook.test.ts server/clis.test.ts
   server/cliRunner.test.ts server/demo.test.ts`; full `npm test`; `npm run build` (no package change).
   Demo (`SWARM_HOME="$PWD/.swarm-home" SWARM_PORT=4391 node --import tsx server/index.ts --demo`, DEMO MODE banner):

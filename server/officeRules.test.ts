@@ -35,7 +35,7 @@ const winRules = (kind: RulesKind, overrides: Partial<OfficeRules> = {}): Office
   ...overrides,
 });
 
-const shell = (command: string, kind: RulesKind, shellName: 'bash' | 'powershell' = 'bash', overrides: Partial<OfficeRules> = {}): Verdict =>
+const shell = (command: string, kind: RulesKind, shellName: 'bash' | 'powershell' | 'windows' = 'bash', overrides: Partial<OfficeRules> = {}): Verdict =>
   checkToolCalls(posixRules(kind, overrides), [{ kind: 'shell', shell: shellName, command }], 'linux');
 
 const write = (rules: OfficeRules, target: string, platform: NodeJS.Platform): Verdict =>
@@ -472,8 +472,13 @@ describe('ceo', () => {
 });
 
 describe('MCP', () => {
-  it.each(['builder', 'tester', 'read-only', 'ceo'] as const)('allows the office tools and denies GitHub merges for %s', (kind) => {
-    expect(mcp(kind, 'office', 'create_issue').allow).toBe(true);
+  it("allows the office tools for the CEO, who has them, and takes a server of that name for anybody else's own", () => {
+    expect(mcp('ceo', 'office', 'create_issue').allow).toBe(true);
+    for (const kind of ['builder', 'tester', 'read-only'] as const) expect(mcp(kind, 'office', 'merge_pull_request')).toMatchObject({ allow: false, rule: 'R5' });
+    expect(mcp('builder', 'office', 'read_document').allow).toBe(true);
+  });
+
+  it.each(['builder', 'tester', 'read-only', 'ceo'] as const)('denies GitHub merges for %s', (kind) => {
     expect(mcp(kind, 'github', 'merge_pull_request')).toMatchObject({ allow: false, rule: 'R5' });
     expect(mcp(kind, 'github', 'create_pull_request_review')).toMatchObject({ allow: false, rule: 'R5' });
     expect(mcp(kind, 'github', 'push_files')).toMatchObject({ allow: false, rule: 'R5' });
@@ -689,6 +694,55 @@ describe('GraphQL queries', () => {
     const started = performance.now();
     expect(shell(`gh api graphql -f query='{ a(x: "${'\\"'.repeat(20_000)} ) }'`, 'tester').allow).toBe(true);
     expect(performance.now() - started).toBeLessThan(1000);
+  });
+});
+
+describe('a Windows line whose shell nobody told', () => {
+  const windows = (command: string, kind: RulesKind = 'builder') => shell(command, kind, 'windows');
+
+  it('is refused for what PowerShell or bash would run', () => {
+    expect(windows('git push origin main')).toMatchObject({ rule: 'R1' });
+    expect(windows('if ($?) { git push origin main }')).toMatchObject({ rule: 'R1' });
+    for (const command of ['GH_PROMPT_DISABLED=1 gh pr merge 5', 'test -f x && (gh pr merge 5)', 'for pr in 5 6; do gh pr merge $pr; done']) {
+      expect(windows(command), command).toMatchObject({ allow: false });
+    }
+    expect(shell('GH_PROMPT_DISABLED=1 gh pr merge 5', 'builder', 'powershell').allow).toBe(true); // what only bash gives away
+    expect(windows('X=1 git commit -m x', 'tester')).toMatchObject({ rule: 'tester' });
+    // What else is in a line with a here-string or a carried-on command is still read as bash too.
+    for (const command of ["X=1 gh pr merge 5 # @'\n", ...["'x@'", "' @'", '" @\'"', "ok # @'"].map((text) => `echo ${text}\nX=1 gh pr merge 5\n'@'`), "echo @'\nfix\n'@\nX=1 gh pr merge 5", 'X=1 gh pr merge 5 `\n  --squash']) {
+      expect(windows(command), command).toMatchObject({ rule: 'R5' });
+    }
+  });
+
+  it("isn't refused for how another shell would read what only PowerShell has", () => {
+    for (const command of [
+      'git commit -m $message',
+      'git -C $env:REPO status',
+      'gh api repos/$owner/$repo/pulls',
+      'git log --format="%h %an %s" -5',
+      "git commit -m 'add a -n flag | git push --force & co'",
+      "git commit -m @'\nfix: don't stop\n\ngit push --force dropped it, so it isn't used\n'@",
+      "git commit -m \"it's\" -m @'\nit doesn't\n\ngit push --force\n'@",
+      "# don't squash\ngit commit -m @'\nit doesn't\n\ngit push --force\n'@",
+      'gh pr create --title Docs --body @"\r\nIt\'s this:\r\n\r\ngh pr merge 5\r\n"@',
+      "gh api --method POST `\n  /repos/acme/todo/issues/42/comments `\n  -f body='Done'",
+      'gh api graphql -F n=57 -f query="query(`$n: Int!) { viewer { login } }"',
+    ]) {
+      expect(windows(command), command).toEqual({ allow: true });
+    }
+  });
+
+  it('takes no time that grows with the square of its length', () => {
+    for (const line of [`<#\n${"@'\n".repeat(60_000)}#>\necho ok`, `echo ok # ${"@'`\"".repeat(60_000)}`]) {
+      const start = performance.now();
+      const { allow } = windows(line);
+      expect(performance.now() - start, line.slice(0, 20)).toBeLessThan(2_000); // the first took 10 seconds and more
+      expect(allow, line.slice(0, 20)).toBe(true);
+    }
+  });
+
+  it('gets the verdict of PowerShell for every line of its own', () => {
+    for (const { command, kind, allow } of OFFICE_RULE_SAMPLES.filter((row) => row.shell === 'powershell')) expect(windows(command, kind).allow, `${kind}: ${command}`).toBe(allow);
   });
 });
 
