@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { SessionCallbacks, SessionOptions } from './agentRunner.ts';
 import { createDemoBackend, demoDeniedPush, demoGrow, demoPastWeek, demoShrink, demoTeam, demoUsage, fixPromptPull, qaPromptChecks, type DemoFloor } from './demo.ts';
 import { guardMessage } from './gitGuard.ts';
@@ -159,6 +159,17 @@ describe("a demo agent's coding agent", () => {
     };
     expect(said({ cli: 'codex' })).toBe(1);
     expect(said({ cli: 'claude' })).toBe(0);
+  });
+
+  it.each([['claude', 'Claude Code'], ['codex', 'Codex'], ['opencode', 'OpenCode']] as const)('is named in its session: %s', async (cli, label) => {
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+    const log = vi.fn();
+    const callbacks: SessionCallbacks = { log, tool: vi.fn(), sessionId: vi.fn(), browserUrl: vi.fn(), screenshot: vi.fn(), finished: vi.fn() };
+    const session = createDemoBackend().startSession({ cwd: '/demo', prompt: '#7: Fix it', systemAppend: '', model: '', effort: 'low', browserTesting: false, additionalDirectories: [], role: 'agent', cli }, callbacks);
+    await vi.advanceTimersByTimeAsync(5_000);
+    session.stop();
+    expect(log.mock.calls.flat(2).map(({ text }: { text: string }) => text)).toContain(`✻ ${label} (demo) · default model · low effort`);
   });
 });
 

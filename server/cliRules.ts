@@ -11,6 +11,12 @@ import { versionAtLeast } from './versions.ts';
 // The office rules (officeRules.ts) in a CLI's own terms: its tool calls as ToolCalls, the verdict as its hook's answer,
 // and static rules in its settings as a backstop. Claude Code and Codex so far: OpenCode still gets every call approved.
 
+/**
+ * OpenCode's permission rules for the office's sessions. `--auto` approves what isn't denied; a question would wait for
+ * somebody to answer it. The office's own rules don't reach OpenCode yet.
+ */
+export const opencodePermissions = (): { action: string; resource: string; effect: 'allow' | 'deny' | 'ask' }[] => [{ action: 'question', resource: '*', effect: 'deny' }];
+
 /** Claude Code's file tools, with the input that names the file. */
 const WRITE_TOOLS = new Map([
   ['Write', 'file_path'],

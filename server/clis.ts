@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -8,14 +9,14 @@ import { run } from './exec.ts';
 import { ceoCliOf, localModel, type LocalProvider } from '../shared/models.ts';
 import { CEO_CLIS, type AgentCli, type AgentRole, type CliView, type EffortLevel } from '../shared/types.ts';
 import type { BoxVersions } from './boxScripts.ts';
-import { CLAUDE_CEO_DENIED_TOOLS, claudeAddDirs, codexAgentArgs, codexCeoArgs } from './cliRules.ts';
+import { CLAUDE_CEO_DENIED_TOOLS, claudeAddDirs, codexAgentArgs, codexCeoArgs, opencodePermissions } from './cliRules.ts';
 import { GUARDED_COMMAND_SOURCE, type OfficeRules } from './officeRules.ts';
 import { parseVersion, versionAtLeast } from './versions.ts';
 
 // The coding-agent CLIs an agent can run in its terminal, how to find them on this machine, and how to start one on
 // a task. Claude Code and Codex ask the office about every tool call through their hooks (a cloud agent's Codex only
-// reports them, once the manager trusts its hooks); Codex tells the end of a turn through its notify program. OpenCode
-// reports only when a turn ends (a plugin): the office shows its task instead of its tool calls.
+// reports them, once the manager trusts its hooks); Codex tells the end of a turn through its notify program. OpenCode's
+// plugin reports its prompts and how each turn ends: the office shows its task instead of its tool calls.
 
 export interface CliDef {
   id: AgentCli;
@@ -310,17 +311,17 @@ export interface LaunchContext {
   model: string; // '' = the CLI's own default
   effort: EffortLevel | '';
   resumeId?: string;
-  sessionId: string; // the id the office gives a new Claude Code session
+  sessionId: string; // Claude Code and OpenCode: the resumed session's id, or the one a new session gets (newSessionId)
   name: string; // shown in Claude Code's prompt box and the terminal title
   role: 'agent' | 'ceo';
   additionalDirectories: string[];
   /** Files the office wrote for this session (settings, MCP config, instructions). */
   files: { settings: string; mcp: string | null; system: string };
-  /** Where the CLI's turn-complete signal goes (Codex notify, the OpenCode plugin). */
+  /** Where the CLI's own reports go (Codex's notify, the OpenCode plugin). */
   notify: { script: string; url: string };
   /** Codex's hook program: forwards each hook to the office (notify.url). */
   codexHook: string;
-  plugin: string; // file URL of the OpenCode plugin
+  plugin: string; // file URL of the OpenCode plugin's folder
   /** The Playwright MCP server, when the floor tests in a browser. Claude Code gets it through its MCP config file. */
   browser: { command: string; args: string[] } | null;
   /** The CEO's office tools over MCP. Claude Code gets them through its MCP config file. */
@@ -386,13 +387,34 @@ function codexLocal(model: string): string[] {
   return ['-c', `model_providers.${id}={name=${toml(provider.label)},base_url=${toml(url)},wire_api="responses"}`, '-c', `model_provider=${toml(id)}`, '-m', local.model];
 }
 
-/** OpenCode's provider entry for a local model, through the server's OpenAI-compatible API. */
-function opencodeLocal(local: ReturnType<typeof localModel>): Record<string, unknown> {
-  if (!local) return {};
-  const { provider } = local;
+/**
+ * The agent the office's OpenCode sessions run as. Never one the manager may have too: their own OpenCode, when its
+ * background service starts, takes over every session that is at work, and gives up on one whose agent it doesn't know.
+ */
+const OPENCODE_AGENT = 'cubefarm';
+
+/** An id for a new session. OpenCode's must start with "ses"; the rest is for whoever sees it in their own list. */
+export const newSessionId = (cli: AgentCli): string => (cli === 'opencode' ? `ses_cubefarm${crypto.randomUUID().replaceAll('-', '')}` : crypto.randomUUID());
+
+/** A model as OpenCode names it: provider/model, and #variant when it has one. */
+export function openCodeModel(name: string): { providerID: string; id: string; variant?: string } | null {
+  const [, providerID, id, variant] = /^([^/#]+)\/([^#]+)(?:#([^#]+))?$/.exec(name) ?? [];
+  return providerID ? { providerID, id, ...(variant && { variant }) } : null;
+}
+
+/**
+ * OpenCode's provider for a local model, through the server's OpenAI-compatible API. It finds Ollama and LM Studio
+ * itself, but only some time after it started: a prompt sent by then would run on another model.
+ */
+function opencodeLocal(provider: LocalProvider, id: string): Record<string, unknown> {
   return {
-    provider: {
-      [provider.id]: { npm: '@ai-sdk/openai-compatible', name: provider.label, options: { baseURL: localUrl(provider) }, models: { [local.model]: { name: local.model } } },
+    providers: {
+      [provider.id]: {
+        name: provider.label,
+        package: '@opencode/ai/providers/openai-compatible',
+        settings: { baseURL: localUrl(provider) },
+        models: { [id]: { modelID: id, capabilities: { tools: true, input: ['text'], output: ['text'] } } },
+      },
     },
   };
 }
@@ -430,6 +452,40 @@ export function codexHookArgs(command: string, checked: boolean): string[] {
  * the agent. Background shells (run_in_background) stay: agents start dev servers with them.
  */
 export const CROSS_TURN_TOOLS = ['Monitor', 'ScheduleWakeup', 'CronCreate', 'CronDelete', 'CronList', 'RemoteTrigger'];
+
+function openCodeLaunch(ctx: LaunchContext): Launch {
+  const local = localModel(ctx.model);
+  const name = local ? `${local.provider.id}/${local.model}` : ctx.model;
+  const model = openCodeModel(name);
+  const named = model && { model: name }; // one it can't read would cost the whole agent
+  const permissions = opencodePermissions();
+  const config = {
+    plugins: [{ package: ctx.plugin, options: { sessionID: ctx.sessionId, notifyUrl: ctx.notify.url, agent: OPENCODE_AGENT, ...(model && { model }), ...(ctx.resumeId && { prompt: ctx.prompt }) } }],
+    instructions: [ctx.files.system],
+    automations: false, // a prompt on a timer would come to a session nobody follows any more
+    ...named, // the terminal UI's first pick, before it knows the agent
+    permissions, // for the subagents too
+    default_agent: OPENCODE_AGENT,
+    agents: { [OPENCODE_AGENT]: { description: "The office's sessions", mode: 'primary', hidden: false, ...named, permissions } },
+    ...(local && model && opencodeLocal(local.provider, model.id)),
+    ...(ctx.browser && { mcp: { servers: { playwright: { type: 'local', command: [ctx.browser.command, ...ctx.browser.args], codemode: false, protocol: 'legacy' } } } }),
+  };
+  return {
+    // A server of its own (--standalone): the shared one would run every agent with the first one's config. The prompt
+    // in one piece: one that begins with a dash is no flag. No project argument: it starts in its terminal's folder,
+    // and a desk path in its command line would make the desk clean-up take it for a leftover.
+    args: ['--standalone', '--auto', '--session', ctx.sessionId, ...(ctx.resumeId ? [] : [`--prompt=${ctx.prompt}`])],
+    env: {
+      // OpenCode fills in {env:NAME} and {file:PATH}, in a prompt as well.
+      OPENCODE_CONFIG_CONTENT: JSON.stringify(config).replace(/\{(?=(?:env|file):)/g, '\\u007b'),
+      // Else what the manager has open or selected in their editor goes along with a prompt.
+      OPENCODE_CLI_CONFIG_CONTENT: JSON.stringify({ prompt: { editor: false } }),
+      OPENCODE_DISABLE_AUTOUPDATE: '1', // several agents at once must not each reinstall it
+      // With no model named, and nobody signed in, it would send the code to a free one that it hosts itself.
+      ...(!model && { OPENCODE_DISABLE_FREE_MODELS: '1' }),
+    },
+  };
+}
 
 export function launchArgs(id: AgentCli, ctx: LaunchContext): Launch {
   switch (id) {
@@ -483,27 +539,8 @@ export function launchArgs(id: AgentCli, ctx: LaunchContext): Launch {
         env: { CUBEFARM_HOOK_URL: ctx.notify.url, ...(!ctx.posix && { CUBEFARM_RULES: ctx.rules.kind }) },
       };
     }
-    case 'opencode': {
-      const local = localModel(ctx.model);
-      const config = {
-        plugin: [ctx.plugin],
-        instructions: [ctx.files.system],
-        autoupdate: false, // several agents starting at once must not each reinstall it
-        permission: { edit: 'allow', bash: 'allow', webfetch: 'allow' }, // it can't stop to ask either
-        ...opencodeLocal(local),
-        ...(ctx.browser ? { mcp: { playwright: { type: 'local', command: [ctx.browser.command, ...ctx.browser.args], enabled: true } } } : {}),
-      };
-      // No project argument: it starts in its terminal's folder, and a desk path in its command line would make the
-      // desk clean-up take it for a leftover.
-      const args = [
-        '--auto',
-        ...(ctx.model ? ['--model', local ? `${local.provider.id}/${local.model}` : ctx.model] : []),
-        ...(ctx.resumeId ? ['--session', ctx.resumeId] : []),
-        '--prompt',
-        ctx.prompt,
-      ];
-      return { args, env: { OPENCODE_CONFIG_CONTENT: JSON.stringify(config), CUBEFARM_NOTIFY_URL: ctx.notify.url } };
-    }
+    case 'opencode':
+      return openCodeLaunch(ctx);
   }
 }
 
@@ -782,33 +819,183 @@ process.stdin.on('end', async () => {
 });
 `}`;
 
-/** OpenCode plugin: reports its session and when it goes idle (a turn is complete). No imports: loaded from a file. */
-export const OPENCODE_PLUGIN_SOURCE = String.raw`// cubefarm: tells the office when OpenCode's session goes idle.
-export default async function CubefarmPlugin({ client } = {}) {
-  const url = process.env.CUBEFARM_NOTIFY_URL;
-  if (!url) return {};
-  let root;
-  const post = (body) =>
-    fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(3000) }).catch(() => {});
-  const lastReply = async (id) => {
-    try {
-      const res = await client.session.messages({ path: { id } });
-      const reply = (res?.data ?? []).filter((m) => m?.info?.role === 'assistant').pop();
-      return (reply?.parts ?? []).filter((p) => p?.type === 'text').map((p) => p.text).join('\n').trim();
-    } catch {
-      return '';
-    }
-  };
-  return {
-    event: async ({ event }) => {
-      const props = event?.properties ?? {};
-      if (event?.type === 'session.created' && !props.info?.parentID && !root) root = props.info?.id;
-      const sessionID = props.sessionID ?? props.info?.id;
-      if (event?.type === 'session.idle' && (!root || sessionID === root)) {
-        post({ hook_event_name: 'TurnComplete', session_id: sessionID ?? null, last_assistant_message: sessionID ? await lastReply(sessionID) : '' });
+/**
+ * OpenCode's plugin. No imports: OpenCode loads it from the office's folder. A prompt waits until every plugin is set up,
+ * so none is missed, and setup must wait for no prompt and no answer of the office.
+ *
+ * It puts the first prompt on the office's agent and model: the terminal UI sends it with whatever it knows by then,
+ * which is before the config's own agents, on a resumed session too, and may be a hosted model nobody chose. A resumed
+ * session's prompt it sends itself: the UI wouldn't while the model the session had is gone.
+ */
+const OPENCODE_PLUGIN_SOURCE = String.raw`// cubefarm: tells the office what OpenCode's session does, and puts its prompts on the agent and model it was started for.
+const EVENTS = ['session.text.ended', 'session.step.started', 'session.execution.started', 'session.execution.succeeded', 'session.execution.failed', 'session.execution.interrupted'];
+const MISSED = { hook_event_name: 'TurnError', error: 'the office missed how this turn ended' };
+// OpenCode sets a plugin up again whenever this file or another plugin changes: what its process has done is kept apart,
+// maybe by an older version of this file, which didn't know all of it.
+const kept = (globalThis[Symbol.for('cubefarm.office')] ??= {});
+const state = Object.assign(kept, { placed: false, prompted: false, waiting: false, overdue: new Set(), unfinished: false, late: undefined, first: false, stopped: false, turn: undefined, broke: undefined, interrupted: false, message: '', reply: '', line: Promise.resolve(), ...kept });
+
+export default {
+  id: 'cubefarm.office',
+  async setup(ctx) {
+    const { sessionID, notifyUrl, agent, model, prompt } = ctx.options ?? {};
+    if (!sessionID || !notifyUrl) return;
+    const send = async (body) => {
+      try {
+        const response = await fetch(notifyUrl, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...body, session_id: sessionID }), signal: AbortSignal.timeout(120000) });
+        return (await response.json()) ?? {};
+      } catch {
+        return {};
       }
-      if (event?.type === 'session.error') post({ hook_event_name: 'TurnError', session_id: sessionID ?? null, error: String(props.error?.data?.message ?? props.error?.name ?? 'error') });
-    },
-  };
-}
+    };
+    // One after another: the office must not hear that a turn ended before it hears that it began.
+    const tell = (body) => (state.line = state.line.then(() => send(body)));
+    const stop = new AbortController();
+
+    // Not told at once: a message that waited may go on with the work, and when OpenCode is closing nobody stopped it.
+    let ending;
+    const interrupted = () => {
+      state.interrupted = true;
+      ending = setTimeout(() => {
+        state.interrupted = false;
+        tell({ hook_event_name: 'Interrupt' });
+      }, 1000);
+    };
+    const goesOn = () => {
+      state.interrupted = false;
+      clearTimeout(ending);
+    };
+
+    await ctx.session.hook('prompt', async (event) => {
+      if (event.sessionID !== sessionID) return;
+      if (!state.placed) {
+        await ctx.session.switchAgent({ sessionID, agent });
+        if (model) await ctx.session.switchModel({ sessionID, model });
+        state.placed = true;
+      }
+      const stopped = state.interrupted;
+      goesOn(); // the office may take longer to answer than the interruption waits
+      const answer = await tell({ hook_event_name: 'UserPromptSubmit', prompt: event.prompt.text });
+      if (answer.decision === 'block') {
+        if (stopped) interrupted();
+        throw new Error(answer.reason);
+      }
+      state.broke = undefined;
+      state.reply = '';
+      if (!state.turn || state.turn.ended) state.turn = {};
+    });
+
+    // A subagent always works in the background, and a command does once it runs over its time limit: the turn ends, and
+    // the result begins another one. A command that was started there may be a dev server, which never ends.
+    await ctx.shell.hook('create.before', (event) => {
+      // An opencode that the command runs would take the office's config, this plugin and its prompt for its own.
+      delete event.env.OPENCODE_CONFIG_CONTENT;
+      delete event.env.OPENCODE_CLI_CONFIG_CONTENT;
+    });
+    // The result of one that still runs names its shell.
+    await ctx.tool.hook('execute.after', (event) => {
+      const shell = event.result?.metadata?.shellID;
+      if (shell && !event.input?.background && !event.input?.persistent) state.overdue.add(shell);
+    });
+    await ctx.session.hook('experimental.idle', (event) => {
+      if (event.sessionID !== sessionID) return;
+      state.waiting = event.background.some((work) => work.kind !== 'shell');
+      state.unfinished = event.background.some((work) => state.overdue.has(work.shellID));
+      if (state.turn) state.turn.idled = true;
+    });
+    const over = () => tell({ hook_event_name: 'TurnComplete', last_assistant_message: state.reply });
+    const ended = (report) => {
+      // What is left behind begins another turn when it ends, which may go by unheard.
+      state.turn = state.waiting || state.unfinished ? { ended: true } : undefined;
+      if (state.waiting) return;
+      if (state.unfinished) state.late = setTimeout(report, 600000); // a server after all
+      else report();
+    };
+
+    // One event that OpenCode can't pass on breaks off all of them, and none comes twice. When that was the end of the
+    // turn, OpenCode is at rest and nothing more comes: how the turn went is not known then.
+    const missed = async (turn) => {
+      await ctx.session.wait({ sessionID }).catch(() => {});
+      setTimeout(() => {
+        if (state.turn !== turn || stop.signal.aborted) return;
+        if (turn.ended && (state.waiting || state.unfinished)) return; // still at work
+        if (!turn.idled && !turn.ended) state.waiting = state.unfinished = false; // what the turn before waited for
+        clearTimeout(state.late);
+        ended(() => tell((state.broke = MISSED)));
+      }, 1000);
+    };
+
+    const follow = async () => {
+      if (state.turn) void missed(state.turn);
+      const since = Date.now();
+      try {
+        for await (const { type, data } of ctx.event.subscribe({ types: EVENTS, signal: stop.signal })) {
+          if (data?.sessionID !== sessionID) continue;
+          if (type === 'session.text.ended') {
+            state.reply = data.assistantMessageID === state.message && state.reply ? state.reply + '\n' + data.text : data.text;
+            state.message = data.assistantMessageID;
+          } else if (type === 'session.execution.started') {
+            goesOn();
+            clearTimeout(state.late);
+            state.first = true;
+            state.stopped = false;
+            if (state.turn?.begun) state.broke = MISSED;
+            state.turn = { begun: true };
+            tell({ hook_event_name: 'UserPromptSubmit' }); // one no prompt began, too: a subagent's result, say
+          } else if (type === 'session.step.started') {
+            // Something it left behind ended after the office was done with it (Esc, a server the office stopped): it
+            // would work on with nobody following. Not known before the model is asked: /compact begins the same way.
+            if (state.first) {
+              state.broke = undefined;
+              const { turn } = state;
+              tell({ hook_event_name: 'StepStarted' }).then((answer) => {
+                if (answer.decision !== 'block' || state.turn !== turn) return; // it ended meanwhile: not the next one
+                state.stopped = true;
+                return ctx.session.interrupt({ sessionID });
+              }).catch(() => {});
+            }
+            state.first = false;
+          } else if (type === 'session.execution.succeeded') {
+            // One with nothing to do in it can follow a turn that broke off, by a /compact that waited, or just so (2.4.4).
+            if (state.broke) {
+              state.turn = undefined;
+              tell(state.broke);
+            } else ended(over);
+          } else {
+            state.turn = undefined;
+            if (type === 'session.execution.failed') {
+              state.broke = { hook_event_name: 'TurnError', error: String(data.error?.message || data.error?.type || 'error') };
+              tell(state.broke);
+            } else if (!state.stopped) {
+              state.broke = { hook_event_name: 'Interrupt' };
+              interrupted();
+            }
+          }
+        }
+      } catch {
+        if (!stop.signal.aborted) setTimeout(follow, Date.now() - since > 1000 ? 0 : 1000); // at once, unless it breaks off each time
+      }
+    };
+    void follow();
+    if (state.interrupted) interrupted();
+
+    if (prompt && !state.prompted) {
+      state.prompted = true;
+      ctx.session.prompt({ sessionID, text: prompt }).catch((error) => {
+        const reason = String(error?.message || error?._tag || error); // "Session not found: ses_…", in 2.4.4 only a Session.NotFoundError
+        tell({ hook_event_name: /^Session[. ]?not ?found/i.test(reason) ? 'SessionLost' : 'TurnError', error: reason });
+      });
+    }
+    return () => {
+      stop.abort();
+      clearTimeout(ending);
+    };
+  },
+};
 `;
+
+/** The plugin as the folder OpenCode wants. A file that is written again, even the same, sets it up anew in every CLI at work. */
+export const OPENCODE_PLUGIN_FILES = {
+  'index.js': OPENCODE_PLUGIN_SOURCE,
+  'package.json': JSON.stringify({ name: 'cubefarm-office-plugin', type: 'module', exports: { '.': './index.js' } }),
+};

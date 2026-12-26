@@ -3464,6 +3464,7 @@ export class Swarm {
           if (id) a.unsaved = null;
           a.sessionId = id;
           a.sessionCli = id ? ran.cli : null;
+          this.save(); // an office that crashed goes on with a CLI only if it finds its agent at work, on that conversation
         },
         browserUrl: (url) => {
           if (rt.run !== run) return;
@@ -4267,7 +4268,7 @@ export class Swarm {
     if (!goesOn || elsewhere || !a.branch || a.task === 'qa') throw new HttpError(409, `${a.name} has no session to continue. Give them an issue or a PR to test instead.`);
     this.ensureSlot();
     this.appendLog(a, [{ kind: 'manager', text: `▶ Manager: ${text}` }]);
-    // One that no conversation has for sure goes along, stopped or not: OpenCode doesn't say when it takes one.
+    // One that no conversation has for sure goes along, stopped or not.
     if (from === 'manager' && a.unsaved && a.unsaved !== text) {
       this.appendLog(a, [{ kind: 'system', text: 'Your message before goes along with it: they may not have had that.' }]);
       text = `${sentAgain(a.unsaved)}\n\n${text}`;

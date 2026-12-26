@@ -1942,7 +1942,7 @@ and `server/cliRules.ts` exists (PR 11). Anchors are main 100d7df. Issue #19's t
 model switch on resume, no effort mapping, no step or cost forwarding. No new Backend method (the demo never calls
 launchArgs); demo ids change in Task 83.
 
-- [ ] Task 80: Native V2 command line and config. (depends on PR 15) (#19)
+- [x] Task 80: Native V2 command line and config. (depends on PR 15) (#19)
   Files: `server/clis.ts`, `server/cliRules.ts`, `server/clis.test.ts`, `server/browser.test.ts`, `server/cliRules.test.ts` (edit).
   - clis.ts: `OPENCODE_SESSION_PREFIX = 'ses_cubefarm'`; `openCodeSessionId(sessionId: string, resumeId?: string)` =
     resumeId, else the prefix plus the UUID without dashes; `isOfficeOpenCodeSession(id: string)`.
@@ -1971,7 +1971,7 @@ launchArgs); demo ids change in Task 83.
   'anthropic/claude-opus-5-5' none). browser.test.ts :69-70 reads mcp.servers.playwright. cliRules.test.ts: agent rules.
   Logging: none (pure).
 
-- [ ] Task 81: The V2 turn plugin as a folder. (depends on 80) (#19)
+- [x] Task 81: The V2 turn plugin as a folder. (depends on 80) (#19)
   Files: `server/clis.ts` (edit), `server/cliRunner.ts` (edit), `server/opencodePlugin.test.ts` (new).
   OPENCODE_PLUGIN_SOURCE (:464-493) becomes import-free `export default { id: 'cubefarm.office', setup(ctx) }`: read
   { sessionID, notifyUrl } from ctx.options (missing: return); `post` sends JSON { ...body, session_id: sessionID } with
@@ -1993,7 +1993,7 @@ launchArgs); demo ids change in Task 83.
   'user' interrupt gives Interrupt; other and child ids ignored; cleanup ends the loop. Declared module type, no any.
   Logging: none inside the plugin; office side in Task 82.
 
-- [ ] Task 82: OpenCode sessions in cliRunner. (depends on 80, 81) (#19)
+- [x] Task 82: OpenCode sessions in cliRunner. (depends on 80, 81) (#19)
   Files: `server/cliRunner.ts` (edit).
   :902-904: for opencode, resumeId = openCodeSessionId(sessionId, opts.resumeSessionId) and cb.sessionId(it) at start, so
   follow-ups adopt the kept CLI (:483) and resumes reuse it (--session creates it if missing). TurnError (:748-751) also
@@ -2005,7 +2005,7 @@ launchArgs); demo ids change in Task 83.
   Tests: no session harness (D28); ids covered by openCodeSessionId tests, the rest by the manager gate.
   Logging: `debugLog('opencode', 'plugin event', { agentId, event })`, `debugLog('opencode', 'session', { agentId, resumed })`.
 
-- [ ] Task 83: Drop OpenCode 1.x resume ids visibly. (depends on 80) (#19)
+- [x] Task 83 (superseded, not built: see "As built" below): Drop OpenCode 1.x resume ids visibly. (depends on 80) (#19)
   Files: `server/clis.ts`, `server/swarm.ts`, `server/demo.ts`, `server/clis.test.ts` (edit).
   Pure `keptSession(sessionId: string | null, sessionCli: AgentCli | null)` returns { sessionId, sessionCli, dropped }: an
   opencode id that isn't an office one becomes nulls (D16). The state load (swarm.ts:726-736) applies it after the legacy
@@ -2015,7 +2015,7 @@ launchArgs); demo ids change in Task 83.
   Logging: one `console.warn` with the count ("Dropped <n> OpenCode 1.x sessions: those agents start a fresh OpenCode 2
   session."); `debugLog('opencode', 'dropped V1 session', { agentId })`.
 
-- [ ] Task 84: Docs. (depends on 80-83) (#19)
+- [x] Task 84: Docs. (depends on 80-83) (#19)
   docs/agents.md :28-37 (OpenCode 2 finds Ollama and LM Studio itself; CUBEFARM_<ID>_URL becomes the provider's baseURL;
   llama.cpp and oMLX are compatible providers; vLLM discovery shares oMLX's port 8000; a resumed session keeps its first
   model; effort unused). how-it-works :80 (plugin folder, a private --standalone server per agent, office ses_cubefarm
@@ -2024,7 +2024,7 @@ launchArgs); demo ids change in Task 83.
   rules still rely on prompts for them, which PR 18 replaces with the office rules).
   CLAUDE.md code map :76-77, :84. docs/fork.md ledger row (droidsembly 8adf85b, fa4e3fa, b10b23b; hand port).
 
-- [ ] Task 85: Verify and open the PR. (depends on 80-84)
+- [x] Task 85: Verify and open the PR. (depends on 80-84)
   Gates: typecheck; `npx vitest run server/clis.test.ts server/cliRules.test.ts server/browser.test.ts
   server/opencodePlugin.test.ts`; full `npm test`; `npm run build`. Demo (4391): Real terminals, an OpenCode agent's
   fake session runs labelled OpenCode and finishes; after a demo restart no "Dropped" warning. No UI change: no screenshots.
@@ -2041,6 +2041,40 @@ launchArgs); demo ids change in Task 83.
   their model, CUBEFARM_NOTIFY_URL gone); follow-up filed once (D31): "OpenCode: forward steps and cost, switch the model
   on resume" (D16 deferrals) with `gh issue create -R kingpeti/VisualFactory --label swarm:skip`.
   No AI attribution (D37). Tick Tasks 80-85.
+
+As built (2026-12-26), where it differs from the tasks above (measured on OpenCode 2.4.4 and 2.6.7, on Windows):
+- OpenCode's terminal UI submits `--prompt` before the config's agents are loaded: the session starts as `build`, on
+  whatever model is first, a hosted one maybe. The server does wait for plugins, so the plugin sets the office's agent and
+  model in the prompt hook. A model named later applies on resume too (D16 no longer holds; the follow-up issue leaves it out).
+- A resumed session's prompt is sent by the plugin: the UI would switch its agent and model, and wouldn't send it at all
+  when the model it had is gone.
+- `--prompt=<text>` in one piece (OpenCode reads a prompt that begins with a dash as flags), with \n line ends (the UI
+  never sends one with \r\n), and `{env:` / `{file:` escaped in the config, which carries prompts now.
+- The plugin reports each prompt with its text (what the manager types at a waiting CLI becomes a follow-up, and can be
+  refused), and one end for every turn. Subagents work in the background, and a command that runs over its time limit
+  moves there: a turn that waits for one isn't over (for a command, 10 minutes at most: it may be a server). What ends
+  later wakes OpenCode by itself, and the plugin stops that when no session of the office follows it.
+- A turn that failed or was stopped can be followed by one with nothing to do in it (a `/compact` that waited; in 2.4.4
+  also after a message that came during the turn). That one succeeds, so the plugin tells the failure or the Esc again.
+- OpenCode's events come once: when they break off, or the plugin is set up again in the middle of a turn, it listens
+  again and asks for the session's rest (`session.wait`). A turn still open then ended unheard and is told as failed.
+- Esc before the first answer: OpenCode takes the prompt out of the conversation and puts it back into its input, and the
+  office leaves it there. It goes out with the next message, which would be the only thing the agent knew otherwise.
+- After a failed turn the CLI closes instead of waiting for a follow-up: its input takes nothing while its model is gone.
+- The plugin takes the office's config out of the environment of the agent's commands. With it, an `opencode` that they
+  run would load the plugin too and send the task again.
+- The session id is kept once a prompt was taken, not at the start: since PR 14 a saved id says that the conversation has it.
+- Task 83 fell away: OpenCode 2's own migration keeps the ids of OpenCode 1's sessions, so they are resumed; one that is
+  gone ends visibly and the next session is a new one, as with Claude Code.
+- Every local provider is declared, Ollama and LM Studio too: OpenCode finds those itself, but after the first prompt went out.
+- With no model named, the free models that OpenCode hosts are switched off (`OPENCODE_DISABLE_FREE_MODELS`), so an agent
+  waits rather than send the code to one nobody chose.
+- Not in the plan: the question deny holds for subagents too, no automations, no editor context, a model that isn't
+  `provider/model` is refused at the start (OpenCode would drop the whole agent; Claude Code's own bare names count as
+  none, as for Codex), self-update off through the environment
+  (the config key does nothing), and quitting in the middle of a turn isn't "done".
+- The gate ran on the real CLI through the office's runner, with a stand-in model on this computer (no sign-in, no global
+  install). A real model and a whole issue on the scratch repository are still the owner's to try.
 
 ### Phase 17: CEO on OpenCode 2 (M2, PR 17)
 PR: `feat(ceo): run the CEO read-only on OpenCode 2`. Closes #21. Branch `feature/visual-ceo-opencode`. Depends on PR 14, 16.
