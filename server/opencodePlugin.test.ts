@@ -269,6 +269,20 @@ describe("the office's OpenCode plugin", () => {
     expect(heard().at(-1)?.[0]).toBe('Interrupt');
   });
 
+  it('stops no later turn when the office answers late', async () => {
+    const { says, did } = await openCode();
+    let reply: (answer: object) => void = () => undefined;
+    answers.StepStarted = () => new Promise((resolve) => (reply = resolve));
+    says('execution.started');
+    says('step.started');
+    says('execution.succeeded');
+    says('execution.started');
+    await settle();
+    reply({ decision: 'block' });
+    await settle();
+    expect(did).toEqual([]);
+  });
+
   it('says why a turn failed', async () => {
     const { says } = await openCode();
     says('execution.failed', { error: { type: 'provider.auth', message: 'Model unavailable: openrouter/x' } });

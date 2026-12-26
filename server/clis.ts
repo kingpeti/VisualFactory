@@ -947,8 +947,9 @@ export default {
             // would work on with nobody following. Not known before the model is asked: /compact begins the same way.
             if (state.first) {
               state.broke = undefined;
+              const { turn } = state;
               tell({ hook_event_name: 'StepStarted' }).then((answer) => {
-                if (answer.decision !== 'block') return;
+                if (answer.decision !== 'block' || state.turn !== turn) return; // it ended meanwhile: not the next one
                 state.stopped = true;
                 return ctx.session.interrupt({ sessionID });
               }).catch(() => {});
