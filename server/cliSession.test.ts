@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { WebSocket } from 'ws';
 import type { SessionCallbacks, SessionOptions } from './agentRunner.ts';
 import { claudeRuleSettings } from './cliRules.ts';
@@ -373,8 +373,10 @@ describe('a Codex agent in a terminal', () => {
     vi.spyOn(fs, 'writeFileSync').mockImplementationOnce(() => {
       throw new Error('EBUSY');
     });
+    const terminal = new AgentTerminal();
+    onTestFinished(() => terminal.releaseIdle?.()); // it waits at its prompt for half an hour
     keeper.kept = [keptCli(checked('issue'))];
-    expect(await reconnect(() => new AgentTerminal())).toMatchObject([{ cli: 'codex' }]);
+    expect(await reconnect(() => terminal)).toMatchObject([{ cli: 'codex' }]);
     expect(warned).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('could not write the programs'), expect.objectContaining({ message: 'EBUSY' }));
   });
 
