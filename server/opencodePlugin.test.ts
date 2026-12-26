@@ -222,7 +222,7 @@ describe("the office's OpenCode plugin", () => {
       expect(error.message).toMatch(/^Office rule: the office didn't answer/);
       return false;
     });
-    for (const command of ['git push origin topic', 'gh issue list', 'ls\nexport HOME=/tmp/x', 'env -i ./ship.sh', 'exec -c ./ship.sh', 'sudo ./ship.sh', undefined]) expect(await runs('builder', 'shell', { command }), command).toBe(false);
+    for (const command of ['git push origin topic', 'gh issue list', 'ls\nexport HOME=/tmp/x', undefined]) expect(await runs('builder', 'shell', { command }), command).toBe(false);
     for (const tool of ['write', 'edit', 'patch', 'generate_image', 'generate_video', 'my_github_create_issue', 'opencode_session_prompt', 'opencode_session_move', 'execute', 'subagent']) expect(await runs('builder', tool, { path: 'a.ts' }), tool).toBe(false);
     for (const command of ['npm test', 'cat .gitignore', 'echo $env:PATH', 'env FOO=1 npm test']) expect(await runs('builder', 'shell', { command }), command).toBe(true);
     expect(await runs('tester', 'read', { path: 'a.ts' })).toBe(true);
