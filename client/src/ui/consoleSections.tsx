@@ -775,6 +775,21 @@ export function IssuesTab({ initialRepo }: { initialRepo?: string }) {
 
 // ---------- settings ----------
 
+/** Under the default model: that the default coding agent doesn't take it, and what runs instead. */
+function UnusedDefaultModel({ cli }: { cli: AgentCli }) {
+  const settings = useStore((state) => state.settings);
+  const clis = useStore((state) => state.clis);
+  const { defaultModel } = settings;
+  const runs = effectiveModel('', cli, settings, CLAUDE_MODELS[0]);
+  if (!defaultModel || runs === defaultModel) return null;
+  return (
+    <p className="muted small">
+      ⚠️ {cliName(clis, cli)} doesn't take the model “{defaultModel}”: its agents run {runs || 'its own default'} instead.
+      {cli === 'opencode' && ' Name it as provider/model, like openai/gpt-5.5.'}
+    </p>
+  );
+}
+
 /** The two settings cards (agents, CEO, runtime, company, environment). tour: the 3D tutorial's "Replay the tour". */
 export function SettingsCards({ tour = false }: { tour?: boolean }) {
   const settings = useStore((s) => s.settings);
@@ -787,7 +802,6 @@ export function SettingsCards({ tour = false }: { tour?: boolean }) {
   const set = (p: Parameters<typeof api.updateSettings>[0]) => void attempt(() => api.updateSettings(p));
   const terminal = settings.runtime === 'terminal';
   const defaultCli = terminal ? settings.defaultCli : 'claude';
-  const defaultRuns = effectiveModel('', defaultCli, settings, CLAUDE_MODELS[0]);
   return (
     <>
     <div className="card">
@@ -816,12 +830,7 @@ export function SettingsCards({ tour = false }: { tour?: boolean }) {
           ))}
         </datalist>
       </label>
-      {settings.defaultModel && defaultRuns !== settings.defaultModel && (
-        <p className="muted small">
-          ⚠️ {cliName(clis, defaultCli)} doesn't take the model “{settings.defaultModel}”: its agents run {defaultRuns || 'its own default'} instead.
-          {defaultCli === 'opencode' && ' Name it as provider/model, like openai/gpt-5.5.'}
-        </p>
-      )}
+      <UnusedDefaultModel cli={defaultCli} />
       <label className="field">
         <span>Default effort</span>
         <select value={settings.defaultEffort} onChange={(e) => set({ defaultEffort: e.target.value as EffortLevel })}>
