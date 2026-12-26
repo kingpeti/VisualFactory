@@ -865,7 +865,7 @@ const MISSED = { hook_event_name: 'TurnError', error: 'the office missed how thi
 // OpenCode sets a plugin up again whenever this file or another plugin changes: what its process has done is kept apart,
 // maybe by an older version of this file, which didn't know all of it.
 const kept = (globalThis[Symbol.for('cubefarm.office')] ??= {});
-const state = Object.assign(kept, { up: 0, reports: 0, placed: false, prompted: false, waiting: false, overdue: new Set(), unfinished: false, late: undefined, first: false, stopped: false, turn: undefined, broke: undefined, interrupted: false, message: '', reply: '', line: Promise.resolve(), ...kept });
+const state = Object.assign(kept, { up: 0, reports: 0, reported: Promise.resolve(), placed: false, prompted: false, waiting: false, overdue: new Set(), unfinished: false, late: undefined, first: false, stopped: false, turn: undefined, broke: undefined, interrupted: false, message: '', reply: '', line: Promise.resolve(), ...kept });
 
 export default {
   id: 'cubefarm.office',
@@ -911,15 +911,13 @@ export default {
     // One after another: the office must not hear that a turn ended before it hears that it began.
     const tell = (body) => (state.line = state.line.then(() => send(body)));
     // Whether this plugin is there, until the office has heard it: with no office for two minutes, the terminal keeper drops
-    // what it was told. Not again in line, where it would hold up a prompt.
-    const report = async (hook_event_name) => {
+    // what it was told. Not again in line, where it would hold up a prompt, but after the report before it, which must
+    // not arrive last.
+    const report = (hook_event_name) => {
       const mine = (state.reports += 1);
-      let { heard } = await tell({ hook_event_name });
-      while (!heard) {
-        await new Promise((resolve) => setTimeout(resolve, 5000));
-        if (state.reports !== mine) return;
-        ({ heard } = await send({ hook_event_name }));
-      }
+      state.reported = state.reported.then(async () => {
+        for (let say = tell; state.reports === mine && !(await say({ hook_event_name })).heard; say = send) await new Promise((resolve) => setTimeout(resolve, 5000));
+      });
     };
     const stop = new AbortController();
 

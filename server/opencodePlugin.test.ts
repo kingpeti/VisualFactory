@@ -273,20 +273,36 @@ describe("the office's OpenCode plugin", () => {
       await settle();
     };
     answers.Ready = answers.Gone = () => ({}); // the terminal keeper's, for one it held too long
-    const { stop, setUp, submit } = await openCode();
+    const { stop, setUp } = await openCode();
     await later(11_000);
     expect([ready, gone]).toEqual([3, 0]);
-    await submit('Build it'); // which doesn't wait for that
-    expect(heard()).toEqual([['UserPromptSubmit', 'Build it']]);
     stop?.();
     await later(11_000);
-    expect([ready, gone]).toEqual([3, 3]);
+    expect([ready, gone]).toEqual([3, 2]);
     await setUp();
-    await later(6000);
-    expect([ready, gone]).toEqual([5, 3]);
+    await later(11_000);
+    expect([ready, gone]).toEqual([5, 2]);
     answers.Ready = () => ({ heard: true });
     await later(60_000);
-    expect([ready, gone]).toEqual([6, 3]);
+    expect([ready, gone]).toEqual([6, 2]);
+  });
+
+  it('tells that it is gone only once the report before that has arrived, for which no prompt waits', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    answers.Ready = () => ({});
+    const { stop, submit } = await openCode();
+    await settle();
+    let arrive = (_answer: unknown) => {};
+    answers.Ready = () => new Promise((resolve) => (arrive = resolve));
+    await vi.advanceTimersByTimeAsync(5000);
+    await submit('Build it');
+    expect(heard()).toEqual([['UserPromptSubmit', 'Build it']]);
+    stop?.();
+    await settle();
+    expect([ready, gone]).toEqual([1, 0]);
+    arrive({ heard: true });
+    await settle();
+    expect([ready, gone]).toEqual([2, 1]);
   });
 
   it('is there as long as one of several is, whichever goes first', async () => {
