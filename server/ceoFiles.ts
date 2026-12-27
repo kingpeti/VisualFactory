@@ -25,14 +25,20 @@ function answerEnd(buffer: Buffer, bytesRead: number): number {
 /** A path that Windows may look for on the network: \\server, with or without a share, and the kernel's own \??\ names. */
 const NETWORK = /^(?:[\\/]{2}|\\\?\?\\)/;
 
+/** A network path outside `folders`. \\server alone has the root \, and Node takes it for a folder of this drive. */
+function onOtherShare(full: string, folders: string[]): boolean {
+  if (!NETWORK.test(full)) return false;
+  const isShare = path.win32.parse(full).root.length > 1;
+  return !(isShare && folders.some((folder) => contains(folder, full, 'win32')));
+}
+
 /**
  * Whether a link on the way to `full` goes to a network share outside `folders` (Windows). It is found without following
  * it: looking at \\server\share signs in there, and a repository can hold such a link.
  */
 export async function leadsToShare(full: string, folders: string[], readlink = (link: string) => fs.readlink(link).catch(() => null), links = 0): Promise<boolean> {
   const { root } = path.win32.parse(full);
-  const isShare = root.length > 1; // \\server alone has the root \, and Node takes it for a folder of this drive
-  if (NETWORK.test(full) && !(isShare && folders.some((folder) => contains(folder, full, 'win32')))) return true;
+  if (onOtherShare(full, folders)) return true;
   const names = full.slice(root.length).split(/[\\/]/).filter(Boolean);
   // Links that readlink can't find but Windows follows: docs::$BITMAP is docs, and \uFFFD stands for what Node can't spell.
   if (names.some((name) => /[:\uFFFD]/.test(name))) return true;
@@ -49,6 +55,9 @@ export async function leadsToShare(full: string, folders: string[], readlink = (
   return false;
 }
 
+/** Whether a path may be looked up, as asked for: on Windows, asking for \\server\share signs in there. */
+const mayLookUp = async (full: string, folders: string[]) => inside(full, folders) && !(process.platform === 'win32' && (await leadsToShare(full, folders)));
+
 export interface OfficeReader {
   list(target: string): Promise<string>;
   read(target: string, offset?: number): Promise<string>;
@@ -61,9 +70,7 @@ export function officeReader(roots: () => string[]): OfficeReader {
     const named = roots();
     const real = (await Promise.all(named.map((root) => fs.realpath(root).catch(() => null)))).filter((root) => root !== null);
     const full = path.resolve(named[0], target);
-    // The path as asked for, before it is looked up: on Windows, asking for \\server\share signs in there.
-    const folders = [...named, ...real];
-    if (!inside(full, folders) || (process.platform === 'win32' && (await leadsToShare(full, folders)))) throw new Error(OUTSIDE);
+    if (!(await mayLookUp(full, [...named, ...real]))) throw new Error(OUTSIDE);
     const file = await fs.realpath(full).catch(() => null);
     if (file === null) throw new Error(`No such file or folder: ${target}.`);
     if (!inside(file, real)) throw new Error(OUTSIDE);
