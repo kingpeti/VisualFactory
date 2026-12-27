@@ -131,6 +131,14 @@ export class BoxMachines implements MachineProvider {
     return remembered ? this.lookUp(machine) : null;
   }
 
+  /** The one of this id, should it have two. Its set-up is forgotten, maybe the other one's: what is saved and what is worked in is the same Box. */
+  private async lookUpNamed(machine: string, boxId: string): Promise<BoxInfo | null> {
+    this.ids.set(machine, boxId);
+    this.ready.delete(machine);
+    const box = await this.lookUp(machine);
+    return box?.id === boxId ? box : null;
+  }
+
   /** Its Box when it's running right now, else null (housekeeping leaves paused Boxes asleep). */
   private async running(machine: string): Promise<string | null> {
     const id = this.ids.get(machine) ?? (await this.boxId(machine).catch(() => null));
@@ -260,46 +268,51 @@ export class BoxMachines implements MachineProvider {
 
   private async saveAndRemove(machine: string, keep: () => boolean, boxId?: string): ReturnType<MachineProvider['remove']> {
     if (keep()) return { removed: false, patches: [] };
-    if (boxId) {
-      this.ids.set(machine, boxId);
-      this.ready.delete(machine); // of the other one, maybe: should this one stay, what is saved and what is worked in is the same Box
-    }
     let api: BoxApi;
-    let info: BoxInfo | null;
+    let box: BoxInfo | null;
     try {
       api = this.api();
-      info = await this.lookUp(machine);
+      box = boxId ? await this.lookUpNamed(machine, boxId) : await this.lookUp(machine);
     } catch (err) {
       return { removed: false, patches: [], problem: (err as Error).message }; // that is not the same as no Box: the next sweep tries
     }
-    const meant = !boxId || info?.id === boxId;
-    if (!meant || keep()) return { removed: false, patches: [] };
-    if (!info) return { removed: true, patches: [] };
-    const { id } = info;
-    const saved: SavedDesks = { patches: [], leftOut: [] };
-    try {
-      if (info.status === 'paused') await api.resume(id);
-      await sweepStrayClis(api, id, []); // they would write on after the save
-      await this.saveDesks(id, machine, saved);
-    } catch (err) {
-      // Its work couldn't be saved: keep the Box for the next sweep rather than lose it. Nobody works there any more, so it sleeps until then.
-      const problem = (err as Error).message;
+    if (!box) return { removed: !boxId, patches: [] }; // the one that is meant went without us, or is on another account
+    const { patches, leftOut, problem } = await this.saveBox(api, box, machine);
+    if (problem !== null) {
       this.deps.log(`could not save the leftovers of cloud machine ${machine}: ${problem}`);
-      await this.sleep(machine).catch(() => undefined);
-      return { removed: false, patches: await survivors(saved.patches), problem };
+      return { removed: false, patches, problem }; // kept for the next sweep rather than lost
     }
-    if (keep()) return { removed: false, patches: await survivors(saved.patches) };
-    const removed = await api.remove(id).then(() => true, async (err) => {
+    if (keep()) return { removed: false, patches };
+    return { removed: await this.deleteBox(api, box.id, machine), patches, leftOut };
+  }
+
+  /** Saves what its desks have, once nothing runs there that would write on. While that fails nobody works there, so it sleeps. */
+  private async saveBox(api: BoxApi, box: BoxInfo, machine: string): Promise<SavedDesks & { problem: string | null }> {
+    const saved: SavedDesks = { patches: [], leftOut: [] };
+    let problem: string | null = null;
+    try {
+      if (box.status === 'paused') await api.resume(box.id);
+      await sweepStrayClis(api, box.id, []);
+      await this.saveDesks(box.id, machine, saved);
+    } catch (err) {
+      problem = (err as Error).message;
+      await this.sleep(machine).catch(() => undefined);
+    }
+    return { patches: await survivors(saved.patches), leftOut: saved.leftOut, problem };
+  }
+
+  private async deleteBox(api: BoxApi, id: string, machine: string): Promise<boolean> {
+    try {
+      await api.remove(id);
+    } catch (err) {
       this.deps.log(`could not delete cloud machine ${machine}: ${(err as Error).message}`);
       await this.sleep(machine).catch(() => undefined); // the next sweep tries again
       return false;
-    });
-    if (removed) {
-      this.ids.delete(machine);
-      this.ready.delete(machine);
-      this.states.delete(machine);
     }
-    return { removed, patches: await survivors(saved.patches), leftOut: saved.leftOut };
+    this.ids.delete(machine);
+    this.ready.delete(machine);
+    this.states.delete(machine);
+    return true;
   }
 
   /**
@@ -311,25 +324,18 @@ export class BoxMachines implements MachineProvider {
   }
 
   private async saveAwake(machine: string): Promise<SavedDesks & { problem: string | null }> {
-    const saved: SavedDesks = { patches: [], leftOut: [] };
-    let problem: string | null = null;
     const account = this.deps.api();
+    let saved: SavedDesks & { problem: string | null } = { patches: [], leftOut: [], problem: null };
     try {
       const api = this.api();
-      const info = await this.lookUp(machine);
-      if (info) {
-        if (info.status === 'paused') await api.resume(info.id);
-        await sweepStrayClis(api, info.id, []);
-        await this.saveDesks(info.id, machine, saved);
-      }
+      const box = await this.lookUp(machine);
+      if (box) saved = await this.saveBox(api, box, machine);
     } catch (err) {
-      problem = (err as Error).message;
-      await this.sleep(machine).catch(() => undefined); // no new desk is set up there until it works
+      saved.problem = (err as Error).message;
     }
-    const patches = await survivors(saved.patches);
     // With nothing awaited after it: the next desk may be in another account's Box.
-    if (this.deps.api() !== account) problem ??= 'the Upstash key was changed meanwhile';
-    return { patches, leftOut: saved.leftOut, problem };
+    if (this.deps.api() !== account) saved.problem ??= 'the Upstash key was changed meanwhile';
+    return saved;
   }
 
   /** The unpushed work of every worktree in the Box, a patch each, added to `saved`. Throws when it can't tell or can't save. */

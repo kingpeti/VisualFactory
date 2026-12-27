@@ -207,8 +207,8 @@ describe('an office whose state file is damaged or gone', { timeout: 20_000 }, (
     expect(await fs.readFile(COPY, 'utf8')).toBe(saved);
     expect(phone().filter((text) => text.includes('was damaged'))).toHaveLength(1); // the first start's
     await internals.sweepMachines();
-    expect(remove).toHaveBeenCalledWith('stranger', expect.anything());
-    expect(remove).not.toHaveBeenCalledWith('0ada0000');
+    expect(remove).toHaveBeenCalledWith('stranger', { keep: expect.any(Function) });
+    expect(remove.mock.calls.flat()).not.toContain('0ada0000');
   });
 
   it('says nothing of a copy at a first run', async () => {
