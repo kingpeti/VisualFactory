@@ -520,58 +520,70 @@ function openCodeLaunch(ctx: LaunchContext): Launch {
   };
 }
 
+function claudeLaunch(ctx: LaunchContext): Launch {
+  // EnterWorktree and ExitWorktree would move the session off its desk.
+  const disallowed = ['AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode', 'EnterWorktree', 'ExitWorktree', ...CROSS_TURN_TOOLS, ...(ctx.role === 'ceo' ? CLAUDE_CEO_DENIED_TOOLS : [])];
+  const args = [
+    ...(ctx.resumeId ? ['--resume', ctx.resumeId] : ['--session-id', ctx.sessionId]),
+    ...(ctx.model ? ['--model', ctx.model] : []),
+    ...(ctx.effort ? ['--effort', ctx.effort] : []),
+    // The office's PreToolUse hook answers every permission question: allow, or deny by an office rule (cliRules.ts).
+    '--permission-mode',
+    'acceptEdits',
+    // On top of the manager's own setup (settings, skills, plugins, MCP servers): the office's hooks and servers.
+    '--settings',
+    ctx.files.settings,
+    ...(ctx.files.mcp ? ['--mcp-config', ctx.files.mcp] : []),
+    '--append-system-prompt-file',
+    ctx.files.system,
+    '--name',
+    ctx.name,
+    ...claudeAddDirs(ctx.additionalDirectories, ctx.rules).flatMap((dir) => ['--add-dir', dir]),
+    // The CEO works with the office's tools alone, not the manager's own MCP servers. On macOS and Linux, Claude Code
+    // searches through its shell, which the CEO doesn't have, unless its search tools are named.
+    ...(ctx.role === 'ceo' ? ['--strict-mcp-config', '--allowedTools', 'Glob', 'Grep'] : []),
+    '--disallowedTools',
+    ...disallowed,
+    '--',
+    ctx.prompt,
+  ];
+  return { args, env: { DISABLE_AUTOUPDATER: '1' } }; // the office's own copy: agents mustn't each try to update it
+}
+
+/** What Codex lets a session do. An agent's can't stop to ask: no approvals. In a Box the office checks nothing yet. */
+function codexAccess({ role, posix, rules }: LaunchContext, win: boolean): string[] {
+  if (role === 'ceo') return codexCeoArgs(win);
+  return posix ? ['--dangerously-bypass-approvals-and-sandbox'] : codexAgentArgs(rules.kind, win);
+}
+
+function codexLaunch(ctx: LaunchContext): Launch {
+  const win = !ctx.posix && WIN;
+  const args = [
+    '--no-alt-screen',
+    '-c',
+    `notify=[${[ctx.node ?? process.execPath, ctx.notify.script, ctx.notify.url].map(toml).join(',')}]`,
+    '-c',
+    `developer_instructions=${toml(ctx.systemAppend)}`,
+    ...codexLocal(ctx.model),
+    ...(ctx.effort ? ['-c', `model_reasoning_effort=${toml(EFFORT_CODEX[ctx.effort])}`] : []),
+    ...(ctx.browser ? ['-c', `mcp_servers.playwright={command=${toml(ctx.browser.command)},args=[${ctx.browser.args.map(toml).join(',')}]}`] : []),
+    ...codexHookArgs(codexHookCommand(ctx.node ?? process.execPath, ctx.codexHook, win), !ctx.posix),
+    // Codex asks before an MCP call, and refuses it where it may not ask, unless the server is approved.
+    ...(ctx.office ? ['-c', `mcp_servers.office={url=${toml(ctx.office.url)},default_tools_approval_mode="approve"}`] : []),
+    ...codexAccess(ctx, win),
+  ];
+  return {
+    args: ctx.resumeId ? ['resume', ...args, ctx.resumeId, ctx.prompt] : [...args, '--', ctx.prompt],
+    env: { CUBEFARM_HOOK_URL: ctx.notify.url, ...(!ctx.posix && { CUBEFARM_RULES: ctx.rules.kind }) },
+  };
+}
+
 export function launchArgs(id: AgentCli, ctx: LaunchContext): Launch {
   switch (id) {
-    case 'claude': {
-      // EnterWorktree and ExitWorktree would move the session off its desk.
-      const disallowed = ['AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode', 'EnterWorktree', 'ExitWorktree', ...CROSS_TURN_TOOLS, ...(ctx.role === 'ceo' ? CLAUDE_CEO_DENIED_TOOLS : [])];
-      const args = [
-        ...(ctx.resumeId ? ['--resume', ctx.resumeId] : ['--session-id', ctx.sessionId]),
-        ...(ctx.model ? ['--model', ctx.model] : []),
-        ...(ctx.effort ? ['--effort', ctx.effort] : []),
-        // The office's PreToolUse hook answers every permission question: allow, or deny by an office rule (cliRules.ts).
-        '--permission-mode',
-        'acceptEdits',
-        // On top of the manager's own setup (settings, skills, plugins, MCP servers): the office's hooks and servers.
-        '--settings',
-        ctx.files.settings,
-        ...(ctx.files.mcp ? ['--mcp-config', ctx.files.mcp] : []),
-        '--append-system-prompt-file',
-        ctx.files.system,
-        '--name',
-        ctx.name,
-        ...claudeAddDirs(ctx.additionalDirectories, ctx.rules).flatMap((dir) => ['--add-dir', dir]),
-        // The CEO works with the office's tools alone, not the manager's own MCP servers. On macOS and Linux, Claude Code
-        // searches through its shell, which the CEO doesn't have, unless its search tools are named.
-        ...(ctx.role === 'ceo' ? ['--strict-mcp-config', '--allowedTools', 'Glob', 'Grep'] : []),
-        '--disallowedTools',
-        ...disallowed,
-        '--',
-        ctx.prompt,
-      ];
-      return { args, env: { DISABLE_AUTOUPDATER: '1' } }; // the office's own copy: agents mustn't each try to update it
-    }
-    case 'codex': {
-      const args = [
-        '--no-alt-screen',
-        '-c',
-        `notify=[${[ctx.node ?? process.execPath, ctx.notify.script, ctx.notify.url].map(toml).join(',')}]`,
-        '-c',
-        `developer_instructions=${toml(ctx.systemAppend)}`,
-        ...codexLocal(ctx.model),
-        ...(ctx.effort ? ['-c', `model_reasoning_effort=${toml(EFFORT_CODEX[ctx.effort])}`] : []),
-        ...(ctx.browser ? ['-c', `mcp_servers.playwright={command=${toml(ctx.browser.command)},args=[${ctx.browser.args.map(toml).join(',')}]}`] : []),
-        ...codexHookArgs(codexHookCommand(ctx.node ?? process.execPath, ctx.codexHook, ctx.posix ? false : WIN), !ctx.posix),
-        // Codex asks before an MCP call, and refuses it where it may not ask, unless the server is approved.
-        ...(ctx.office ? ['-c', `mcp_servers.office={url=${toml(ctx.office.url)},default_tools_approval_mode="approve"}`] : []),
-        // An agent's can't stop to ask either: no approvals. In a Box the office checks nothing yet.
-        ...(ctx.role === 'ceo' ? codexCeoArgs(ctx.posix ? false : WIN) : ctx.posix ? ['--dangerously-bypass-approvals-and-sandbox'] : codexAgentArgs(ctx.rules.kind, WIN)),
-      ];
-      return {
-        args: ctx.resumeId ? ['resume', ...args, ctx.resumeId, ctx.prompt] : [...args, '--', ctx.prompt],
-        env: { CUBEFARM_HOOK_URL: ctx.notify.url, ...(!ctx.posix && { CUBEFARM_RULES: ctx.rules.kind }) },
-      };
-    }
+    case 'claude':
+      return claudeLaunch(ctx);
+    case 'codex':
+      return codexLaunch(ctx);
     case 'opencode':
       return openCodeLaunch(ctx);
   }
