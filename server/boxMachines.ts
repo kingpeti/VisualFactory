@@ -3,6 +3,7 @@
 // git and the office's helper programs), keeps its clone and worktree between tasks, pauses when idle and is deleted,
 // with its unpushed work saved to leftovers first, when its agent leaves. Housekeeping never wakes a paused Box.
 
+import { createHash } from 'node:crypto';
 import { boxLabels, boxName, machineOfBox, redact } from './cloud.ts';
 import { BOX_HELPERS } from './boxHelpers.ts';
 import { sweepStrayClis } from './boxCli.ts';
@@ -80,6 +81,7 @@ export class BoxMachines implements MachineProvider {
   private ids = new Map<string, string>(); // machine -> Box id
   private ready = new Map<string, Promise<string>>(); // machine -> its Box, set up (once per office run)
   private states = new Map<string, CloudMachineState>();
+  private savedWork = new Map<string, string>(); // machine and repo -> what was saved from there last, for a save that is tried again
 
   constructor(private deps: BoxMachinesDeps) {}
 
@@ -242,7 +244,7 @@ export class BoxMachines implements MachineProvider {
     return r.output.split('\n').filter((l) => l.startsWith('SWEPT ')).length;
   }
 
-  async remove(machine: string): Promise<{ removed: boolean; patches: string[] }> {
+  async remove(machine: string): Promise<{ removed: boolean; patches: string[]; problem?: string }> {
     const api = this.deps.api();
     const id = api ? await this.boxId(machine).catch(() => null) : null;
     if (!api || !id) return { removed: !!api, patches: [] }; // without the key it can't be deleted yet: the next sweep tries
@@ -252,9 +254,11 @@ export class BoxMachines implements MachineProvider {
       if (info?.status === 'paused') await api.resume(id);
       if (info) await this.saveDesks(id, machine, saved);
     } catch (err) {
-      // Its work couldn't be saved: keep the Box for the next sweep rather than lose it.
-      this.deps.log(`could not save the leftovers of cloud machine ${machine}: ${(err as Error).message}`);
-      return { removed: false, patches: await survivors(saved.patches) };
+      // Its work couldn't be saved: keep the Box for the next sweep rather than lose it. Nobody works there any more, so it sleeps until then.
+      const problem = (err as Error).message;
+      this.deps.log(`could not save the leftovers of cloud machine ${machine}: ${problem}`);
+      await this.pause(machine).catch(() => undefined);
+      return { removed: false, patches: await survivors(saved.patches), problem };
     }
     if (saved.leftOut.length) this.deps.log(`left new files too big for a patch out of the leftovers of cloud machine ${machine}: ${saved.leftOut.join(', ')}`);
     await api.remove(id);
@@ -286,12 +290,16 @@ export class BoxMachines implements MachineProvider {
   private async saveDesks(id: string, machine: string, saved: SavedDesks): Promise<void> {
     const api = this.api();
     const listed = await api.run(id, worktreesScript());
-    if (listed.code !== 0) throw new Error(`could not list its desks (exit code ${listed.code})`); // -1: the connection dropped
+    if (listed.code !== 0) throw failure(`could not list its desks (exit code ${listed.code})`, listed.output, this.deps.secrets()); // -1: the connection dropped
     const repos = listed.output.split('\n').map((l) => l.trim()).filter((l) => /^[\w.-]+\/[\w.-]+$/.test(l));
     for (const fullName of repos) {
       const { work, leftOut } = await this.unpushedWork(id, fullName);
       saved.leftOut.push(...leftOut.map((file) => `${fullName}: ${file}`));
-      if (work) saved.patches.push(await this.saveLeftovers(fullName, machine, work));
+      const desk = `${machine} ${fullName}`;
+      const digest = work && createHash('sha256').update(work).digest('hex');
+      if (!work || !digest || this.savedWork.get(desk) === digest) continue; // or saved before, when another desk failed
+      saved.patches.push(await this.saveLeftovers(fullName, machine, work));
+      this.savedWork.set(desk, digest);
     }
   }
 
@@ -299,8 +307,8 @@ export class BoxMachines implements MachineProvider {
   private async unpushedWork(id: string, fullName: string): Promise<{ work: Buffer | null; leftOut: string[] }> {
     const api = this.api();
     const r = await api.run(id, leftoversScript(fullName));
-    const answer = /^(SAVED|NONE)\s*$/m.exec(r.output)?.[1];
-    if (r.code !== 0 || !answer) throw new Error(`could not look for unpushed work in ${fullName} (exit code ${r.code})`);
+    const answer = [...r.output.matchAll(/^(SAVED|NONE)\s*$/gm)].at(-1)?.[1];
+    if (r.code !== 0 || !answer) throw failure(`could not look for unpushed work in ${fullName} (exit code ${r.code})`, r.output, this.deps.secrets());
     const leftOut = [...r.output.matchAll(/^LEFT_OUT (.+?)\r?$/gm)].map(([, file]) => file);
     if (answer === 'NONE') return { work: null, leftOut };
     const data = await api.read(id, BOX_LEFTOVERS, { base64: true });

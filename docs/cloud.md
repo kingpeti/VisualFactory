@@ -43,7 +43,7 @@ The Box keeps the sign-in (Claude Code's in `~/.claude`, Codex's in `~/.codex`, 
 - **The terminal is live.** An agent's CLI runs under tmux in their Box, and their desk shows its terminal as for any agent: watch it, type to it, press `Esc` to interrupt. If the connection drops, the office reconnects; the agent never notices.
 - **The office reads what they did.** A Box can't reach your computer, so a cloud agent's CLI writes what it does (each tool call, each finished turn, its cost) to a file in its Box. The office reads that file while it's connected, and catches up on it when it comes back.
 - **Idle Boxes pause.** A cloud agent's CLI closes 5 minutes after it finished, and an agent with nothing to do has their Box paused. A paused Box costs nothing but its disk and wakes in seconds for the next task. Upstash also pauses a Box nobody has used for a while: after an hour on the free plan, six hours on pay-as-you-go.
-- **Leaving.** When a cloud agent leaves, their work that isn't on GitHub is saved to `~/.cubefarm/leftovers` as a patch, then their Box is deleted. **Delete orphans** in Settings removes Boxes this office no longer has an agent for.
+- **Leaving.** When a cloud agent leaves, their work that isn't on GitHub is saved to `~/.cubefarm/leftovers` as a patch, then their Box is deleted. While that work can't be saved the Box stays, paused, and your phone says so. **Delete orphans** in Settings removes Boxes this office no longer has an agent for.
 
 ## Costs and limits
 

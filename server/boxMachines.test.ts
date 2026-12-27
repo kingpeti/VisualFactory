@@ -199,7 +199,7 @@ describe('BoxMachines', () => {
       if (s.includes("ls -1 '/workspace/home/work'")) throw new Error('Upstash is down');
       return { code: 0, output: '' };
     });
-    expect(await machines(api).remove('a1b2c3d4')).toEqual({ removed: false, patches: [] });
+    expect(await machines(api).remove('a1b2c3d4')).toEqual({ removed: false, patches: [], problem: 'Upstash is down' });
     expect(boxes).toHaveLength(1);
   });
 });
@@ -306,10 +306,29 @@ describe('BoxMachines leftovers', () => {
     expect(account.boxes).toHaveLength(1);
   });
 
-  it('takes no word of git for the answer', async () => {
+  it('takes no word of git for the answer, which comes last', async () => {
     const account = boxWith('From abc\n+work\n');
-    answerTo(account.api, 'format-patch', { code: 0, output: "warning: in the working copy of 'SAVED.md', LF will be replaced by CRLF\nNONE\n" });
+    answerTo(account.api, 'format-patch', { code: 0, output: "warning: in the working copy of 'SAVED.md', LF will be replaced by CRLF\nSAVED\nNONE\n" });
     expect(await machines(account.api).saveWork('a1b2c3d4')).toEqual({ patches: [], leftOut: [], problem: null });
+  });
+
+  it('says what git said when a save fails, and saves the other desks once, however often it is tried', async () => {
+    const account = prunedBox('acme/broken');
+    const { run } = account.api;
+    account.api.run = async (id, script, o) => (script.includes('acme__broken') && script.includes('format-patch') ? { code: 128, output: 'fatal: bad object HEAD\n' } : run(id, script, o));
+    const provider = machines(account.api);
+    const first = await provider.saveWork('a1b2c3d4');
+    expect(first.patches.map((file) => path.dirname(file))).toEqual([folder]);
+    expect(first.problem).toBe('could not look for unpushed work in acme/broken (exit code 128): fatal: bad object HEAD');
+    expect(await provider.saveWork('a1b2c3d4')).toEqual({ ...first, patches: [] });
+    expect(await fs.readdir(folder)).toHaveLength(1);
+  });
+
+  it('lets a Box whose work cannot be saved sleep until the next try', async () => {
+    const account = prunedBox('acme/broken');
+    account.boxes[0].status = 'paused';
+    expect(await machines(account.api).remove('a1b2c3d4')).toMatchObject({ removed: false, problem: 'Upstash is down' });
+    expect(account.boxes.map(({ status }) => status)).toEqual(['paused']);
   });
 
   it('names the new files that are too big to be saved', async () => {

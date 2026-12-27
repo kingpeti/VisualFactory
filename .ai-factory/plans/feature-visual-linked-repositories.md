@@ -44,7 +44,7 @@ M2b Linked repositories, limits and human merge of VisualFactory (GitHub milesto
 | PR | Issue | What the owner gets | Size (lines, estimate) |
 |---|---|---|---|
 | 1 | #25 | Nothing visible: today's behaviour is pinned | 560, tests only |
-| 2 | #118 | A damaged state file never empties the office | 420 (built: 1450, 980 of it tests) |
+| 2 | #118 | A damaged state file never empties the office | 420 (built: 1750, 1190 of it tests) |
 | 3 | #119 | Agents can't merge or approve through the office's own address | 450 |
 | 4 | #120 | "I approve every merge", per floor or for all | 550 |
 | 5 | #121 | An issue waits for one in another repository | 480 |
@@ -339,10 +339,14 @@ covers install and build only): the office stops with the message, and the state
     leftovers as today. In a Box whose agent the copy doesn't know the CLI would work on, on an issue somebody else gets
     now: before the recovery ends, `init` stops the CLIs there (`sweepStrays(machine, [])` for each of
     `boxMachines.list()` that no agent has) and pauses the Box. It waits at most 30 s for that: the office opens only
-    afterwards.
-  - The next desk in a cloud machine is a hard reset without a look. So every cloud agent of the copy gets `saveFirst`
-    (saved with the state): `prepare` first saves what their Box has on no GitHub branch to leftovers (`saveWork`), new
-    files up to 25 MB too, and sets up no desk while it can't.
+    afterwards. While Upstash can't be reached it is asked again every minute. Orphaned Boxes can't be deleted in this
+    run: they may be somebody's the copy doesn't know, and the next start saves their work first.
+  - The next desk in a cloud machine is a hard reset without a look. So every agent of the copy gets `saveFirst` (saved
+    with the state; also local ones, who may have been in the cloud since): `prepare` first saves what their Box has on
+    no GitHub branch to leftovers (`saveWork`), and sets up no desk there while it can't. The save is the one `remove`
+    uses, and works like a local desk's now: merges, new files up to 25 MB, a branch without a commit, a stopped rebase,
+    any git setting. A step that fails is a failure, no longer "nothing to save", so a machine whose work can't be saved
+    stays, paused, and the phone says so once.
   `from: 'new'`: as today, with a clean default state (the clean-up may have had a damaged copy).
   writeStateFile: `writeAtomic(STATE_FILE, JSON.stringify(this.state, null, 2), true)` instead of its own temp and
   rename; the path is the same, and a locked file is now tried again.
