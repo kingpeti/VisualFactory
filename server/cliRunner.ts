@@ -550,29 +550,37 @@ export function idleGuard(cli: AgentCli | null, rules: OfficeRules | undefined, 
   return { answer, refusal: denied?.reason ?? null };
 }
 
+/** A tool call from a CLI waiting at its prompt. */
+function idleToolCall(live: LiveCli, b: Record<string, unknown>): Record<string, unknown> {
+  const { answer, refusal } = idleGuard(asksOffice(live) ? live.cli : null, live.rules, b);
+  if (refusal) {
+    debugLog('rules', 'denied at the prompt', { agentId: live.agentId, cli: live.cli, tool: b.tool_name });
+    live.term.onIdleRefusal?.(refusal);
+  }
+  return answer;
+}
+
+/** Typed at a CLI waiting at its prompt: a follow-up, or refused when the office can't take it. */
+function idlePrompt(live: LiveCli, b: Record<string, unknown>): Record<string, unknown> {
+  const text = String(b.prompt ?? '').trim();
+  if (!text) return {};
+  const taken = live.term.onIdlePrompt?.(text);
+  live.refused = live.cli === 'opencode' && !taken;
+  remember(live);
+  if (taken) return {};
+  const reason = "The office couldn't take that on as a follow-up right now (see the agent's panel). Nothing was sent.";
+  if (live.refused) live.term.onIdleRefusal?.(reason); // its own screen only says that something failed
+  return { decision: 'block', reason };
+}
+
 /** A CLI waiting at its prompt: what the manager types there becomes a follow-up. */
 function idleHook(live: LiveCli, b: Record<string, unknown>): Record<string, unknown> {
   switch (String(b.hook_event_name ?? '')) {
     case 'PreToolUse':
-    case 'PreSkillShellCommand': {
-      const { answer, refusal } = idleGuard(asksOffice(live) ? live.cli : null, live.rules, b);
-      if (refusal) {
-        debugLog('rules', 'denied at the prompt', { agentId: live.agentId, cli: live.cli, tool: b.tool_name });
-        live.term.onIdleRefusal?.(refusal);
-      }
-      return answer;
-    }
-    case 'UserPromptSubmit': {
-      const text = String(b.prompt ?? '').trim();
-      if (!text) return {};
-      const taken = live.term.onIdlePrompt?.(text);
-      live.refused = live.cli === 'opencode' && !taken;
-      remember(live);
-      if (taken) return {};
-      const reason = "The office couldn't take that on as a follow-up right now (see the agent's panel). Nothing was sent.";
-      if (live.refused) live.term.onIdleRefusal?.(reason); // its own screen only says that something failed
-      return { decision: 'block', reason };
-    }
+    case 'PreSkillShellCommand':
+      return idleToolCall(live, b);
+    case 'UserPromptSubmit':
+      return idlePrompt(live, b);
     case 'StepStarted': // OpenCode went on by itself: its plugin stops it
       live.term.onIdleRefusal?.('OpenCode went on after the task was done (something it had left running ended, or a command like /goal), so the office stopped it. Send a message to go on.');
       return { decision: 'block' };
