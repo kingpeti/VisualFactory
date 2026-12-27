@@ -292,21 +292,23 @@ function waitForPlugin(live: LiveCli) {
   if (live.gone) live.goneTimer = setTimeout(() => (live.session ? live.session.unplugged?.() : void endLive(live)), GONE_MS);
 }
 
+/** What a CLI reports goes to the session driving it, or to its prompt. OpenCode's plugin coming and going is noted first. */
+function liveHook(live: LiveCli, body: Record<string, unknown>): Record<string, unknown> {
+  if (body.hook_event_name === 'Ready' || body.hook_event_name === 'Gone') {
+    live.gone = body.hook_event_name === 'Gone';
+    remember(live);
+    waitForPlugin(live);
+    live.session?.hook(body);
+    return { heard: true }; // or the plugin tells it again
+  }
+  return live.session ? live.session.hook(body) : idleHook(live, body);
+}
+
 /** A CLI is running in its terminal: its output, its hooks, the terminal's size and (`takesKeys`) what is typed there are connected. */
 function wire(live: LiveCli, office?: OfficeTools, takesKeys = true) {
   const pty = live.proc!;
   lives.set(live.term, live);
-  const hook = (body: Record<string, unknown>) => {
-    if (body.hook_event_name === 'Ready' || body.hook_event_name === 'Gone') {
-      live.gone = body.hook_event_name === 'Gone';
-      remember(live);
-      waitForPlugin(live);
-      live.session?.hook(body);
-      return { heard: true }; // or the plugin tells it again
-    }
-    return live.session ? live.session.hook(body) : idleHook(live, body);
-  };
-  routes.set(live.token, { hook, office });
+  routes.set(live.token, { hook: (body) => liveHook(live, body), office });
   const write = (data: string) => quietly(() => live.proc?.write(data));
   live.term.bind({ ...(takesKeys && { write }), resize: (cols, rows) => quietly(() => live.proc?.resize(cols, rows)) });
   pty.onData((data) => {
