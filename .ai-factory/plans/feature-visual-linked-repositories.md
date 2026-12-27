@@ -43,12 +43,12 @@ M2b Linked repositories, limits and human merge of VisualFactory (GitHub milesto
 | PR | Issue | What the owner gets | Size (lines, estimate) |
 |---|---|---|---|
 | 1 | #25 | Nothing visible: today's behaviour is pinned | 560, tests only |
-| 2 | #118 | A damaged state file never empties the office | 340 |
+| 2 | #118 | A damaged state file never empties the office | 420 |
 | 3 | #119 | Agents can't merge or approve through the office's own address | 450 |
-| 4 | #120 | "I approve every merge", per floor or for all | 480 |
+| 4 | #120 | "I approve every merge", per floor or for all | 550 |
 | 5 | #121 | An issue waits for one in another repository | 480 |
 | 6a | #122 | Floors form a project | 460 |
-| 6b | #122 | The CEO proposes a split over repositories, a button files it | 500 |
+| 6b | #122 | The CEO proposes a split over repositories, a button files it | 580 |
 | 7 | #123 | One board for the project | 520 |
 | 8a | #124 | QA checks a pull request against the project's rules | 480 |
 | 8b | #124 | "Change the rule" as the other way out | 430 |
@@ -259,14 +259,16 @@ covers install and build only): the office stops with the message, and the state
   4. Good: write the text just read to the copy with `writeAtomic(..., true)`, before the office saves anything. A
      failed copy (full disk) is a `console.warn` and the office goes on.
   5. Damaged: read, parse and `take` the copy. Only if that works: `fs.copyFile` the damaged file to
-     `<file>.damaged-<yyyymmdd-hhmmss>` with `COPYFILE_EXCL`. The state file itself stays damaged: the office's first
-     save replaces it (Task 2.2), when old jobs are dropped. With the copy's text put there now, an office that stopped
-     before that save would start on it as on any other file, and take the old work up.
+     `<file>.damaged-<yyyymmdd-hhmmss>` with `COPYFILE_EXCL`; a name that is taken gets `-2`, `-3` and so on. The state
+     file itself stays damaged: the office's first save replaces it (Task 2.2), when old work is dropped. With the
+     copy's text put there now, an office that stopped before that save would start on it as on any other file, and take
+     the old work up.
   6. No copy, a damaged copy, or a file that can't be set aside: `StateFileError`, and nothing on disk has changed. It
      names the file, the problem and the way on: repair it, or move it away to start a new office.
   Tests (temp folder each): missing gives `new` and writes no file; '', '{"repos":[', NULs, 'null', '[]' and '{}'
   without a copy reject, name the file and leave its bytes and the folder's listing as they were; the same with a copy
-  call `take` with the copy and leave the damaged bytes in the aside file and in the state file; a `take`
+  call `take` with the copy and leave the damaged bytes in the aside file and in the state file; twice within one second
+  leaves two aside files; a `take`
   that throws on the first text only; a damaged copy too; `EBUSY` twice then the text (spy on `fs.readFile`) loads;
   `EBUSY` for ever rejects and leaves both files; a good load writes a copy equal to the text; a copy that can't be
   written still loads. Today every damaged case ends in an empty office.
@@ -281,23 +283,34 @@ covers install and build only): the office stops with the message, and the state
   becomes `};`. The clean-up between them keeps its text and indentation, so upstream merges stay clean. Then
   `const fresh = structuredClone(this.state)` and `loadStateFile(STATE_FILE, take)`, where `take` first puts back
   `structuredClone(fresh)` and `messageSeq = 1`, so a half done first try leaves nothing behind, and calls `cleanUp`.
-  `from: 'copy'`: `console.warn` and `postMessage('office', ...)`: "The office's saved state was damaged (<problem>),
-  so it started from the copy made at its last start (<date>). People, floors, settings and results from after that are
-  missing. Open work starts over from the queue. The CEO's chats, plans and reviews from the copy are dropped: ask
-  again for what you still
-  need. The damaged file is kept as <aside>."
+  `from: 'copy'`: `console.warn` and `postMessage('office', ...)`: "The office's saved state was damaged (<problem>), so
+  it started from the copy made at its last start (<date>). People, floors, settings and results from after that are
+  missing. Open work starts over from the queue. Pull requests that had passed QA are tested again. The CEO's chats,
+  plans and reviews from the copy are dropped: ask again for what you still need. The damaged file is kept as <aside>."
   The copy names who was at work and what the CEO was doing at the last start, so taking that up would do old work
-  again. `this.recovered = true` (new private field, not saved) is set before `reconcileRestart`, and in this run:
-  - Nothing is saved until the old work is dropped: `writeState` returns at once while `this.recovering` is true, and
-    `init` ends that with `await this.writeState()` after `reconcileRestart` and `ensureCeo`, before `finishRestart`. An
-    office that stops before leaves the damaged file, so its next start takes the copy again, by the same rules.
+  again. `this.recovered` and `this.recovering` (new private fields, not saved) turn true right after `loadStateFile`
+  returns, before the phone message: that message starts a save 1.5 s later, and `init` waits for the voice, the cloud,
+  the terminal keeper and the Boxes before it gets to `reconcileRestart`. In this run:
+  - Nothing is saved and no work is handed out until the old work is dropped: `writeState` and `schedule` return at once
+    while `this.recovering` is true. `reconcileRestart` only marks who was at work as stopped; `finishRestart` puts
+    their work back in line, after the floors' first sync. So `init` ends the recovery after `finishRestart` and the
+    `orphanedQa` line below it, and awaits `writeState()` there (one that fails is a warning, as at any save). An office
+    that stops before leaves the damaged file, so its next start takes the copy again, by the same rules.
   - Nobody resumes: `resumable: !this.recovered && resumesAfterRestart(...)`. Open work goes back in line, no strike,
-    and `prepareDesk` saves what is on a desk as leftovers before its next task. A CLI the terminal keeper or a Box kept
-    is followed only if its `resumeId` is known and is the copy's `sessionId`.
-  - Of `ceo.job` and `ceo.queue` only triage jobs stay. An old plan or chat would run first and can file its issues
-    twice; a stuck pull request that isn't `escalated` yet has only its triage job to reach the manager.
+    and `prepareDesk` saves what is on a desk as leftovers before its next task. Anyone the copy has as 'stopped',
+    'error' or 'done' with a task is cleared too (`reconcileStep` says 'requeue' instead of 'keep'): their desk may hold
+    a later task's work, and a message would resume the old conversation there. An open pull request keeps its QA
+    record. A CLI the terminal keeper or a Box kept is followed only if its `resumeId` is known and is the copy's
+    `sessionId`.
+  - Every 'passed' QA record goes back to 'queued' before the first sync, which would merge it. What was decided about
+    that same commit after the copy (requested changes, a later failed round) is lost, so QA looks at it once more.
+  - Of `ceo.job` and `ceo.queue` only triage and onboard jobs stay. An old plan or chat would run first and can file its
+    issues twice; an onboarding files none and nothing else would study that floor; a stuck pull request that isn't
+    `escalated` yet has only its triage job to reach the manager.
   - `sweepMachines()` returns at once, so machines of people hired after the copy are still there if the manager repairs
-    the file. The next start sweeps as usual; unpushed work is saved to leftovers as today.
+    the file. The next start sweeps as usual; unpushed work is saved to leftovers as today. In a Box whose agent the
+    copy doesn't know the CLI would work on, on an issue somebody else gets now: before the recovery ends, `init` stops
+    the CLIs there (`sweepStrays(machine, [])` for each of `boxMachines.list()` that no agent has) and pauses the Box.
   `from: 'new'` with a `copyAt`: `console.warn` only, naming the copy. No file at all: as today.
   writeStateFile: `writeAtomic(STATE_FILE, JSON.stringify(this.state, null, 2), true)` instead of its own temp and
   rename; the path is the same, and a locked file is now tried again.
@@ -305,8 +318,8 @@ covers install and build only): the office stops with the message, and the state
   is thrown on. Routes, signal handlers and the launcher's shutdown message are set up after init, so nothing can save
   before the state is loaded; the exit handler releases the office lock.
   Restart: CLIs in the terminal keeper wait for the next start as after a crash. A CLI whose agent the copy doesn't know
-  isn't followed. Cloud agents: `officeId` comes from the copy, so their Boxes are still this office's. QA records from
-  an older copy are safe: a merge only takes the commit QA passed, and `reconcileRestart` asks GitHub about the rest.
+  is stopped: by the keeper on this computer, by the step above in a Box. Cloud agents: `officeId` comes from the copy,
+  so their Boxes are still this office's. `reconcileRestart` asks GitHub which issues and pull requests are still open.
   Tests: with `savedOffice()` cut in half and no copy, `init()` rejects and the bytes are the same 2 s of fake time
   later (today: an empty office is saved); with a copy the snapshot has its floors, one phone message names both files,
   and `machines.remove` isn't called though `machines.list` has an unknown one; `agents: [null]` takes the same way; a
@@ -314,8 +327,12 @@ covers install and build only): the office stops with the message, and the state
   queued runs that triage; a copy with a working agent (`demo: false`, saved
   session, desk there) puts the issue back in line and resumes no session; a kept CLI on another or an unknown session
   isn't followed, one on the copy's session is; from an undamaged file the same agent resumes and the job is taken up;
-  a second start is `from: 'state'` and sweeps; one that stopped before its first save (`issueState` never answers) is
-  `from: 'copy'` again and starts no CEO session; the overlapping saves test stays; a missing file starts the demo.
+  a second start is `from: 'state'` and sweeps; one after a stop in `reconcileRestart` (`issueState` never answers) or
+  in the first sync (`listPulls` never does) is `from: 'copy'` again, starts no CEO session and puts the issue back in
+  line; the file of the first save has the issue in line and its agent without a task; with `user()` slower than 2 s of
+  fake time the damaged bytes are still there after the phone message; a stopped agent with a desk is cleared; a passed
+  pull request with green checks isn't merged before a new QA pass; an onboarding in the queue runs; the CLI in a Box
+  nobody owns is stopped and the Box stays; the overlapping saves test stays; a missing file starts the demo.
   Logging: the two `console.warn`s above. Paths, dates and sizes only.
 
 Docs: docs/how-it-works.md "Where things live": two lines after state.json, for `state.json.last-good` (the state the
@@ -326,11 +343,12 @@ a state the office can't read and has no copy of stops the start. CLAUDE.md code
 Gate: a demo with its own SWARM_HOME and port. Start, stop, look at `demo-state.json.last-good`; cut the state file in
 half and start: same floors and team, the phone message, a `.damaged-` file, and the console line (issues and pull
 requests start afresh at every start: the demo's GitHub lives in memory). Cut both: the office refuses, exit code 1,
-both files unchanged. Delete both: a fresh demo. Through the launcher in a throwaway clone: a refusal ends it with the
-message on its console.
+both files unchanged. Delete both: a fresh demo. Through the launcher in a throwaway clone, after a build:
+`node scripts/office.mjs --demo` ends with the message on its console (with `--dev` it waits for a file change).
 Risks: the copy is as old as the last start, so an office that runs for weeks can lose weeks; the message says so.
 Risks: after a recovery work under way is done again from the issue; what lay on the desks is in leftovers.
-Risks: settings made after the copy (hold paths, later "I approve every merge") are off again after a recovery.
+Risks: settings made after the copy (hold paths, later "I approve every merge") are off again after a recovery, and an
+issue that waited because the manager closed its pull request after the copy is handed out again.
 Risks: a clean-up bug in a new version looks like a damaged file: the state is set aside, not lost, but the copy runs.
 
 ### Phase 3: Refuse agents' calls to the office's own address, and gh project writes (M2b, PR 3)
@@ -465,7 +483,8 @@ gap stays), and a saved approval (it would outlive the commit; Merge acts at onc
   `advanceMerges`: a floor that approves tells the manager when the PR could merge, not while checks run (with every
   PR held, most messages would come too early): with `early = held === APPROVAL_HOLD && !rec.heldFor` it skips
   `setHeld` and passes `held: false` to `advanceMerge`, whose own `holdFor` before the update and the merge then holds
-  it. Waiting, re-runs and send-backs happen as for any PR. Label and path holds keep today's timing.
+  it. `advanceMerge` looks at `mergingPrs` before that `holdFor` too: a PR whose Merge is running isn't announced as
+  waiting for one. Waiting, re-runs and send-backs happen as for any PR. Label and path holds keep today's timing.
   `setHeld`: for this reason the message is "PR #n on <repo> passed QA and waits for your merge: <title>.", the
   notification "PR #n waits for your merge"; the slow checks message ends "It waits for your merge once they finish."
   `updateRepo` and `updateSettings` take `approveMerges?: boolean` and call `syncRepo` for the auto-merge floors it
@@ -475,23 +494,26 @@ gap stays), and a saved approval (it would outlive the commit; Merge acts at onc
   and `heldFor` are saved, so nobody is told twice. People's own PRs (no `swarm/` branch) are left alone as today, and
   with auto-merge off nothing merges and nothing is repaired, whatever this flag says.
   Prompts and texts: `private promptFloor(repo: PersistedRepo): PersistedRepo` returns `repo` itself, or `{ ...repo,
-  autoMerge: false }` on such a floor. `buildSystemAppend`, `buildQaSystemAppend` and `agentPromptPreview` take it: "the
-  manager merges it", and QA isn't told that nobody reads the code after it. So do `renderQaComment` and the toast of
-  `onQaFinished`, whose words for auto-merge off then fit. Two texts that name no setting today get a second wording for
-  such a floor: the toast of `onFixFinished` ("it waits for your merge once it passes again") and the answer of
-  `triageRerunChecks` to the CEO ("it waits for the manager's merge once they go green").
+  autoMerge: false, approveMerges: true }` on such a floor. `buildSystemAppend`, `buildQaSystemAppend` and
+  `agentPromptPreview` take it: "the manager merges it", and QA isn't told that nobody reads the code after it. So do
+  `renderQaComment` and the toast of `onQaFinished`, whose words for auto-merge off then fit. Three texts that name no
+  setting today get a second wording for such a floor: the toast of `onFixFinished` ("it waits for your merge once it
+  passes again"), the answer of `triageRerunChecks` to the CEO ("it waits for the manager's merge once they go green")
+  and the rule in server/prompts.ts on who merges ("the manager merges them once QA and the checks pass").
+  `ceoSystemPrompt` says that floors with auto-merge on merge by themselves: while any floor approves, it adds "On a
+  floor with managerApprovesMerges the manager merges every PR, with auto-merge on too."
   `companyStatus`: only on such a floor, `managerApprovesMerges: true` beside autoMerge, and a PR held for this reason
   has `merge: "waits for the manager's merge"`, with its mergeNote after it.
   Tests (`server/mergeHolds.test.ts`, on PR 1's `setPull`): a green PR isn't merged, `prFiles` isn't called, one message
-  after three ticks; one with no files isn't either (with `**` it merges today); pending: no message and no heldFor,
-  then green: held; red: one re-run, then `checks`; conflict: `conflict`; behind: no update until `mergePull`, then
-  queued, and held again after the next pass; a new head: queued, held again, told again; the office switch holds a
-  floor without the flag and one connected later; switched on while `prDetails` is open, or between two merge methods:
-  held; switched off: merged; `{ autoMerge: true, approveMerges: true }` in one patch never merges; a restart sends no
-  second message; on, then off: `patchOf` of the two `repoView`s carries `approveMerges: false`; with it on, the QA
-  comment, both toasts and the re-run answer don't say that the PR merges by itself, without it they are as today.
-  journal.test.ts: a recorded floor keeps it, and off is recorded too. savedState.test.ts: on and off leaves no key in
-  the file. officeWords.test.ts: prompts and status with it on.
+  after three ticks; none while its Merge is running; one with no files isn't either (with `**` it merges today);
+  pending: no message and no heldFor, then green: held; red: one re-run, then `checks`; conflict: `conflict`; behind: no
+  update until `mergePull`, then queued, and held again after the next pass; a new head: queued, held again, told again;
+  the office switch holds a floor without the flag and one connected later; switched on while `prDetails` is open, or
+  between two merge methods: held; switched off: merged; `{ autoMerge: true, approveMerges: true }` in one patch never
+  merges; a restart sends no second message; on, then off: `patchOf` of the two `repoView`s carries `approveMerges:
+  false`; with it on, the QA comment, both toasts and the re-run answer don't say that the PR merges by itself, without
+  it they are as today. journal.test.ts: a recorded floor keeps it, and off is recorded too. savedState.test.ts: on and
+  off leaves no key in the file. officeWords.test.ts: prompts and status with it on.
   Logging: `debugLog('holds')` in `setHeld` as today; add `debugLog('merge', 'approval setting', { floor, on })`.
 
 - [ ] Task 4.2: Routes, and Merge on the commit the manager saw. (depends on 4.1)
@@ -503,14 +525,21 @@ gap stays), and a saved approval (it would outlive the commit; Merge acts at onc
   string)`: on a floor that approves, what the manager saw and the record have to agree, or it is a 409 before GitHub is
   asked. It compares with the record and not with the PR list, which can be 45 s old.
   - With `seenSha`: the record is `passed` at that very commit. Passed at another one: "QA passed newer commits of PR #n
-    since you looked: check them, then merge". Not `passed` any more, or gone: "PR #n no longer stands as passed: look at
-    it again". Else a stuck head (needs-human, which merges unpinned) would go in without the Merge anyway question.
-  - Without `seenSha` (Merge anyway, a PR without a QA record, a tab from before the update): refused when the record is
-    `passed`: "PR #n has passed QA: reload the page, check it, then merge". Otherwise as today.
-  On other floors nothing changes, with or without it.
+    since you looked: check them, then merge". Not `passed` any more, or gone: "PR #n no longer stands as passed: look
+    at it again". Else a stuck head (needs-human, which merges unpinned) would go in without the Merge anyway question.
+  - Without `seenSha` (Merge anyway, a PR without a QA record, a tab from before the update): as today for a
+    `needs-human` record and for a PR without one. Refused when the record is `passed`: "PR #n has passed QA: reload the
+    page, check it, then merge". Refused too when it is `queued`, `testing`, `failed` or `fixing`: "PR #n went back to
+    work since you looked: wait for QA, then merge". No button offers a merge there, only a question left open or an old
+    tab does, and without a `passedSha` the developer's newest push would go in unseen.
+  On such a floor `mergePull` also tries the next merge method when GitHub says one isn't allowed (squash, merge,
+  rebase, as `advanceMerge` does), at the same commit, and stops if the record changed meanwhile. Every merge of the
+  floor comes this way, and both callers in the client send `squash`: a repository that turned squash merging off could
+  merge nothing from the office. On other floors nothing changes, with or without `seenSha`.
   Tests: 'yes' for the flag and 'main' for the commit are 400; the client's bodies pass; seen A and passed B, seen A and
-  now needs-human, seen A and no record, none and passed: each a 409 without a GitHub call; seen B merges B; none on a
-  needs-human one merges its head; each of the four on a floor without the setting merges as today.
+  now needs-human, seen A and no record, none and passed, none and fixing: each a 409 without a GitHub call; seen B
+  merges B; none on a needs-human one merges its head; squash not allowed: `merge` is tried at the same commit, without
+  the setting it isn't; each of the refused ones on a floor without the setting goes on as today.
   Logging: `debugLog('merge', 'refused: not the commit seen', { repo, pr, seenSha, passedSha, status })`.
 
 - [ ] Task 4.3: The console, the boards, pocket mode and the demo. (depends on 4.2)
@@ -529,13 +558,17 @@ gap stays), and a saved approval (it would outlive the commit; Merge acts at onc
   FloorRow: a checkbox "I approve every merge" beside Auto-merge, usable while auto-merge is off (else a floor would
   have to merge what waits before it can be protected), checked and disabled while the office switch is on. Under it,
   when on: "This holds what the office merges. It doesn't stop a cloud agent, a settings file that changes the git
-  guard's environment, or a merge on GitHub itself: protect the branch there with a ruleset." Switching it off with PRs
-  waiting asks first: "<n> pull requests wait for you. They merge by themselves when you switch this off."
+  guard's environment, or a merge on GitHub itself: protect the branch there with a ruleset."
   SettingsCards: the office switch as its own small function `MergeApprovalSettings`, listed after `CeoPolicySettings`.
+  Either switch asks before it goes off and lets pull requests go: "<n> pull requests wait for you. Switched off, they
+  merge by themselves, unless a label or a hold path holds them." n counts the open ones held for `APPROVAL_HOLD` on
+  floors with auto-merge on: the floor's own for its checkbox, for the office switch those of every floor whose own flag
+  is off. With none it doesn't ask.
   KanbanToolbar's auto-merge label and AgentSettings' prompt preview key take the setting into account.
   Demo: `Backend.demoApproves?(floor: number): boolean` beside `demoTeam`, true for floor 2 of the usual demo and false
   for the big company; `init` turns the flag on when it connects that floor. Floor 1 still merges by itself.
-  Tests: the notes and review texts with and without the reason; pocket's `ready` list has the held PR. Logging: none.
+  Tests: the notes and review texts with and without the reason; pocket's `ready` list has the held PR; what each switch
+  counts, with a floor that has auto-merge off. Logging: none.
 
 Docs: docs/how-it-works.md step 6: a bullet after "Hold for my review" with the setting, the office switch, when the
 phone hears, that new commits wait again, and what it doesn't cover (#98, #99, #95). docs/pocket.md, Approvals row:
@@ -736,15 +769,20 @@ something else than was shown).
   isn't one; one floor's work goes as usual.
   `planSplit(input, floors, projects): IssueSplit` refuses floors outside one project, a place that isn't earlier (so
   no cycle) and chains over two steps. `Swarm.proposeSplit` wants `ceoAsked` and posts the summary as the CEO's
-  message. An older waiting split on a floor of the same project becomes `replaced`; one being filed refuses the new
-  one. A floor that leaves the project (taken out, disconnected, project removed) ends its waiting split the same way.
-  `fileIssue` refuses a second repository of one project in the same request and names propose_split (noted before
-  `createIssue`, for two calls at once); and, while a split waits, every floor of it: `Your split for Pixel Weather
-  waits for the manager: only File on their phone files it.` So a "yes" in the chat can't file it piece by piece.
+  message. An older waiting split on a floor of the same project becomes `replaced`. One that File has begun
+  (`filingSince` is set: being filed, or stopped halfway) refuses the new one, as part of it is on GitHub: the answer
+  tells the CEO that File on the phone goes on with it and Not now drops the rest. A floor that leaves the project
+  (taken out, disconnected, project removed) ends its waiting split as `replaced`, also while it is being filed.
+  `fileIssue` refuses a second repository of one project in the same request (noted before `createIssue`, for two calls
+  at once). The answer names propose_split and says that what this request has filed stays out of the split: an issue
+  that waits for it says `Depends on owner/repo#N` in its body. While a split waits it refuses every floor of it: `Your
+  split for Pixel Weather waits for the manager: only File on their phone files it.` So a "yes" in the chat can't file
+  it piece by piece.
   Tests: planSplit's refusals; a second repository in one request refused (today filed); with a waiting split the
   manager writes "yes, go ahead": `file_issue` is refused and `createIssue` never called; a new split replaces the old
-  one, also after a rename; a floor taken out ends it; without projects the tool list is today's 16 and the prompt is
-  unchanged. Logging: debugLog scope `split`: split id, count, status; never titles or bodies.
+  one, also after a rename, but not one that stopped halfway; a floor taken out ends it; without projects the tool list
+  is today's 16 and the prompt is unchanged. Logging: debugLog scope `split`: split id, count, status; never titles or
+  bodies.
 
 - [ ] Task 6b.2: File, Not now, and a message that isn't trimmed. (depends on 6b.1) (#122)
   Files: `server/swarm.ts`, `backend.ts`, `github.ts`, `demo.ts`, `restInput.ts`, `index.ts`, `ceoSplit.test.ts`,
@@ -754,38 +792,49 @@ something else than was shown).
   File: in list order, one at a time, `Depends on owner/repo#N` written with `setDependsOn(body,
   [...dependencyRefs(body), ...the numbers GitHub gave])`, each once: it replaces what a body says it waits for, so what
   the manager read there has to be passed on. `fileIssue`'s "Filed by" line follows, and a hidden `<!-- cubefarm split
-  <id>/<place> -->` (`id` is made with randomUUID). State is written after each; then its floors sync. A failure or a
-  restart leaves it waiting with the numbers so far, and File goes on from there.
-  `filingSince` is saved before the first `createIssue`. When File finds it set, the next issue without a number may be
-  on GitHub already, so `Backend.findIssue(fullName, mark, since): Promise<number | null>` looks for its mark first: `gh
-  api --paginate` over `repos/<name>/issues?state=all&since=..`, open and closed (an agent may have finished it
-  meanwhile), from an hour before `filingSince` as this computer's clock may be fast, and no search, whose index lags. A
-  failed look-up files nothing and the split goes on waiting. Rejected: the same title and body, which can be somebody
-  else's issue. 409 while filing, once decided, or when a floor is gone. A decided split drops its bodies, and each
-  change goes out as the same `message` again.
+  <id>/<place> -->` (`id` is made with randomUUID).
+  Before every `createIssue` the state is on disk: an awaited `writeState()`, first with `filingSince`, then with the
+  number just received, and once more after the last. A write that fails stops the filing like a failed `createIssue`
+  (`save()` writes 1.5 s later and only warns), so at most one issue is on GitHub without its number. After every answer
+  File looks at the status again: once the split isn't `waiting` (a floor left) it saves that number and files no more.
+  Then its floors sync. A failure or a restart leaves it waiting with the numbers so far, and File goes on from there.
+  When File finds `filingSince` set, the next issue without a number may be on GitHub already, so
+  `Backend.findIssue(fullName, mark, since): Promise<number | null>` looks for its mark first: `gh api --paginate` over
+  `repos/<name>/issues?state=all&per_page=100&since=..`, with a `--jq` that leaves out pull requests (this list has them
+  too) and reads a null body as empty, open and closed (an agent may have finished it meanwhile), from an hour before
+  `filingSince` as this computer's clock may be fast, and no search, whose index lags. A failed look-up files nothing
+  and the split goes on waiting. Rejected: the same title and body, which can be somebody else's issue. 409 while
+  filing, once decided, or when a floor is gone. A decided split drops its bodies, and each change goes out as the same
+  `message` again.
   `latestMessages(messages, count): PhoneMessage[]` (shared/message.ts): the last `count`, and every older one whose
   split is `waiting`, by id. `postMessage` (200), `snapshot` (100) and the store's `message` case (200) use it: a
   waiting split is never trimmed and always in the snapshot. There is at most one per project, so the list stays small.
   Tests: nothing is filed before the tap; order and body lines; a body with "Depends on acme/api#4" that also waits for
   item 1 names both; `createIssue` fails on the second, File again: two issues, not three; the first one filed but its
-  number not saved, then found while open and once closed: still two, and the second waits for it; another issue with
-  the same title and body isn't taken for it; `findIssue` rejects: nothing is filed; Not now files nothing. 250 later
-  messages, then a reload: the card is there and File works (today gone); once decided it is trimmed like any other. A
-  restart after File (a second Swarm in the same process on the saved file, where the fake GitHub keeps its issues): the
-  second issue still waits. Logging: as in 6b.1.
+  number not saved, then found while open and once closed (the demo's `createIssue` notes each body for its `findIssue`,
+  as closing an issue there deletes it): still two, and the second waits for it; the write before the second fails: one
+  issue, and File goes on; a floor taken out while `createIssue` waits: its number is kept and nothing more is filed;
+  another issue with the same title and body isn't taken for it; `findIssue` rejects: nothing is filed; Not now files
+  nothing. 250 later messages, then a reload: the card is there and File works (today gone); once decided it is trimmed
+  like any other. A restart after File (a second Swarm in the same process on the saved file, where the fake GitHub
+  keeps its issues): the second issue still waits. Logging: as in 6b.1.
 
 - [ ] Task 6b.3: The split on the phone. (depends on 6b.2) (#122)
   Files: `client/src/ui/SplitCard.tsx` (new), `Phone.tsx`, `store.ts`, `store.test.ts`, `api.ts`, `styles.css` (edit).
   `Bubble` shows it under the CEO's text, so the phone, pocket mode and the dashboard get it from the one `Chat`:
-  repository, title, "after 1", the body in a `details`, "File 2 issues" and "Not now"; then links or the status
-  ("replaced": "No longer current"). A refusal is a toast and the buttons stay. A `message` whose id the store knows
+  repository, title, "after 1", the body in a `details`, "File 2 issues" and "Not now". An issue with a number is a link
+  in every status, and the button counts only those without one, so a split that stopped halfway shows what is on
+  GitHub, also once declined or replaced. Decided: the status ("replaced": "No longer current") and no buttons. A
+  refusal is a toast and the buttons stay. A `message` whose id the store knows
   replaces that one, with no sound, speech or unread. A replay has no card (`compactMessage` drops the field). Tests: a
   known id replaces (today it shows twice). Logging: none.
 
 - [ ] Task 6b.4: The demo CEO's split, docs, verify, PR. (depends on 6b.1-6b.3) (#122)
-  Files: `server/demo.ts`, `demo.test.ts` (edit). The demo CEO answers "both" or "app and API" with propose_split:
-  weather-api first, pixel-todo after it. Any other text, "yes" too, gets today's answer. Tests: that text makes one
-  waiting split and no issue; File makes two, the second with `Depends on demo-co/weather-api#N`. Logging: none.
+  Files: `server/demo.ts`, `demo.test.ts` (edit). When company_status shows a project with both floors, the demo CEO
+  answers "both" or "app and API" with propose_split: weather-api first, pixel-todo after it. Without one (`--floors`,
+  or the project removed) the tool isn't there: that, and any other text, "yes" too, gets today's answer. Tests: that
+  text makes one waiting split and no issue; File makes two, the second with `Depends on demo-co/weather-api#N`.
+  Logging: none.
 Docs: ARCHITECTURE.md, Decisions: D-007 the project manager is a CEO job that runs when needed: it proposes, a person
 decides; D-008 super-board gives ideas, not the engine. docs/agents.md (the CEO): the split, that only File files it,
 and what `file_issue` refuses. docs/how-it-works.md, the project paragraph: one request over several floors. CLAUDE.md,
@@ -796,7 +845,7 @@ and starts once the first's PR is merged by hand (PR 4's floor 2) and its issue 
 demo's GitHub starts over and would read both as closed (the test covers it). A second request: Not now. Screenshots.
 Risks: a start from PR 2's copy (`this.recovered`) can bring back a split that was filed after the copy: `init` then
 marks every `waiting` split `replaced`, so File can't file its issues twice; tested beside PR 2's recovery tests.
-Risks: about 500 changed lines, 200 of them tests (estimate).
+Risks: about 580 changed lines, 240 of them tests (estimate).
 Risks: a waiting split blocks `file_issue` on its floors until File or Not now, for a plan too; the CEO is told so.
 Risks: after Not now, one message per repository lets the CEO file on each, as requests of their own.
 
@@ -1318,10 +1367,10 @@ AgentStatus (every view, journal and rule would need it), and 'preparing' as at 
   hours puts the task back (`requeue`, no strike). One still on, or a full office (`slotsFull`), waits for the next
   pass; else `carryOn(a, 'limit')`, which `recover` now calls too: `sendAgain` for an unsaved message, else
   `message(a.id, resumeNote(...), 'office')`. Refused (409): `requeue`.
-  After a restart the agent isn't BUSY, so `reconcileStep` says 'keep', or 'requeue' when the desk is gone. New: also
-  'requeue' for a waiting one after a start from PR 2's copy (`this.recovered`), as the desk may hold a later task's
-  work; 'requeue' drops `pausedBy`. `cleanUpClosed` clears one whose issue closed. `recover`: one cut off by the restart
-  whose provider (by `sessionCli`) is paused waits too. `tickUsage`'s "has reset" adds "2 paused tasks go on".
+  After a restart the agent isn't BUSY, so `reconcileStep` says 'keep', or 'requeue' when the desk is gone and, as for
+  everyone with a task, after a start from PR 2's copy (Task 2.2); 'requeue' drops `pausedBy`. `cleanUpClosed` clears
+  one whose issue closed. `recover`: one cut off by the restart whose provider (by `sessionCli`) is paused waits too.
+  `tickUsage`'s "has reset" adds "2 paused tasks go on".
   Tests: a build ended at a limit keeps the issue taken (today it is ready again), sets up no desk, and starts once
   after the pause with the same cwd and resumeSessionId; the same in a second Swarm that loaded the file; desk gone:
   back on the board; a second pause ending Monday releases it; a limit during QA queues the PR as today; a limit after
