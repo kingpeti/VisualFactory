@@ -67,3 +67,25 @@ To take upstream's new work:
 5. Open a PR to `main` that lists the upstream commits taken and every conflict resolved by hand.
 
 Fork-only behavior goes into new files with narrow hooks into the files above, so upstream merges stay small.
+
+### Upstream functions the fork has split
+
+Decided in #109: the long functions CodeScene flagged are split here, not offered upstream first and not left alone. A
+change for one CLI had to be read against all the others in `startCliSession`, and reviews kept finding bugs there.
+
+The cost: when upstream changes one of these, the merge conflicts over the whole function. Take the fork's side, then
+carry upstream's change over by hand to where that code is now:
+
+| Upstream's function | Here |
+| --- | --- |
+| `startCliSession` (`server/cliRunner.ts`), its state, `finish`, `send`, `exited`, screenshots | `CliSession` |
+| its `hook`, a `case` for each event | `CliSession`: the `events` table, and a method for each event |
+| its `watchBoot` | `BootWatch` |
+| the rest: command, session files, environment, `begin`, `beginInBox` | `CliStart` |
+| `wire`, `idleHook`, `reconnectClis` (`server/cliRunner.ts`) | the same, with `liveHook`, `idleToolCall`, `idlePrompt`, `takeBack` and `dropHeld` |
+| `launchArgs` (`server/clis.ts`) | `claudeLaunch`, `codexLaunch` and `openCodeLaunch` |
+| `describeTool` (`server/agentRunner.ts`) | the `TOOL_LINES` table |
+| `createOfficeTools` (`server/ceo.ts`) | `floorTools`, `issueTools`, `triageTools` and `fileTools`, whose lines are unchanged |
+| `SettingsCards` (`client/src/ui/consoleSections.tsx`) | a component for each heading, whose lines are unchanged |
+
+To see what upstream changed in one of them: `git log -p -L :startCliSession:server/cliRunner.ts <last merge>..upstream/main`.
