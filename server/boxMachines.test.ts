@@ -444,20 +444,6 @@ describe('BoxMachines leftovers', () => {
     expect([first.boxes, second.boxes.map((left) => left.id)]).toEqual([[], ['box-of-second']]);
   });
 
-  it('does not call the work saved when the key was changed meanwhile, however late: the next desk is in another Box', async () => {
-    const looks = vi.spyOn(fs, 'access');
-    await machines(boxWith('From abc\n+first\n').api).saveWork('a1b2c3d4');
-    const last = looks.mock.calls.length;
-    let current = boxWith('From abc\n+first\n').api;
-    looks.mockClear().mockImplementation(async () => {
-      if (looks.mock.calls.length === last) current = boxWith('From abc\n+second\n').api;
-    });
-    const answer = await machines(() => current).saveWork('a1b2c3d4');
-    looks.mockRestore();
-    expect(last).toBeGreaterThan(0);
-    expect(answer).toMatchObject({ patches: [expect.any(String)], problem: 'the Upstash key was changed meanwhile' });
-  });
-
   it.each<[string, string, (provider: BoxMachines) => Promise<unknown>]>([
     ['the Boxes were listed', 'theirs', (provider) => provider.list()],
     ['the other one was to be removed, and stays', 'twin', (provider) => provider.remove('a1b2c3d4', { boxId: 'twin' })],

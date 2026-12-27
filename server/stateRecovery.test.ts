@@ -604,6 +604,53 @@ describe('the work in the copy', { timeout: 20_000 }, () => {
     expect(steps.slice(4)).toEqual(['save 11005000']);
   });
 
+  it('is saved on the account that the next desk is on, whenever another Upstash key is saved meanwhile', async () => {
+    const { swarm, internals } = await start({ state: office((state) => Object.assign(state.agents[1], { host: 'box', machine: '11005000' })) });
+    const { agents, repos } = (swarm as unknown as { state: SavedOffice }).state;
+    const linus = agents[1];
+    const cloud = swarm.cloud as unknown as { api: { account: string }; deps: { accountChanged(): void } };
+    const nothing = { patches: [], leftOut: [], problem: null };
+    let steps: string[] = [];
+    vi.spyOn(internals.boxMachines, 'saveWork').mockImplementation(async () => {
+      steps.push(`save ${cloud.api.account}`);
+      return nothing;
+    });
+    vi.spyOn(internals.boxMachines, 'prepareDesk').mockImplementation(async () => {
+      steps.push(`desk ${cloud.api.account}`);
+      return '/desk';
+    });
+    vi.spyOn(internals.boxMachines, 'installDeps').mockResolvedValue('none');
+    const seen = new Set<string>();
+    for (let turns = 0; turns < 30; turns++) {
+      steps = [];
+      cloud.api = { account: 'first' };
+      Object.assign(linus, { status: 'preparing', task: 'issue', issueNumber: 9, saveFirst: true });
+      const ready = internals.prepare(linus, repos.find(({ id }) => id === linus.repoId), {}, 'swarm/issue-9-linus');
+      for (let turn = 0; turn < turns; turn++) await Promise.resolve();
+      cloud.api = { account: 'second' };
+      cloud.deps.accountChanged();
+      await ready;
+      const history = steps.join(', ');
+      expect(['save second, desk second', 'save first, save second, desk second', 'save first, desk first']).toContain(history);
+      expect([history, linus.saveFirst]).toEqual([history, history.endsWith('first') ? true : undefined]);
+      seen.add(history);
+    }
+    expect(seen.size).toBe(3); // the key was saved before, during and after the save
+  });
+
+  it('does not hold up the desk of an agent on this computer, whose Box can wait', async () => {
+    const { swarm, internals } = await start({ state: DAMAGED, copy: savedOffice() });
+    const { agents, repos } = (swarm as unknown as { state: SavedOffice }).state;
+    const linus = Object.assign(agents[1], { status: 'preparing', task: 'issue', issueNumber: 9 });
+    expect(linus.saveFirst).toBe(true);
+    const saveWork = vi.spyOn(internals.boxMachines, 'saveWork');
+    const { machinesFor } = swarm as unknown as { machinesFor(agent: SavedRow): { prepareDesk(): Promise<string> } };
+    const desk = vi.spyOn(machinesFor.call(swarm, linus), 'prepareDesk').mockRejectedValue(new Error('far enough'));
+    await internals.prepare(linus, repos.find(({ id }) => id === linus.repoId), {}, 'swarm/issue-9-linus');
+    expect([desk.mock.calls.length, saveWork.mock.calls.length]).toEqual([1, 0]);
+    expect(linus.saveFirst).toBe(true); // for when they get a Box, or get theirs back
+  });
+
   it('is saved before the next desk again after another Upstash key was saved, also after a restart', async () => {
     const { swarm } = await start({ state: savedOffice() });
     const pending = (office: Swarm) => (office as unknown as { state: SavedOffice }).state.agents.map((agent) => agent.saveFirst);

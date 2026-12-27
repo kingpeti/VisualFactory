@@ -3320,11 +3320,16 @@ export class Swarm {
     this.setQa(rec, { status: 'needs-human', qaAgentId: null, sessionFailures: rec.sessionFailures + (this.limited() ? 0 : 1), summary: QA_STOPPED, escalated: true });
   }
 
-  /** Saves what a cloud agent's Box still has of work nobody goes on with (saveFirst). Throws while it can't: a new desk would wipe it, so their task waits. */
+  private savesFirst(a: PersistedAgent) {
+    return a.host === 'box' && !!a.saveFirst;
+  }
+
+  /** Saves what a cloud agent's Box still has of work nobody goes on with, and clears saveFirst. Throws while it can't: a new desk would wipe it, so their task waits. */
   private async saveOldWork(a: PersistedAgent) {
-    if (a.host !== 'box' || !a.saveFirst) return;
+    const account = this.cloud.boxApi();
     const { patches, leftOut, problem } = await this.boxMachines.saveWork(this.machineOf(a));
     if (patches.length) this.postMessage('office', `🧳 Work in ${a.name}'s cloud machine that was on no GitHub branch is saved in ${path.dirname(patches[0])}.`);
+    if (this.cloud.boxApi() !== account) return; // still pending: their Box on the other account comes first
     if (problem) throw new CloudError(`Old work in ${a.name}'s cloud machine could not be saved, and a new desk would wipe it. The next task they get tries again. To go on without that machine, clear their desk and move them to this computer: it stays. (${oneLine(problem)})`, 'other');
     if (leftOut.length) this.postMessage('office', `⚠️ Some work in ${a.name}'s cloud machine is not saved, and a new desk there removes it: ${firstOf(leftOut)}.`);
     delete a.saveFirst;
@@ -3348,7 +3353,8 @@ export class Swarm {
         const cwd = await setUpDesk(rt?.terminal, {
           release: () => this.releaseDesk(a, repo),
           prepare: async () => {
-            if (this.underWay(a, run)) await this.saveOldWork(a);
+            while (this.underWay(a, run) && this.savesFirst(a)) await this.saveOldWork(a);
+            // From here to the desk nothing is awaited: another Upstash key saved in between would be another Box, not saved yet.
             if (!this.underWay(a, run)) throw new Error('let go'); // and maybe moved: their machine is another one by now
             return this.machinesFor(a).prepareDesk(this.machineOf(a), repo.fullName, { defaultBranch: repo.defaultBranch, pr: base.pr }, branch, note);
           },

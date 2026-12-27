@@ -324,18 +324,14 @@ export class BoxMachines implements MachineProvider {
   }
 
   private async saveAwake(machine: string): Promise<SavedDesks & { problem: string | null }> {
-    const account = this.deps.api();
-    let saved: SavedDesks & { problem: string | null } = { patches: [], leftOut: [], problem: null };
+    const nothing = { patches: [], leftOut: [] };
     try {
       const api = this.api();
       const box = await this.lookUp(machine);
-      if (box) saved = await this.saveBox(api, box, machine);
+      return box ? await this.saveBox(api, box, machine) : { ...nothing, problem: null };
     } catch (err) {
-      saved.problem = (err as Error).message;
+      return { ...nothing, problem: (err as Error).message };
     }
-    // With nothing awaited after it: the next desk may be in another account's Box.
-    if (this.deps.api() !== account) saved.problem ??= 'the Upstash key was changed meanwhile';
-    return saved;
   }
 
   /** The unpushed work of every worktree in the Box, a patch each, added to `saved`. Throws when it can't tell or can't save. */
