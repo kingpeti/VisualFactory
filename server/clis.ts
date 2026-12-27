@@ -250,6 +250,24 @@ const hookList = z.object({
   data: z.array(z.object({ hooks: z.array(z.object({ key: z.string(), eventName: z.string(), source: z.string(), currentHash: z.string() })) })),
 });
 
+/** The flags that trust the office's own hooks among those Codex lists: the ones it was given as flags. */
+function trustOwnHooks(result: unknown): string[] {
+  const listed = hookList.safeParse(result).data;
+  if (!listed) throw new Error("its list of them can't be read");
+  const own = listed.data.flatMap(({ hooks }) => hooks).filter(({ source }) => source === 'sessionFlags');
+  if (!own.some(({ eventName }) => eventName === 'preToolUse')) throw new Error('it knows no hook before a tool call');
+  const state = own.map(({ key, currentHash }) => `${toml(key)}={enabled=true,trusted_hash=${toml(currentHash)}}`);
+  return ['-c', `hooks.state={${state.join(',')}}`];
+}
+
+/** What a line of Codex's app server answers to codexHookTrust's requests; nothing for any other line. */
+function hookTrustAnswer(line: string): { version?: string | null; args?: string[] } {
+  const message = JSON.parse(line) as { id?: number; result?: unknown; error?: { message?: string } };
+  if (message.error) throw new Error(message.error.message);
+  if (message.id === 1) return { version: /\/(\d+\.\d+\.\d+)/.exec(String((message.result as { userAgent?: unknown }).userAgent))?.[1] ?? null };
+  return message.id === 2 ? { args: trustOwnHooks(message.result) } : {};
+}
+
 /**
  * Flags that make Codex run the office's own hooks (`hookArgs`), with its version. It runs no hook nobody trusted, and
  * `--dangerously-bypass-hook-trust` would run a repository's too, which may rewrite a call the office has just allowed.
@@ -279,16 +297,10 @@ export function codexHookTrust(command: Command, hookArgs: string[], folder: str
       printed = lines.pop() ?? '';
       try {
         for (const line of lines) {
-          const message = JSON.parse(line) as { id?: number; result?: unknown; error?: { message?: string } };
-          if (message.error) throw new Error(message.error.message);
-          if (message.id === 1) version = /\/(\d+\.\d+\.\d+)/.exec(String((message.result as { userAgent?: unknown }).userAgent))?.[1] ?? null;
-          if (message.id !== 2) continue;
-          const listed = hookList.safeParse(message.result).data;
-          if (!listed) throw new Error("its list of them can't be read");
-          const own = listed.data.flatMap(({ hooks }) => hooks).filter(({ source }) => source === 'sessionFlags');
-          if (!own.some(({ eventName }) => eventName === 'preToolUse')) throw new Error('it knows no hook before a tool call');
-          const state = own.map(({ key, currentHash }) => `${toml(key)}={enabled=true,trusted_hash=${toml(currentHash)}}`);
-          end(() => resolve({ version, args: ['-c', `hooks.state={${state.join(',')}}`] }));
+          const answer = hookTrustAnswer(line);
+          if (answer.version !== undefined) version = answer.version;
+          const { args } = answer;
+          if (args) end(() => resolve({ version, args }));
         }
       } catch (error) {
         fail((error as Error).message.split('\n')[0]);
