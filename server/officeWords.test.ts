@@ -21,7 +21,7 @@ interface QaRecordLike {
   mergeNote: string | null;
 }
 type Internals = {
-  state: { agents: { id: string; name: string }[]; repos: { id: string }[]; qa: QaRecordLike[]; held: { repoId: string; issue: number }[] };
+  state: { agents: { id: string; name: string }[]; repos: { id: string }[]; qa: QaRecordLike[]; held: { repoId: string; issue: number }[]; requests: object[] };
   repoRt: Map<string, { issues: IssueInfo[]; pulls: PullInfo[]; cloneStatus: string; syncing?: boolean }>;
   schedule(): void;
   ensureCeo(interrupted: unknown[]): void;
@@ -44,6 +44,8 @@ interface CompanyStatus {
     backlog: { number: number; waitsFor: number[] }[];
     pullRequests: object[];
   }[];
+  pendingChanges: object[];
+  recentDecisions: object[];
 }
 
 const HEAD = 'abc1234def5678';
@@ -345,9 +347,11 @@ Users want a dark theme.`);
 describe('what company_status tells the CEO', () => {
   const statusOf = (internals: Internals): CompanyStatus => JSON.parse(internals.companyStatus());
 
-  it('has these keys for the company, a floor and an agent, in this order', async () => {
+  it('has these keys for the company, a floor, an agent and a team change, in this order', async () => {
     const { internals } = await office();
     internals.ensureCeo([]);
+    const hire = { id: 'hire-1', kind: 'hire', repoId: 'demo-co/pixel-todo', name: 'Grace', reason: 'Six issues are ready.', note: '' };
+    internals.state.requests.push({ ...hire, status: 'pending' }, { ...hire, status: 'rejected' });
     const status = statusOf(internals);
     expect(Object.keys(status)).toEqual(['company', 'floors', 'pendingChanges', 'recentDecisions']);
     expect(Object.keys(status.company)).toEqual(['ceo', 'scaling', 'maxAgentsPerFloor', 'sessionLimit', 'sessionsRunning', 'usage']);
@@ -355,6 +359,10 @@ describe('what company_status tells the CEO', () => {
       ['demo-co/pixel-todo', '/demo/demo-co/pixel-todo/main'],
       ['demo-co/weather-api', '/demo/demo-co/weather-api/main'],
     ]);
+    for (const change of [status.pendingChanges, status.recentDecisions].flat()) {
+      expect(Object.keys(change)).toEqual(['id', 'kind', 'floor', 'name', 'reason', 'status', 'managerNote']);
+    }
+    expect([status.pendingChanges.length, status.recentDecisions.length]).toEqual([1, 1]);
     for (const floor of status.floors) {
       // The link between the two floors isn't told yet.
       expect(Object.keys(floor)).toEqual([

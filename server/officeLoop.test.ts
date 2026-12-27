@@ -69,9 +69,18 @@ const swarm = new Swarm({
   },
 });
 
-/** The names of a saved office's fields, and of those of each row in it: 'agents', 'agents.status'. */
-const fieldsOf = (state: object) =>
-  Object.entries(state).flatMap(([part, value]) => [part, ...[value].flat().flatMap((row) => Object.keys(row).map((key) => `${part}.${key}`))]);
+/** Fields that hold a table by id or name: its keys are data. */
+const TABLES = ['preview.env', 'progress.prs', 'progress.floors', 'progress.floors.*.owned', 'progress.floors.*.placed', 'progress.careers', 'pong'];
+
+/** The path of every field in a saved office, inside lists and objects too: 'agents.logTail.text', 'pong.*.wins'. */
+const fieldsOf = (value: unknown, path = ''): string[] => {
+  if (Array.isArray(value)) return value.flatMap((item) => fieldsOf(item, path));
+  if (!value || typeof value !== 'object') return [];
+  return Object.entries(value).flatMap(([key, inside]) => {
+    const field = [path, TABLES.some((table) => path.endsWith(table)) ? '*' : key].filter(Boolean).join('.');
+    return [field, ...fieldsOf(inside, field)];
+  });
+};
 
 const noteSavedFields = () => {
   const { state } = swarm as unknown as { state: object };
@@ -181,6 +190,7 @@ describe('one issue from the backlog to its merge', () => {
   // savedState.test.ts has an office where nobody works yet: a task, a QA round, a merge or a phone message adds no field either.
   it('saves no field that the sample office does not have', () => {
     const known = fieldsOf(savedOffice());
-    expect([...savedFields].filter((field) => !known.includes(field))).toEqual([]);
+    const added = [...savedFields].filter((field) => !known.includes(field));
+    expect(added.sort()).toEqual(['ceo.job.at', 'ceo.job.kind', 'ceo.job.repoId']); // the sample's CEO is at no job
   });
 });
