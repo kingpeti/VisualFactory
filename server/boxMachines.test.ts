@@ -257,14 +257,26 @@ describe('BoxMachines leftovers', () => {
     expect(account.boxes).toHaveLength(1);
   });
 
-  it('saves the work of a Box that stays, only while it runs', async () => {
+  // Upstash pauses a Box nobody used for some hours, with what a stopped agent left in it.
+  it.each(['running', 'paused'])('saves the work of a %s Box, which stays as it is', async (status) => {
     const account = prunedBox();
+    account.boxes[0].status = status as (typeof account.boxes)[number]['status'];
+    const { run } = account.api;
+    const during = new Set<string>();
+    account.api.run = (...args) => {
+      during.add(account.boxes[0].status);
+      return run(...args);
+    };
     const patches = await machines(account.api).saveWork('a1b2c3d4');
     expect(patches.map((file) => path.dirname(file))).toEqual([folder]);
-    expect(account.boxes).toHaveLength(1);
-    account.boxes[0].status = 'paused';
-    expect(await machines(account.api).saveWork('a1b2c3d4')).toEqual([]);
-    expect(account.boxes[0].status).toBe('paused');
+    expect(during).not.toContain('paused'); // nothing runs in a Box that sleeps
+    expect(account.boxes.map((left) => left.status)).toEqual([status]);
+  });
+
+  it('throws when the work of a Box that stays cannot be saved', async () => {
+    await expect(machines(prunedBox('acme/broken').api).saveWork('a1b2c3d4')).rejects.toThrow('Upstash is down');
+    const { api } = prunedBox();
+    await expect(machines({ ...api, get: () => Promise.reject(new Error('no answer')) }).saveWork('a1b2c3d4')).rejects.toThrow('no answer');
   });
 
   it("prunes a patch aged 31 days when it saves a removed machine's work", async () => {

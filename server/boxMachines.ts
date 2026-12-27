@@ -257,11 +257,18 @@ export class BoxMachines implements MachineProvider {
     return { removed: true, patches: await survivors(patches) };
   }
 
-  /** Save what a Box that is running has on no GitHub branch, as remove() does; the Box stays. Throws when it can't. */
+  /** Save what a machine's Box has on no GitHub branch, as remove() does; the Box stays, a paused one paused. Throws when it can't. */
   async saveWork(machine: string): Promise<string[]> {
-    const id = await this.running(machine);
+    const id = await this.boxId(machine);
+    const info = id && (await this.api().get(id));
+    if (!id || !info) return [];
     const patches: string[] = [];
-    if (id) await this.saveDesks(id, machine, patches);
+    if (info.status === 'paused') await this.api().resume(id);
+    try {
+      await this.saveDesks(id, machine, patches);
+    } finally {
+      if (info.status === 'paused') await this.api().pause(id).catch(() => undefined);
+    }
     return survivors(patches);
   }
 

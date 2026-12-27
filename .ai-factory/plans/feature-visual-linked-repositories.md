@@ -44,7 +44,7 @@ M2b Linked repositories, limits and human merge of VisualFactory (GitHub milesto
 | PR | Issue | What the owner gets | Size (lines, estimate) |
 |---|---|---|---|
 | 1 | #25 | Nothing visible: today's behaviour is pinned | 560, tests only |
-| 2 | #118 | A damaged state file never empties the office | 420 (built: 1000, 750 of it tests) |
+| 2 | #118 | A damaged state file never empties the office | 420 (built: 1250, 820 of it tests) |
 | 3 | #119 | Agents can't merge or approve through the office's own address | 450 |
 | 4 | #120 | "I approve every merge", per floor or for all | 550 |
 | 5 | #121 | An issue waits for one in another repository | 480 |
@@ -296,8 +296,9 @@ covers install and build only): the office stops with the message, and the state
   `structuredClone(fresh)` and `messageSeq = 1`, so a half-done first try leaves nothing behind, and calls `cleanUp`.
   `from: 'copy'`: `console.warn` and `postMessage('office', ...)`: "The office's saved state was damaged (<problem>), so
   it started from the copy made at its last start (<date>). People, floors, settings and results from after that are
-  missing. Nothing merges by itself until you turn auto-merge on again for a floor: check its held paths and auto-assign
-  first. Open work starts over from the queue, and QA tests the open pull requests again. The CEO's chats, plans,
+  missing. Nothing merges by itself on these floors until you turn auto-merge on again: check held paths and auto-assign
+  first. A floor you have to connect again starts with auto-merge on and no held paths. Open work starts over from the
+  queue, and QA tests the open pull requests again. The CEO's chats, plans,
   reviews and team proposals from the copy are dropped: ask again for what you still need. The damaged file is kept as
   <aside>."
   The copy names who was at work and what the CEO was doing at the last start, so taking that up would do old work
@@ -336,9 +337,9 @@ covers install and build only): the office stops with the message, and the state
     manager repairs the file, and `pruneQaShots` waits too. The next start sweeps as usual; unpushed work is saved to
     leftovers as today. In a Box whose agent the copy doesn't know the CLI would work on, on an issue somebody else gets
     now: before the recovery ends, `init` stops the CLIs there (`sweepStrays(machine, [])` for each of
-    `boxMachines.list()` that no agent has) and pauses the Box. Unpushed work is saved to leftovers from every Box
-    nobody goes on in (`saveWork`), as the next desk there is reset without a look. It waits at most 30 s for that: the
-    office opens only afterwards.
+    `boxMachines.list()` that no agent has) and pauses the Box. Unpushed work is saved to leftovers (`saveWork`,
+    which wakes a paused Box) from the Boxes of people the copy knows, unless their CLI is followed: the next desk there
+    is reset without a look. It waits at most 30 s for that: the office opens only afterwards.
   `from: 'new'`: as today, with a clean default state (the clean-up may have had a damaged copy).
   writeStateFile: `writeAtomic(STATE_FILE, JSON.stringify(this.state, null, 2), true)` instead of its own temp and
   rename; the path is the same, and a locked file is now tried again.

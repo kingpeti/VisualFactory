@@ -155,7 +155,7 @@ describe('an office whose state file is damaged or gone', { timeout: 20_000 }, (
     const aside = (await files()).find((name) => name.includes('.damaged-')) ?? 'none';
     expect(await fs.readFile(path.join(HOME_DIR, aside), 'utf8')).toBe(damaged);
     expect(phone()).toHaveLength(1);
-    for (const text of ['was damaged', path.basename(COPY), 'Nothing merges by itself', path.join(HOME_DIR, aside)]) expect(phone()[0]).toContain(text);
+    for (const text of ['was damaged', path.basename(COPY), 'Nothing merges by itself on these floors', path.join(HOME_DIR, aside)]) expect(phone()[0]).toContain(text);
     expect(warnings.filter((line) => line.includes(aside) && line.includes(COPY))).toHaveLength(1);
 
     await internals.sweepMachines();
@@ -305,6 +305,7 @@ describe('the work in the copy', { timeout: 20_000 }, () => {
     ['was being fixed', { status: 'fixing', fixReason: 'checks' }],
     ['was stuck', { status: 'needs-human', escalated: true, sessionFailures: 3 }],
     ['was in QA with nobody on it', { status: 'testing', qaAgentId: 'nobody', round: 3 }],
+    ['had its QA stopped once, and failed since', { status: 'failed', fixReason: 'conflict', summary: 'QA was stopped by the manager.' }],
   ])('goes to QA again when the pull request %s', async (_what, before) => {
     const { handsOut } = await start({ state: DAMAGED, copy: office((state) => Object.assign(state.qa[0], before)) });
     // The commit that passed stays noted: the review starts there, and the manager's Merge takes no later one unseen.
@@ -320,6 +321,12 @@ describe('the work in the copy', { timeout: 20_000 }, () => {
     const { handsOut } = await start({ state: DAMAGED, copy: office((state) => Object.assign(state.qa[0], left)) });
     expect((JSON.parse(await readState()) as SavedOffice).qa).toMatchObject([{ ...left, round: 2 }]);
     expect(handsOut().team[0]).toBe(next);
+  });
+
+  it('tells QA what the manager asked for, when a conflict was found before QA looked at it', async () => {
+    const preQa = { sha: 'the conflicting one', fixReason: 'manager' };
+    await start({ state: DAMAGED, copy: office((state) => Object.assign(state.qa[0], { status: 'fixing', fixReason: 'conflict', preQa })) });
+    expect((JSON.parse(await readState()) as SavedOffice).qa).toMatchObject([{ status: 'queued', fixReason: 'manager', preQa: null }]);
   });
 
   // They may have turned auto-merge off since, or added a held path.
@@ -361,7 +368,7 @@ describe('the work in the copy', { timeout: 20_000 }, () => {
     expect(handsOut().ceo).toEqual(done);
   });
 
-  it('is stopped in cloud machines nobody in the copy has, and saved from every one nobody goes on in', async () => {
+  it('is stopped in cloud machines nobody in the copy has, and saved where the next task would reset it', async () => {
     const copy = office((state) => {
       Object.assign(state.agents[0], { ...BUILDING, host: 'box' });
       Object.assign(state.agents[1], { host: 'box', machine: null }); // no task yet when the copy was made
@@ -383,7 +390,7 @@ describe('the work in the copy', { timeout: 20_000 }, () => {
     await swarm.init();
     // Ada's CLI is followed, and init sees to the CLIs of everyone who had a machine.
     expect(sweep.mock.calls).toEqual([['11005000', []], ['stranger', []], ['broken', []]]);
-    expect(save.mock.calls.flat().sort()).toEqual(['11005000', 'c4a40000', 'stranger']);
+    expect(save.mock.calls.flat().sort()).toEqual(['11005000', 'c4a40000']); // nobody resets the stranger's: the next start saves it as it removes it
     expect(pause.mock.calls).toEqual([['stranger']]);
     expect(phone()).toContainEqual(`🧳 Work in Grace's cloud machine that was on no GitHub branch is saved in ${path.join('leftovers', 'demo-co__weather-api')}.`);
     expect(warnings.filter((line) => line.includes('cloud machine broken'))).toHaveLength(1);

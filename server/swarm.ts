@@ -1033,7 +1033,7 @@ export class Swarm {
       [
         `⚠️ The office's saved state was ${what}, so it started from its copy ${path.basename(copy)}, made ${madeAt}.`,
         'People, floors, settings and results from after that are missing.',
-        'Nothing merges by itself until you turn auto-merge on again for a floor: check its held paths and auto-assign first.',
+        'Nothing merges by itself on these floors until you turn auto-merge on again: check held paths and auto-assign first. A floor you have to connect again starts with auto-merge on and no held paths.',
         "Open work starts over from the queue, and QA tests the open pull requests again. The CEO's chats, plans, reviews and team proposals from the copy are dropped: ask again for what you still need.",
         kept,
       ].join(' '),
@@ -1055,8 +1055,9 @@ export class Swarm {
     // verdict sends nobody out. What the manager decided still stands: changes they asked for, a QA they stopped.
     const decided = ['passed', 'failed', 'fixing', 'needs-human'];
     for (const rec of qa) {
-      if (rec.fixReason === 'manager' || rec.summary === QA_STOPPED || !decided.includes(rec.status)) continue;
-      this.setQa(rec, { ...retestPatch(rec), sessionFailures: 0 });
+      const theirs = rec.fixReason === 'manager' || (rec.status === 'needs-human' && rec.summary === QA_STOPPED);
+      if (theirs || !decided.includes(rec.status)) continue;
+      this.setQa(rec, { ...retestPatch(rec), sessionFailures: 0, ...(rec.preQa && { fixReason: rec.preQa.fixReason, preQa: null }) }); // QA gets the test it was queued for
     }
   }
 
@@ -1069,7 +1070,7 @@ export class Swarm {
       await this.writeState(true);
     } catch (error) {
       throw new StateFileError(
-        `The office stopped before it handed out any work: it started from the copy of its saved state, and its first save failed (${oneLine(error)}).\n  ${STATE_FILE}\nThat file is still the damaged one. Start the office again once it can write there.`,
+        `The office stopped before it handed out any work: it started from the copy of its saved state, and its first save failed (${oneLine(error)}).\n  ${STATE_FILE}\nNothing was saved there. Start the office again once it can write to that folder.`,
       );
     }
     this.recovering = false;
@@ -1077,7 +1078,8 @@ export class Swarm {
 
   /**
    * A CLI at work in a cloud machine the copy knows nothing about is on an issue somebody else gets now: it is stopped, and
-   * the Box stays, paused. Unpushed work is saved from every Box nobody goes on in, as the next task there resets the desk.
+   * the Box stays, paused. In the Boxes of people the copy knows the next task resets the desk: unless their CLI is
+   * followed, unpushed work is saved from there.
    */
   private async stopStrayBoxes() {
     const ownerOf = (machine: string) => this.state.agents.find((agent) => agent.role !== 'ceo' && agent.host === 'box' && (agent.machine ?? machineName(agent.id)) === machine);
@@ -1091,12 +1093,12 @@ export class Swarm {
         const owner = ownerOf(machine);
         try {
           if (!swept.has(machine)) await this.boxMachines.sweepStrays(machine, owner?.boxCli ? [owner.boxCli.token] : []);
-          if (owner && BUSY.includes(owner.status)) return; // their CLI is followed, or Upstash answered late and they have new work
+          if (!owner) return await this.boxMachines.pause(machine);
+          if (BUSY.includes(owner.status)) return; // their CLI is followed, or Upstash answered late and they have new work
           const patches = await this.boxMachines.saveWork(machine);
-          if (patches.length) this.postMessage('office', `🧳 Work in ${owner ? `${owner.name}'s cloud machine` : 'a cloud machine nobody has'} that was on no GitHub branch is saved in ${path.dirname(patches[0])}.`);
-          if (!owner) await this.boxMachines.pause(machine);
+          if (patches.length) this.postMessage('office', `🧳 Work in ${owner.name}'s cloud machine that was on no GitHub branch is saved in ${path.dirname(patches[0])}.`);
         } catch (error) {
-          console.warn(`could not stop what runs in cloud machine ${machine} and save its work: ${oneLine(error)}`);
+          console.warn(`could not stop what runs in cloud machine ${machine}, or save its work: ${oneLine(error)}`);
         }
       }),
     );
