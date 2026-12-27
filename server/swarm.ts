@@ -155,7 +155,7 @@ interface PersistedAgent {
   host?: MachineHost; // 'box': their machine is an Upstash Box (docs/cloud.md); absent: a folder on this computer
   boxCli?: BoxCliRecord | null; // a cloud agent's live CLI in their Box, to pick up again after a restart
   needsSignIn?: boolean; // a cloud agent whose CLI waits for the manager to sign it in, in their terminal (docs/cloud.md)
-  saveFirst?: boolean; // since a recovery, or a move whose save failed: their Box, if they have one or get theirs back, may have work nobody goes on with, saved before the next desk resets it
+  saveFirst?: boolean; // since a recovery, or since they left the cloud: their Box, if they have one or get theirs back, may have work nobody goes on with, saved before the next desk resets it
   status: AgentStatus;
   issueNumber: number | null;
   issueTitle: string | null;
@@ -1100,8 +1100,8 @@ export class Swarm {
       machines.map(async (machine) => {
         const owner = ownerOf(machine);
         try {
-          if (!owner || (this.recovering && !owner.needsSignIn)) await this.boxMachines.sweepStrays(machine, owner?.boxCli ? [owner.boxCli.token] : []);
-          if (!ownerOf(machine)) await this.boxMachines.pause(machine); // somebody may have moved to the cloud meanwhile
+          if (!owner) await this.boxMachines.putAway(machine);
+          else if (this.recovering && !owner.needsSignIn) await this.boxMachines.sweepStrays(machine, owner.boxCli ? [owner.boxCli.token] : []);
         } catch (error) {
           console.warn(`could not stop what runs in cloud machine ${machine}: ${oneLine(error)}`);
         }
@@ -1587,8 +1587,6 @@ export class Swarm {
     const r = await this.machinesFor({ host }).remove(machine).catch((): Awaited<ReturnType<MachineProvider['remove']>> => ({ removed: false, patches: [] }));
     if (r.patches.length) this.postMessage('office', `🧳 ${name ?? 'A former agent'} left work that was on no GitHub branch: saved in ${path.dirname(r.patches[0])}.`);
     if (r.removed) this.machinesKept.delete(machine);
-    const owner = r.problem && this.state.agents.find((agent) => agent.machine === machine);
-    if (owner) owner.saveFirst = true; // they moved to this computer, and get the same machine when they move back
     if (r.problem && !this.machinesKept.has(machine)) {
       this.machinesKept.add(machine);
       this.postMessage('office', `⚠️ The cloud machine ${name ?? 'a former agent'} left stays: its work could not be saved (${oneLine(r.problem)}). The office tries again ${this.stateLost ? 'at its next start' : 'every now and then'}. If you don't need that work, delete the Box ${machine} in your Upstash console.`);
@@ -2639,6 +2637,7 @@ export class Swarm {
     const rt = this.agentRt.get(a.id);
     if (rt) rt.desk = undefined; // one still being set up there is nothing to wait for
     if (a.machine) void this.removeMachine(a.machine, a.name, from);
+    if (from === 'box') a.saveFirst = true; // the Box may stay (no key, no answer, a failed save), and is theirs again when they move back
     if (host === 'box') a.host = 'box';
     else delete a.host;
     a.boxCli = null;

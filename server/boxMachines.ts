@@ -81,6 +81,7 @@ export class BoxMachines implements MachineProvider {
   private ids = new Map<string, string>(); // machine -> Box id
   private ready = new Map<string, Promise<string>>(); // machine -> its Box, set up (once per office run)
   private states = new Map<string, CloudMachineState>();
+  private resting = new Map<string, Promise<void>>(); // machine -> its Box being put to sleep, which whoever needs it awake waits for
   private savedWork = new Map<string, { digest: string; patch: string }>(); // machine and repo -> what was saved from there last, for a save that is tried again
 
   constructor(private deps: BoxMachinesDeps) {}
@@ -134,6 +135,8 @@ export class BoxMachines implements MachineProvider {
 
   /** The machine's Box, created, running and set up: the first time takes a few minutes. */
   ensure(machine: string, note?: (text: string) => void): Promise<string> {
+    const resting = this.resting.get(machine);
+    if (resting) return resting.then(() => this.ensure(machine, note)); // it would fall asleep under them
     let p = this.ready.get(machine);
     if (!p) {
       p = this.bringUp(machine, note).catch((err) => {
@@ -246,7 +249,7 @@ export class BoxMachines implements MachineProvider {
 
   async remove(machine: string): Promise<{ removed: boolean; patches: string[]; problem?: string }> {
     const api = this.deps.api();
-    const id = api ? await this.boxId(machine).catch(() => null) : null;
+    const id = api && (await this.boxId(machine)); // throws when Upstash can't say: that is not the same as no Box
     if (!api || !id) return { removed: !!api, patches: [] }; // without the key it can't be deleted yet: the next sweep tries
     const saved: SavedDesks = { patches: [], leftOut: [] };
     try {
@@ -276,6 +279,7 @@ export class BoxMachines implements MachineProvider {
     let problem: string | null = null;
     try {
       const api = this.api(); // without the key a machine that is there looks like none
+      await this.resting.get(machine);
       const id = await this.boxId(machine);
       const info = id && (await api.get(id));
       if (id && info) {
@@ -406,7 +410,31 @@ export class BoxMachines implements MachineProvider {
   }
 
   /** Pause a machine's Box (an idle cloud agent); it wakes for their next task. */
-  async pause(machine: string): Promise<void> {
+  pause(machine: string): Promise<void> {
+    return this.rest(machine, () => this.sleep(machine));
+  }
+
+  /** Stop whatever runs in a machine nobody has, and pause its Box. */
+  putAway(machine: string): Promise<void> {
+    return this.rest(machine, async () => {
+      await this.sweepStrays(machine, []);
+      await this.sleep(machine);
+    });
+  }
+
+  /** One at a time per machine, and ensure() waits: an agent may get the machine meanwhile. */
+  private rest(machine: string, work: () => Promise<void>): Promise<void> {
+    const done = Promise.resolve(this.resting.get(machine)).then(work);
+    const over: Promise<void> = done
+      .catch(() => undefined)
+      .then(() => {
+        if (this.resting.get(machine) === over) this.resting.delete(machine);
+      });
+    this.resting.set(machine, over);
+    return done;
+  }
+
+  private async sleep(machine: string): Promise<void> {
     const id = await this.running(machine);
     if (!id) return;
     await this.api().pause(id);

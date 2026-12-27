@@ -34,8 +34,9 @@ interface Internals {
   runCeoJob(agent: unknown, job: CeoJob): Promise<void>;
   readyIssues(repo: { id: string }): { issue: { number: number } }[];
   removeMachine(machine: string, name: string | null, host: string): Promise<void>;
+  moveAgent(agent: SavedRow, to: string): void;
   reconcileRestart(...args: unknown[]): Promise<unknown>;
-  boxMachines: { remove(machine: string): Promise<{ removed: boolean; patches: string[]; problem?: string }>; list(): Promise<string[]>; sweepStrays(machine: string, keep: string[]): Promise<number>; saveWork(machine: string): Promise<{ patches: string[]; leftOut: string[]; problem: string | null }>; pause(machine: string): Promise<void>; prepareDesk(machine: string): Promise<string>; installDeps(machine: string): Promise<string> };
+  boxMachines: { remove(machine: string): Promise<{ removed: boolean; patches: string[]; problem?: string }>; list(): Promise<string[]>; sweepStrays(machine: string, keep: string[]): Promise<number>; saveWork(machine: string): Promise<{ patches: string[]; leftOut: string[]; problem: string | null }>; putAway(machine: string): Promise<void>; prepareDesk(machine: string): Promise<string>; installDeps(machine: string): Promise<string> };
   prepare(agent: unknown, repo: unknown, base: object, branch: string): Promise<{ cwd: string } | null>;
 }
 
@@ -387,19 +388,18 @@ describe('the work in the copy', { timeout: 20_000 }, () => {
       backend: { listPulls: async () => [], reconnectClis: async () => [{ agentId: ADA_ID, cli: 'claude', resumeId: ADA_SESSION, busy: true }] },
     });
     vi.spyOn(internals.boxMachines, 'list').mockResolvedValue(['0ada0000', '11005000', 'c4a40000', 'a1a00000', 'stranger', 'broken']);
-    const sweep = vi.spyOn(internals.boxMachines, 'sweepStrays').mockImplementation(async (machine) => {
+    const sweep = vi.spyOn(internals.boxMachines, 'sweepStrays').mockResolvedValue(1);
+    const putAway = vi.spyOn(internals.boxMachines, 'putAway').mockImplementation(async (machine) => {
       if (machine === 'broken') throw failing('ETIMEDOUT');
-      return 1;
     });
-    const pause = vi.spyOn(internals.boxMachines, 'pause').mockResolvedValue(undefined);
     const ada = (): SavedRow => (swarm as unknown as { state: SavedOffice }).state.agents[0];
     vi.spyOn(internals, 'reconcileRestart').mockImplementation(async function (this: unknown, ...args) {
       Object.assign(ada(), { boxCli: { token: 'hers' } }); // init drops the record without a key
       return reconcileRestart.apply(swarm, args);
     });
     await swarm.init();
-    expect(sweep.mock.calls).toEqual([['0ada0000', ['hers']], ['11005000', []], ['c4a40000', []], ['stranger', []], ['broken', []]]);
-    expect(pause.mock.calls).toEqual([['stranger']]);
+    expect(sweep.mock.calls).toEqual([['0ada0000', ['hers']], ['11005000', []], ['c4a40000', []]]);
+    expect(putAway.mock.calls).toEqual([['stranger'], ['broken']]);
     expect(warnings.filter((line) => line.includes('cloud machine broken'))).toHaveLength(1);
   });
 
@@ -417,15 +417,10 @@ describe('the work in the copy', { timeout: 20_000 }, () => {
     await vi.waitFor(() => expect(waitedFor).toBeGreaterThan(0), { timeout: 15_000 });
     await vi.advanceTimersByTimeAsync(30_000);
     await vi.waitFor(() => expect(open).toBe(true), { timeout: 5000 });
-    const pause = vi.spyOn(internals.boxMachines, 'pause').mockResolvedValue(undefined);
-    const [ada] = (swarm as unknown as { state: SavedOffice }).state.agents;
-    sweep.mockImplementation(async (machine) => {
-      if (machine === ada.machine) ada.host = 'box'; // moved to the cloud just then, where they had one
-      return 1;
-    });
-    answer(['11005000', String(ada.machine), 'stranger']);
-    await vi.waitFor(() => expect(sweep.mock.calls).toEqual([[ada.machine, []], ['stranger', []]]));
-    await vi.waitFor(() => expect(pause.mock.calls).toEqual([['stranger']]));
+    const putAway = vi.spyOn(internals.boxMachines, 'putAway').mockResolvedValue(undefined);
+    answer(['11005000', 'stranger']);
+    await vi.waitFor(() => expect(putAway.mock.calls).toEqual([['stranger']]));
+    expect(sweep).not.toHaveBeenCalled();
   });
 
   it('hands out nothing while Upstash is asked', async () => {
@@ -446,15 +441,15 @@ describe('the work in the copy', { timeout: 20_000 }, () => {
     const list = vi.spyOn(internals.boxMachines, 'list');
     away(list);
     const sweep = vi.spyOn(internals.boxMachines, 'sweepStrays').mockResolvedValue(1);
-    const pause = vi.spyOn(internals.boxMachines, 'pause').mockResolvedValue(undefined);
+    const putAway = vi.spyOn(internals.boxMachines, 'putAway').mockResolvedValue(undefined);
     await swarm.init();
     sweep.mockClear();
     await vi.advanceTimersByTimeAsync(150_000);
-    expect(sweep).not.toHaveBeenCalled();
     list.mockResolvedValue(['11005000', 'stranger']);
+    expect(putAway).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(60_000);
-    await vi.waitFor(() => expect(sweep.mock.calls).toEqual([['stranger', []]]));
-    expect(pause.mock.calls).toEqual([['stranger']]);
+    await vi.waitFor(() => expect(putAway.mock.calls).toEqual([['stranger']]));
+    expect(sweep).not.toHaveBeenCalled();
     list.mockClear();
     await vi.advanceTimersByTimeAsync(300_000);
     expect(list).not.toHaveBeenCalled();
@@ -482,11 +477,13 @@ describe('the work in the copy', { timeout: 20_000 }, () => {
     expect(phone().filter((text) => text.includes('delete the Box stranger'))).toHaveLength(2);
   });
 
-  it('is saved before the next desk when its agent moved to this computer, where it could not be, and comes back', async () => {
+  // Without the key, say, the Box stays and nothing is said about it.
+  it('is saved before the next desk when its agent moved to this computer and comes back', async () => {
     const { swarm, internals } = await start({ state: office((state) => Object.assign(state.agents[1], { host: 'box', machine: '11005000' })) });
     const [ada, linus] = (swarm as unknown as { state: SavedOffice }).state.agents;
-    vi.spyOn(internals.boxMachines, 'remove').mockResolvedValue({ removed: false, patches: [], problem: 'fatal: bad object HEAD' });
-    await internals.removeMachine('11005000', 'Linus', 'box');
+    const remove = vi.spyOn(internals.boxMachines, 'remove').mockResolvedValue({ removed: false, patches: [] });
+    internals.moveAgent(linus, 'local');
+    expect(remove.mock.calls).toEqual([['11005000']]);
     expect([ada.saveFirst, linus.saveFirst]).toEqual([undefined, true]);
   });
 

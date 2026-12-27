@@ -328,6 +328,61 @@ describe('BoxMachines leftovers', () => {
     expect((await provider.saveWork('a1b2c3d4')).patches.map((file) => path.dirname(file))).toEqual([folder]);
   });
 
+  it.each(['pause', 'putAway'] as const)('wakes a Box for its new agent only once it is asleep (%s)', async (method) => {
+    const account = fakeAccount([{ id: 'old', name: 'cubefarm-k3f9qa-a1b2c3d4', labels: boxLabels('k3f9qa', 'a1b2c3d4'), status: 'running' }]);
+    const provider = machines(account.api);
+    let asleep: () => void = () => undefined;
+    const { pause } = account.api;
+    account.api.pause = async (id) => {
+      await new Promise<void>((resolve) => { asleep = resolve; });
+      await pause(id);
+    };
+    const resting = provider[method]('a1b2c3d4');
+    const awake = provider.ensure('a1b2c3d4');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(account.calls.filter((call) => call.script?.includes('CUBEFARM_SETUP_OK'))).toEqual([]);
+    asleep();
+    await Promise.all([resting, awake]);
+    expect(account.calls.map((call) => call.op).filter((op) => op === 'pause' || op === 'resume')).toEqual(['pause', 'resume']);
+    expect(account.boxes[0].status).toBe('running');
+  });
+
+  it('stops what runs in a Box nobody has before it is paused, and saves nothing there meanwhile', async () => {
+    const account = boxWith('From abc\n+work\n');
+    const { run } = account.api;
+    account.api.run = async (id, script, o) => (script === tmuxList() ? { code: 0, output: 'cf-stray\n' } : run(id, script, o));
+    const provider = machines(account.api);
+    await Promise.all([provider.putAway('a1b2c3d4'), provider.saveWork('a1b2c3d4')]);
+    const [kill, pause, resume, save] = [
+      account.calls.findIndex((call) => call.script?.includes('kill-server')),
+      ...['pause', 'resume'].map((op) => account.calls.findIndex((call) => call.op === op)),
+      account.calls.findIndex((call) => call.script?.includes('format-patch')),
+    ];
+    expect(kill).toBeGreaterThanOrEqual(0);
+    expect([pause, resume, save]).toEqual([pause, resume, save].sort((left, right) => left - right));
+    expect(pause).toBeGreaterThan(kill);
+  });
+
+  it('is not held up by a Box that could not be paused', async () => {
+    const account = fakeAccount([{ id: 'old', name: 'cubefarm-k3f9qa-a1b2c3d4', labels: boxLabels('k3f9qa', 'a1b2c3d4'), status: 'running' }]);
+    const provider = machines(account.api);
+    account.api.pause = async () => {
+      throw new Error('Upstash is down');
+    };
+    const resting = provider.pause('a1b2c3d4');
+    const awake = provider.ensure('a1b2c3d4');
+    await expect(resting).rejects.toThrow('Upstash is down');
+    expect(await awake).toBe('old');
+  });
+
+  it('does not say a Box is gone when Upstash cannot say whether there is one', async () => {
+    const account = fakeAccount();
+    account.api.list = async () => {
+      throw new Error('Upstash is down');
+    };
+    await expect(machines(account.api).remove('a1b2c3d4')).rejects.toThrow('Upstash is down');
+  });
+
   // It has no session of the agent's: they are between two tasks.
   it('stops every CLI in a Box that stays before it saves the work there', async () => {
     const account = boxWith('From abc\n+work\n');
