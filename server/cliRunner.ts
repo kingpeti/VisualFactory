@@ -845,8 +845,8 @@ class CliSession implements SessionHandle {
     this.done = true;
     const signedOut = this.lostSignIn(result);
     const ending: Ending = signedOut ? { ...result, ok: false, signedOut, errors: [`${this.label}'s sign-in in their cloud machine expired or was turned away.`] } : result;
-    this.stopWatching();
     this.collectShots(true);
+    this.stopWatching();
     const { live } = this;
     const close = () => {
       if (live) this.letGo(live, keep && !signedOut);
