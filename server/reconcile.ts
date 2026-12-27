@@ -35,19 +35,26 @@ export interface ReconcileAgent {
  */
 export type ReconcileStep = 'none' | 'clear' | 'reattach' | 'resume' | 'requeue' | 'keep';
 
+const atWork = (a: ReconcileAgent) => a.status === 'preparing' || a.status === 'working';
+
+/** Open work named by an older copy of the state: only a CLI known to be on it goes on. A desk may hold a later task, and a message would resume the old one there. */
+const recoveredStep = (a: ReconcileAgent): ReconcileStep => (atWork(a) && a.deskExists && a.cliAlive ? 'reattach' : 'requeue');
+
+/** Done (waiting on QA) keeps its card: a fix sets up a desk of its own. A failed or stopped one whose desk is gone could only be picked up again from scratch. */
+const waitingStep = (a: ReconcileAgent): ReconcileStep => (a.deskExists || a.status === 'done' || a.status === 'idle' ? 'keep' : 'requeue');
+
+/** Who gives up the task they have left after the closed work was cleared. In a recovery everyone does: clearing a merged PR leaves its tester alone. */
+export const givesUp = (step: ReconcileStep | undefined, recovered: boolean): boolean => step === 'requeue' || (recovered && step === 'clear');
+
 /** What becomes of one agent after a restart. Work GitHub couldn't be asked about counts as still open. */
 export function reconcileStep(a: ReconcileAgent): ReconcileStep {
   if (a.role === 'ceo' || !a.task) return 'none';
   if (a.work === 'closed' || a.work === 'merged') return 'clear';
-  if (a.status !== 'preparing' && a.status !== 'working') {
-    if (a.recovered) return 'requeue'; // their desk may hold a later task, and a message would resume the old one there
-    // Done (waiting on QA) keeps its card: a fix sets up a desk of its own. A failed or stopped one whose desk is gone
-    // could only be picked up again from scratch.
-    return a.deskExists || a.status === 'done' || a.status === 'idle' ? 'keep' : 'requeue';
-  }
+  if (a.recovered) return recoveredStep(a);
+  if (!atWork(a)) return waitingStep(a);
   if (!a.deskExists) return 'requeue';
   if (a.cliAlive) return 'reattach';
-  return a.resumable && !a.recovered ? 'resume' : 'requeue';
+  return a.resumable ? 'resume' : 'requeue';
 }
 
 /**

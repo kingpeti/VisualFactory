@@ -122,6 +122,22 @@ describe('loadStateFile', () => {
     expect(warnings).toEqual([expect.stringContaining(path.join(folder, kept))]);
   });
 
+  // An antivirus scan may lock the file right after it was read.
+  it('keeps the bytes it read of a damaged file, without reading it again', async () => {
+    await write('{"repos":[', EARLIER);
+    const read = fs.readFile;
+    let reads = 0;
+    vi.spyOn(fs, 'readFile').mockImplementation((async (...args: Parameters<typeof read>) => {
+      if (args[0] === file && ++reads > 1) throw failing('EBUSY');
+      return read(...args);
+    }) as typeof read);
+    const loaded = await load().result;
+    expect(loaded).toMatchObject({ from: 'copy', damaged: { problem: expect.stringContaining('10 bytes') } });
+    vi.restoreAllMocks();
+    expect(Object.values(await onDisk())).toEqual(expect.arrayContaining(['{"repos":[', EARLIER]));
+    expect(Object.keys(await onDisk())).toHaveLength(3);
+  });
+
   it('refuses to start a new office when that damaged copy cannot be kept', async () => {
     await write(null, '{"repos":[');
     vi.spyOn(fs, 'writeFile').mockRejectedValue(failing('EACCES'));
