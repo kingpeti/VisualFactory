@@ -6,7 +6,7 @@
 // office was away. The CLI's exit is an event too (the launcher's CubefarmExit): only that, or tmux being gone, ends it.
 
 import { BOX_ENV } from './cloud.ts';
-import { sq, tmuxAlive, tmuxAttach, tmuxKill, tmuxList, tmuxSocket, tmuxStart } from './boxScripts.ts';
+import { sq, tmuxAlive, tmuxAttach, tmuxKill, tmuxList, tmuxSocket, tmuxStart, tmuxStop } from './boxScripts.ts';
 import type { BoxApi, BoxSession } from './box.ts';
 import type { Pty } from './ptyClient.ts';
 import type { AgentCli } from '../shared/types.ts';
@@ -353,12 +353,12 @@ export async function lookAtBoxCli(api: BoxApi, rec: BoxCliRecord): Promise<BoxC
 export async function sweepStrayClis(api: BoxApi, boxId: string, keepTokens: string[]): Promise<number> {
   const keep = new Set(keepTokens.map(tmuxSocket));
   const listed = await api.run(boxId, tmuxList(), { timeoutMs: 30_000 });
-  let failed = listed.code !== 0; // both scripts end with true: only a dropped connection fails them
+  let failed = listed.code !== 0;
   const running = listed.output.split('\n').map((l) => l.trim()).filter((l) => l.startsWith('cf-'));
   let n = 0;
   for (const socket of running) {
     if (keep.has(socket)) continue;
-    const stopped = await api.run(boxId, `tmux -L ${sq(socket)} kill-server >/dev/null 2>&1; true`, { timeoutMs: 30_000 }).then(({ code }) => code === 0, () => false);
+    const stopped = await api.run(boxId, tmuxStop(socket), { timeoutMs: 30_000 }).then(({ code }) => code === 0, () => false);
     if (stopped) n++;
     else failed = true;
   }

@@ -378,6 +378,36 @@ describe('BoxMachines leftovers', () => {
     expect(account.boxes[0].status).toBe('paused');
   });
 
+  // Moved to this computer and straight back.
+  it.each([
+    ['gets a new Box when theirs is removed meanwhile', 'From abc\n+work\n', ['remove', 'create']],
+    ['gets their Box back when its work could not be saved', null, ['pause', 'resume']],
+  ])('an agent who comes back %s', async (_what, patch, ops) => {
+    const account = patch ? boxWith(patch) : prunedBox('acme/broken');
+    const provider = machines(account.api);
+    const [removal, id] = await Promise.all([provider.remove('a1b2c3d4'), provider.ensure('a1b2c3d4')]);
+    expect(removal.removed).toBe(!!patch);
+    expect(account.calls.map((call) => call.op).filter((op) => op !== 'run')).toEqual(ops);
+    expect(account.boxes).toMatchObject([{ id, status: 'running' }]);
+  });
+
+  it('saves the work of a Box that is just being paused, before it is removed', async () => {
+    const account = boxWith('From abc\n+work\n');
+    const provider = machines(account.api);
+    const [, removal] = await Promise.all([provider.pause('a1b2c3d4'), provider.remove('a1b2c3d4')]);
+    expect(removal).toMatchObject({ removed: true, patches: [expect.any(String)] });
+    expect(account.calls.map((call) => call.op).filter((op) => op !== 'run')).toEqual(['pause', 'resume', 'remove']);
+  });
+
+  it('looks for old work only once a new Box is set up', async () => {
+    const account = fakeAccount();
+    const provider = machines(account.api);
+    await Promise.all([provider.ensure('a1b2c3d4'), provider.saveWork('a1b2c3d4')]);
+    const scripts = account.calls.flatMap((call) => (call.script ? [call.script] : []));
+    expect(scripts[0]).toContain('CUBEFARM_SETUP_OK');
+    expect(scripts.length).toBeGreaterThan(1);
+  });
+
   it('is not held up by a Box that could not be paused', async () => {
     const account = fakeAccount([{ id: 'old', name: 'cubefarm-k3f9qa-a1b2c3d4', labels: boxLabels('k3f9qa', 'a1b2c3d4'), status: 'running' }]);
     const provider = machines(account.api);

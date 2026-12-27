@@ -14,6 +14,8 @@ import {
   linkedReposScript,
   prepareDeskScript,
   releaseScript,
+  tmuxList,
+  tmuxStop,
   setupMarker,
   setupScript,
   signInCheckScript,
@@ -138,16 +140,63 @@ describe('the other desk scripts', () => {
 });
 
 // Run for real, as a Box does, with a folder of this PC for the Box's home.
+// On Windows the first bash on the PATH may be WSL's, which has neither the tests' folders nor their git.
+const bash = process.platform === 'win32' ? path.resolve(execFileSync('git', ['--exec-path'], { encoding: 'utf8' }).trim(), '../../../bin/bash.exe') : 'bash';
+
+describe("a Box's stray CLIs", { timeout: 30_000 }, () => {
+  const RUNS = '';
+  const NONE = 'no server running on /tmp/tmux-1000/cf-a1';
+  const NO_SOCKET = 'error connecting to /tmp/tmux-1000/cf-a1 (No such file or directory)';
+  const DENIED = 'error connecting to /tmp/tmux-1000/cf-a1 (Permission denied)';
+  /** `answers`: what tmux says when asked about a server, each time; the last one stays. Its exit code is 1 for every complaint. */
+  const run = async (script: string, answers: string[]) => {
+    const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'tmux-'));
+    await fs.writeFile(path.join(folder, 'answers'), answers.map((answer) => `${answer}\n`).join(''));
+    const fakes = `sleep() { :; }
+tmux() {
+  [ "$3" = has-session ] || return 0
+  local answer; answer=$(head -n 1 answers)
+  [ "$(wc -l < answers)" -le 1 ] || sed -i 1d answers
+  [ -z "$answer" ] || { echo "$answer" >&2; return 1; }
+}
+`;
+    const { status, stdout } = spawnSync(bash, ['-c', fakes + script], { cwd: folder, encoding: 'utf8' });
+    await fs.rm(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    return { ok: status === 0, said: stdout.trim() };
+  };
+
+  it.each<[string, string[], boolean]>([
+    ['gone', [NONE], true],
+    ['gone, with their socket', [NO_SOCKET], true],
+    ['gone a moment later', [RUNS, RUNS, NONE], true],
+    ['still there', [RUNS], false],
+    ['out of reach', [DENIED], false],
+  ])('are stopped only when tmux says they are %s', async (_what, answers, ok) => {
+    expect(await run(tmuxStop('cf-a1'), answers)).toEqual({ ok, said: '' });
+  });
+
+  it('are listed without the servers that ended, and not at all when tmux fails', async () => {
+    const sockets = await fs.mkdtemp(path.join(os.tmpdir(), 'sockets-'));
+    for (const name of ['cf-a1', 'cf-b2', 'default']) await fs.writeFile(path.join(sockets, name), '');
+    const script = tmuxList().replace('/tmp/tmux-$(id -u)', sq(sockets.replaceAll('\\', '/'))).replace('[ -S', '[ -e');
+    try {
+      expect(await run(script, [NONE, RUNS])).toEqual({ ok: true, said: 'cf-b2' });
+      expect((await run(script, [DENIED])).ok).toBe(false);
+      expect(await run(tmuxList().replace('/tmp/tmux-$(id -u)', '/nowhere'), [DENIED])).toEqual({ ok: true, said: '' });
+    } finally {
+      await fs.rm(sockets, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('leftoversScript', { timeout: 60_000 }, () => {
-  // On Windows the first bash on the PATH may be WSL's, which has neither these folders nor this git.
-  const bash = process.platform === 'win32' ? path.resolve(execFileSync('git', ['--exec-path'], { encoding: 'utf8' }).trim(), '../../../bin/bash.exe') : 'bash';
   let env: NodeJS.ProcessEnv;
   let home: string;
   let desk: string;
   const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, env, encoding: 'utf8', stdio: 'pipe' });
   const write = (name: string, text: string | Buffer) => fs.writeFile(path.join(desk, name), text);
-  const save = () => {
-    const script = leftoversScript('acme/web').replaceAll(BOX_HOME, sq(home.replaceAll('\\', '/')).slice(1, -1));
+  const save = (fakes = '') => {
+    const script = fakes + leftoversScript('acme/web').replaceAll(BOX_HOME, sq(home.replaceAll('\\', '/')).slice(1, -1));
     const { status, stdout, stderr } = spawnSync(bash, ['-c', script], { env, encoding: 'utf8' });
     return { status, said: stdout.trim(), leftOut: stderr.split('\n').filter((line) => line.startsWith('LEFT_OUT')) };
   };
@@ -315,7 +364,17 @@ describe('leftoversScript', { timeout: 60_000 }, () => {
     await fs.mkdir(path.join(home, 'broken', 'work'), { recursive: true });
     await fs.mkdir(path.join(home, 'file'));
     await fs.writeFile(path.join(home, 'file', 'work'), '');
-    for (const folder of ['broken', 'nowhere', 'file']) expect(list(path.join(home, folder)).status).not.toBe(0);
+    await fs.mkdir(path.join(home, 'lost'));
+    await fs.symlink(path.join(home, 'gone'), path.join(home, 'lost', 'work'), 'junction'); // there, but it can't be looked at
+    for (const folder of ['broken', 'nowhere', 'file', 'lost']) expect(list(path.join(home, folder)).status).not.toBe(0);
+  });
+
+  it('says neither when the desk cannot be read or is not there, but a file in its place has nothing to save', async () => {
+    expect(save('ls() { return 2; }; ')).toMatchObject({ status: 1, said: '' });
+    await fs.rm(desk, { recursive: true, maxRetries: 5, retryDelay: 200 });
+    expect(save()).toMatchObject({ status: 1, said: '' });
+    await fs.writeFile(desk, 'a backup');
+    expect(save()).toMatchObject({ status: 0, said: 'NONE' });
   });
 
   it.each([

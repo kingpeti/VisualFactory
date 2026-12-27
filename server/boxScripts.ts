@@ -202,6 +202,9 @@ export function sweepScript(fullName: string, keep: string[]): string {
   ].join('\n');
 }
 
+/** Leaves with `otherwise` when the current folder has no `name`. A folder that can't be read is a failure: `[ -e ]` would say there is none. */
+const orLeave = (name: string, otherwise: string) => `NAMES=$(ls -1A) || exit 1; [[ $'\\n'"$NAMES"$'\\n' == *$'\\n'${name}$'\\n'* ]] || { ${otherwise}; }`;
+
 /** A new file over this (25 MB) stays out of a cloud machine's leftovers: a build result or a download. */
 const NEW_FILE_MAX_BYTES = 25 * 1024 * 1024;
 
@@ -215,8 +218,9 @@ export function leftoversScript(fullName: string): string {
   // As a desk on this PC is saved (workspace.ts): the real bytes and the prefixes a plain `git apply` expects, whatever git is set to there.
   const format = '--binary --no-ext-diff --no-textconv --no-color --src-prefix=a/ --dst-prefix=b/';
   return [
-    `cd ${sq(boxDeskDir(fullName))} 2>/dev/null || { echo NONE; exit 0; }`,
-    'if [ ! -e .git ] && [ ! -L .git ]; then echo NONE; exit 0; fi',
+    `[ -f ${sq(boxDeskDir(fullName))} ] && { echo NONE; exit 0; }`, // a file beside the desks, such as a backup of one
+    `cd ${sq(boxDeskDir(fullName))} || exit 1`, // worktreesScript just listed it
+    orLeave('.git', 'echo NONE; exit 0'),
     'set -eo pipefail',
     'git rev-parse --git-dir >/dev/null', // git can't read the desk: that is not the same as nothing to save
     `T=; X=; trap 'rm -rf "$T" "$X"' EXIT`,
@@ -249,8 +253,7 @@ export function leftoversScript(fullName: string): string {
 
 /** The repos the Box has worktrees for (owner/repo); none without the folder. Fails when it can't be listed: its desks are saved by this list. */
 export function worktreesScript(): string {
-  const work = sq(`${BOX_HOME}/work`);
-  return `cd ${sq(BOX_HOME)} || exit 1; [ -e ${work} ] || exit 0; set -o pipefail; ls -1 ${work}/ | sed 's#__#/#'`;
+  return `cd ${sq(BOX_HOME)} || exit 1; ${orLeave('work', 'exit 0')}; set -o pipefail; ls -1 ${sq(`${BOX_HOME}/work`)}/ | sed 's#__#/#'`;
 }
 
 /** Start a session's CLI in its own tmux server and attach to it (the launcher reads the command line from a file). */
@@ -262,8 +265,14 @@ export function tmuxStart(token: string, cols: number, rows: number): string {
 export const tmuxAttach = (token: string) => `exec tmux -L ${tmuxSocket(token)} attach -t main`;
 export const tmuxAlive = (token: string) => `tmux -L ${tmuxSocket(token)} has-session -t main 2>/dev/null && echo ALIVE || echo GONE`;
 export const tmuxKill = (token: string) => `tmux -L ${tmuxSocket(token)} kill-server >/dev/null 2>&1; rm -rf ${sq(boxSessionDir(token))}; true`;
-/** The office's tmux servers still running in the Box, by socket name. */
-export const tmuxList = () => `for s in /tmp/tmux-$(id -u)/cf-*; do [ -S "$s" ] && tmux -L "$(basename "$s")" has-session 2>/dev/null && basename "$s"; done; true`;
+/** `server NAME` ends with 0 when that tmux server runs, 1 when there is none, 2 when tmux can't say (its own exit code is 1 for that too). */
+const TMUX_SERVER = `server() { local said; said=$(LC_ALL=C tmux -L "$1" has-session 2>&1) && return 0; case "$said" in *'no server running'*|*'error connecting to '*'(No such file or directory)'*) return 1;; esac; return 2; }`;
+/** The office's tmux servers still running in the Box, by socket name. Fails when tmux can't say. */
+export const tmuxList = () =>
+  `${TMUX_SERVER}; for s in /tmp/tmux-$(id -u)/cf-*; do [ -S "$s" ] || continue; server "$(basename "$s")"; case $? in 0) basename "$s";; 1) ;; *) exit 1;; esac; done; true`;
+/** Stop one of them. Fails unless tmux says it is gone. */
+export const tmuxStop = (socket: string) =>
+  `${TMUX_SERVER}; tmux -L ${sq(socket)} kill-server >/dev/null 2>&1; for n in 1 2 3 4 5; do server ${sq(socket)}; [ $? = 1 ] && exit 0; sleep 1; done; exit 1`;
 
 // ---------- signing a CLI in (its own login, kept in the Box user's home) ----------
 
