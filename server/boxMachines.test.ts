@@ -65,7 +65,7 @@ function fakeAccount(boxes: BoxInfo[] = [], answer: (script: string) => { code: 
   return { api, calls, files, boxes };
 }
 
-function machines(api: BoxApi, states: [string, CloudMachineState][] = []) {
+function machines(api: BoxApi | null, states: [string, CloudMachineState][] = []) {
   const m: BoxMachines = new BoxMachines({
     api: () => api,
     office: () => 'k3f9qa',
@@ -286,6 +286,9 @@ describe('BoxMachines leftovers', () => {
     expect(problem).toBe('Upstash is down');
     const { api } = prunedBox();
     expect(await machines({ ...api, get: () => Promise.reject(new Error('no answer')) }).saveWork('a1b2c3d4')).toEqual({ patches: [], problem: 'no answer' });
+    // Without the key nobody can tell, which isn't the same as a machine that was never made.
+    expect(await machines(null).saveWork('a1b2c3d4')).toEqual({ patches: [], problem: expect.stringContaining('Upstash Box API key') });
+    expect(await machines(api).saveWork('ffffffff')).toEqual({ patches: [], problem: null });
   });
 
   // A dropped connection is no error of the call: the command ends with -1 and whatever it said until then.

@@ -425,6 +425,7 @@ describe('the work in the copy', { timeout: 20_000 }, () => {
     const patch = path.join('leftovers', 'demo-co__pixel-todo', 'work.patch');
     vi.spyOn(internals.boxMachines, 'saveWork').mockImplementation(async (machine) => {
       steps.push(`save ${machine}`);
+      if (stopped) linus.status = 'stopped';
       return steps.length === 1 ? { patches: [], problem: 'the connection dropped' } : { patches: [patch], problem: null };
     });
     vi.spyOn(internals.boxMachines, 'prepareDesk').mockImplementation(async () => {
@@ -432,6 +433,7 @@ describe('the work in the copy', { timeout: 20_000 }, () => {
       return '/desk';
     });
     vi.spyOn(internals.boxMachines, 'installDeps').mockResolvedValue('none');
+    let stopped = false;
     const nextTask = () => {
       Object.assign(linus, { status: 'preparing', task: 'issue', issueNumber: 9 });
       return internals.prepare(linus, repos.find(({ id }) => id === linus.repoId), {}, 'swarm/issue-9-linus');
@@ -443,6 +445,12 @@ describe('the work in the copy', { timeout: 20_000 }, () => {
     expect(phone()).toContainEqual(`🧳 Work in Linus's cloud machine that was on no GitHub branch is saved in ${path.dirname(patch)}.`);
     await nextTask();
     expect(steps).toEqual(['save 11005000', 'save 11005000', 'new desk', 'new desk']);
+
+    // Stopped while it was being saved: nobody is waiting for the desk any more.
+    Object.assign(linus, { saveFirst: true });
+    stopped = true;
+    expect(await nextTask()).toBeNull();
+    expect(steps.slice(4)).toEqual(['save 11005000']);
   });
 
   it.each<[string, () => Promise<string[]>, string]>([

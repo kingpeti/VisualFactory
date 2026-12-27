@@ -262,10 +262,11 @@ export class BoxMachines implements MachineProvider {
     const patches: string[] = [];
     let problem: string | null = null;
     try {
+      const api = this.api(); // without the key a machine that is there looks like none
       const id = await this.boxId(machine);
-      const info = id && (await this.api().get(id));
+      const info = id && (await api.get(id));
       if (id && info) {
-        if (info.status === 'paused') await this.api().resume(id);
+        if (info.status === 'paused') await api.resume(id);
         await this.saveDesks(id, machine, patches);
       }
     } catch (err) {
@@ -281,14 +282,21 @@ export class BoxMachines implements MachineProvider {
     if (listed.code !== 0) throw new Error(`could not list its desks (exit code ${listed.code})`); // -1: the connection dropped
     const repos = listed.output.split('\n').map((l) => l.trim()).filter((l) => /^[\w.-]+\/[\w.-]+$/.test(l));
     for (const fullName of repos) {
-      const r = await api.run(id, leftoversScript(fullName));
-      const answer = /^(SAVED|NONE)\s*$/m.exec(r.output)?.[1];
-      if (r.code !== 0 || !answer) throw new Error(`could not look for unpushed work in ${fullName} (exit code ${r.code})`);
-      if (answer === 'NONE') continue;
-      const data = await api.read(id, BOX_LEFTOVERS, { base64: true });
-      if (!data) throw new Error(`could not read the unpushed work of ${fullName}`);
-      patches.push(await this.saveLeftovers(fullName, machine, Buffer.from(data, 'base64')));
+      const work = await this.unpushedWork(id, fullName);
+      if (work) patches.push(await this.saveLeftovers(fullName, machine, work));
     }
+  }
+
+  /** One worktree's unpushed work as a patch; null when there is none. */
+  private async unpushedWork(id: string, fullName: string): Promise<Buffer | null> {
+    const api = this.api();
+    const r = await api.run(id, leftoversScript(fullName));
+    const answer = /^(SAVED|NONE)\s*$/m.exec(r.output)?.[1];
+    if (r.code !== 0 || !answer) throw new Error(`could not look for unpushed work in ${fullName} (exit code ${r.code})`);
+    if (answer === 'NONE') return null;
+    const data = await api.read(id, BOX_LEFTOVERS, { base64: true });
+    if (!data) throw new Error(`could not read the unpushed work of ${fullName}`);
+    return Buffer.from(data, 'base64');
   }
 
   async list(): Promise<string[]> {

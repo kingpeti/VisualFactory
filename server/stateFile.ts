@@ -121,31 +121,38 @@ export async function loadStateFile(file: string, take: Take): Promise<StateLoad
 /** The start without a usable state file: it is damaged, or gone (null). */
 async function loadCopy(file: string, state: Damaged | null, take: Take): Promise<StateLoad> {
   const copy = stateCopyFile(file);
-  const refusal = (why: string, wayOn: string) =>
-    new StateFileError(`The office did not start: its saved state is ${state ? `damaged (${state.problem})` : 'gone'}, and ${why}.\n  ${file}\nNothing was changed. ${wayOn}`);
   const saved = await read(copy, take).catch((error) => {
-    throw refusal(`its copy ${copy} could not be read (${codeOf(error)})`, 'The copy may be whole: close what holds it, then start the office again.');
+    throw refusal(file, state, `its copy ${copy} could not be read (${codeOf(error)})`, 'The copy may be whole: close what holds it, then start the office again.');
   });
-  if (saved?.problem === null) {
-    const copyAt = (await fs.stat(copy)).mtimeMs;
-    if (!state) return { from: 'copy', copyAt, damaged: null };
-    const aside = await setAside(file, state.bytes).catch((error) => {
-      throw refusal(`it could not be copied aside first (${codeOf(error)})`, 'Its copy is whole: once the office can write to this folder it starts from that.');
-    });
-    return { from: 'copy', copyAt, damaged: { problem: state.problem, aside } };
-  }
+  if (saved?.problem === null) return recovery(file, state);
   if (state) {
     const copyToo = saved ? `so is its copy ${copy} (${saved.problem})` : 'there is no copy of an earlier one';
-    throw refusal(copyToo, 'Repair the file, or move it away to start a new, empty office.');
+    throw refusal(file, state, copyToo, 'Repair the file, or move it away to start a new, empty office.');
   }
-  if (saved) {
-    // The manager moved the damaged file away, as told. The new office's next start replaces the copy.
-    const aside = await setAside(copy, saved.bytes).catch((error) => {
-      throw refusal(`its damaged copy ${copy} could not be kept under another name (${codeOf(error)})`, 'Move the copy away to start a new, empty office.');
-    });
-    console.warn(`no saved state at ${file}, and its copy is damaged (${saved.problem}): starting a new office. The copy is kept as ${aside}`);
-  }
+  if (saved) await keepDamagedCopy(file, saved);
   return { from: 'new' };
+}
+
+const refusal = (file: string, state: Damaged | null, why: string, wayOn: string) =>
+  new StateFileError(`The office did not start: its saved state is ${state ? `damaged (${state.problem})` : 'gone'}, and ${why}.\n  ${file}\nNothing was changed. ${wayOn}`);
+
+/** The start from the copy, which `take` has. */
+async function recovery(file: string, state: Damaged | null): Promise<StateLoad> {
+  const copyAt = (await fs.stat(stateCopyFile(file))).mtimeMs;
+  if (!state) return { from: 'copy', copyAt, damaged: null };
+  const aside = await setAside(file, state.bytes).catch((error) => {
+    throw refusal(file, state, `it could not be copied aside first (${codeOf(error)})`, 'Its copy is whole: once the office can write to this folder it starts from that.');
+  });
+  return { from: 'copy', copyAt, damaged: { problem: state.problem, aside } };
+}
+
+/** The manager moved the damaged file away, as told. The new office's next start replaces the copy. */
+async function keepDamagedCopy(file: string, saved: Damaged) {
+  const copy = stateCopyFile(file);
+  const aside = await setAside(copy, saved.bytes).catch((error) => {
+    throw refusal(file, null, `its damaged copy ${copy} could not be kept under another name (${codeOf(error)})`, 'Move the copy away to start a new, empty office.');
+  });
+  console.warn(`no saved state at ${file}, and its copy is damaged (${saved.problem}): starting a new office. The copy is kept as ${aside}`);
 }
 
 /** Makes this text the copy. For once the office has started on it: until then the last copy is the one that works. */

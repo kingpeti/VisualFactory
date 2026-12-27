@@ -3308,8 +3308,8 @@ export class Swarm {
         const cwd = await setUpDesk(rt?.terminal, {
           release: () => this.releaseDesk(a, repo),
           prepare: async () => {
+            if (a.host === 'box' && a.saveFirst && this.underWay(a, run)) await this.saveOldWork(a);
             if (!this.underWay(a, run)) throw new Error('let go'); // and maybe moved: their machine is another one by now
-            if (a.host === 'box' && a.saveFirst) await this.saveOldWork(a);
             return this.machinesFor(a).prepareDesk(this.machineOf(a), repo.fullName, { defaultBranch: repo.defaultBranch, pr: base.pr }, branch, note);
           },
         });
