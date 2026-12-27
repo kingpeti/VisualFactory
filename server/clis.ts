@@ -787,8 +787,8 @@ const NO_ANSWER = JSON.stringify("Office rule: the office didn't answer, so this
 /**
  * Codex's hook program: passes what Codex tells a hook on to the office, and a refusal of a tool call or prompt back. Codex takes
  * {} for a yes and fails a hook that says "allow". Without an answer (the terminal keeper gives {} for a call it held too
- * long for an office that is away) only what the rules might refuse is refused: guarded commands, every line with git, gh,
- * env, exec or sudo in it, MCP calls, a patch in a shell line, and one that leaves the folder it runs in or goes through a link. Agents work on through a
+ * long for an office that is away) only what the rules might refuse is refused: guarded commands, every line that names
+ * git or gh or runs env, exec or sudo, MCP calls, a patch in a shell line, and one that leaves the folder it runs in or goes through a link. Agents work on through a
  * restart with the rest.
  * It always exits with 0: Codex ignores a refusal that comes with another code. What it prints is ASCII, since Windows
  * PowerShell runs it and may read other characters wrong.
