@@ -198,44 +198,41 @@ export function tidyPaths(cwd: string, text: string): string {
   return out;
 }
 
-export function describeTool(cwd: string, name: string, input: Record<string, unknown>): string {
-  switch (name) {
-    case 'Bash':
-    case 'PowerShell':
-    case 'shell': // OpenCode's, as are write and edit
-      return `$ ${clip(tidyPaths(cwd, String(input.command ?? '')).split('\n')[0], 220)}`;
-    case 'Read':
-      return `Read ${rel(cwd, input.file_path)}`;
-    case 'Write':
-      return `Write ${rel(cwd, input.file_path)}`;
-    case 'write':
-      return `Write ${rel(cwd, input.path)}`;
-    case 'Edit':
-    case 'MultiEdit':
-      return `Edit ${rel(cwd, input.file_path)}`;
-    case 'edit':
-      return `Edit ${rel(cwd, input.path)}`;
-    case 'Glob':
-      return `Glob ${input.pattern}`;
-    case 'Grep':
-      return `Grep "${clip(String(input.pattern ?? ''), 80)}"`;
-    case 'WebFetch':
-      return `Fetch ${input.url}`;
-    case 'WebSearch':
-      return `Search "${input.query}"`;
-    case 'Task':
-    case 'Agent':
-      return `Subagent: ${input.description ?? ''}`;
-    case 'TodoWrite':
-      return 'Update todo list';
-    case 'ToolSearch':
-      return `Load tools ${String(input.query ?? '').replace(/^select:/, '')}`;
-    case 'apply_patch': {
-      // Codex's file edits: "*** Add File: a.ts", "*** Update File: b.ts", "*** Delete File: c.ts"
-      const files = [...String(input.command ?? '').matchAll(/^\*\*\* (Add|Update|Delete) File: (.+)$/gm)].map((m) => `${m[1] === 'Update' ? '' : `${m[1].toLowerCase()} `}${rel(cwd, m[2].trim())}`);
-      return `Edit ${clip(files.join(', ') || 'files', 200)}`;
-    }
-  }
+type ToolInput = Record<string, unknown>;
+
+const shellLine = (cwd: string, input: ToolInput) => `$ ${clip(tidyPaths(cwd, String(input.command ?? '')).split('\n')[0], 220)}`;
+
+/** Codex's file edits: "*** Add File: a.ts", "*** Update File: b.ts", "*** Delete File: c.ts" */
+function patchLine(cwd: string, input: ToolInput): string {
+  const files = [...String(input.command ?? '').matchAll(/^\*\*\* (Add|Update|Delete) File: (.+)$/gm)].map((m) => `${m[1] === 'Update' ? '' : `${m[1].toLowerCase()} `}${rel(cwd, m[2].trim())}`);
+  return `Edit ${clip(files.join(', ') || 'files', 200)}`;
+}
+
+/** The log line of each tool a CLI has of its own. */
+const TOOL_LINES = new Map<string, (cwd: string, input: ToolInput) => string>([
+  ['Bash', shellLine],
+  ['PowerShell', shellLine],
+  ['shell', shellLine], // OpenCode's, as are write and edit
+  ['Read', (cwd, input) => `Read ${rel(cwd, input.file_path)}`],
+  ['Write', (cwd, input) => `Write ${rel(cwd, input.file_path)}`],
+  ['write', (cwd, input) => `Write ${rel(cwd, input.path)}`],
+  ['Edit', (cwd, input) => `Edit ${rel(cwd, input.file_path)}`],
+  ['MultiEdit', (cwd, input) => `Edit ${rel(cwd, input.file_path)}`],
+  ['edit', (cwd, input) => `Edit ${rel(cwd, input.path)}`],
+  ['Glob', (_cwd, input) => `Glob ${input.pattern}`],
+  ['Grep', (_cwd, input) => `Grep "${clip(String(input.pattern ?? ''), 80)}"`],
+  ['WebFetch', (_cwd, input) => `Fetch ${input.url}`],
+  ['WebSearch', (_cwd, input) => `Search "${input.query}"`],
+  ['Task', (_cwd, input) => `Subagent: ${input.description ?? ''}`],
+  ['Agent', (_cwd, input) => `Subagent: ${input.description ?? ''}`],
+  ['TodoWrite', () => 'Update todo list'],
+  ['ToolSearch', (_cwd, input) => `Load tools ${String(input.query ?? '').replace(/^select:/, '')}`],
+  ['apply_patch', patchLine],
+]);
+
+export function describeTool(cwd: string, name: string, input: ToolInput): string {
+  const line = TOOL_LINES.get(name);
+  if (line) return line(cwd, input);
   if (name.startsWith('mcp__playwright__')) {
     const action = name.replace('mcp__playwright__browser_', '').replace('mcp__playwright__', '');
     const detail = input.url ?? input.element ?? input.text ?? '';
