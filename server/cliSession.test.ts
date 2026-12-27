@@ -10,7 +10,7 @@ import { claudeRuleSettings, opencodeCeoPermissions } from './cliRules.ts';
 import type { BoxApi, BoxSessionOptions } from './box.ts';
 import { boxHooksReady, type BoxCliRecord } from './boxCli.ts';
 import { gitGuardMark } from './gitGuard.ts';
-import { handleHook, reconnectBoxClis, reconnectClis, setOfficeUrl, startBoxSignIn, startCliSession } from './cliRunner.ts';
+import { handleHook, hooksReady, reconnectBoxClis, reconnectClis, setOfficeUrl, startBoxSignIn, startCliSession } from './cliRunner.ts';
 import { bundledClaude, CODEX_HOOK_SOURCE, OPENCODE_PLUGIN_FILES } from './clis.ts';
 import { HOME_DIR } from './config.ts';
 import { sessionRules } from './officeRules.ts';
@@ -863,7 +863,7 @@ describe('an OpenCode agent in a terminal', () => {
     await later(55_000);
     expect(cb.finished).not.toHaveBeenCalled();
     await later(5500);
-    expect(cb.finished).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ok: false, errors: [expect.stringContaining("dropped the office's plugin")] }));
+    expect(cb.finished).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ok: false, errors: [expect.stringContaining("left without the office's plugin")] }));
     expect(keeper.killed).toBe(1);
   });
 
@@ -877,10 +877,25 @@ describe('an OpenCode agent in a terminal', () => {
     const cb = callbacks();
     start(again, cb, { cli: 'opencode', prompt: '', reattach: true, keepAlive: true });
     expect(keeper.adoptedMeta).toMatchObject({ gone: true }); // for an office that is restarted once more
+    await later(120_000); // cloud agents and desks come first, and no report comes in until then
+    expect(cb.finished).not.toHaveBeenCalled();
+    hooksReady();
     await later(55_000);
     expect(cb.finished).not.toHaveBeenCalled();
     await later(5500);
-    expect(cb.finished).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ok: false, errors: [expect.stringContaining("dropped the office's plugin")] }));
+    expect(cb.finished).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ok: false, errors: [expect.stringContaining("left without the office's plugin")] }));
+  });
+
+  it('ends when the office was restarted while it started, and the plugin never came', async () => {
+    const { later } = await open();
+    keeper.kept = [keptCli({ ...keeper.started[0].meta, token: 'kept' })];
+    const again = new AgentTerminal();
+    await reconnectClis(() => again);
+    const cb = callbacks();
+    start(again, cb, { cli: 'opencode', prompt: '', reattach: true, keepAlive: true });
+    hooksReady();
+    await later(60_500);
+    expect(cb.finished).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ok: false, errors: [expect.stringContaining("left without the office's plugin")] }));
   });
 
   it('goes on when the plugin came back while no office was there to hear it', async () => {
@@ -892,6 +907,7 @@ describe('an OpenCode agent in a terminal', () => {
     await reconnectClis(() => again);
     const cb = callbacks();
     const handle = start(again, cb, { cli: 'opencode', prompt: '', reattach: true, keepAlive: true });
+    hooksReady();
     await later(5000);
     expect(handleHook('kept', { hook_event_name: 'Ready' })).toEqual({ heard: true }); // told again
     expect(keeper.adoptedMeta).toMatchObject({ gone: false });

@@ -203,7 +203,7 @@ interface LiveCli {
   /** The office session driving it; null while it waits at its prompt. */
   session: { hook(b: Record<string, unknown>): Record<string, unknown>; exited(code: number): void; unplugged?(): void } | null;
   idleTimer?: NodeJS.Timeout;
-  /** OpenCode took the office's plugin down, and hasn't set it up again yet: it's stopped if that takes too long. */
+  /** OpenCode hasn't set the office's plugin up yet, or took it down: it's stopped if that takes too long. */
   gone?: boolean;
   goneTimer?: NodeJS.Timeout;
   /** It was at work when the office closed, and no session follows it again yet: still saved as busy. */
@@ -286,21 +286,21 @@ interface CliMeta {
 const metaOf = (live: LiveCli): CliMeta => ({ agentId: live.agentId, cli: live.cli, token: live.token, dir: live.dir, resumeId: live.resumeId, opening: live.opening, busy: !!live.session || !!live.unfollowed, rules: live.rules, guard: live.guard, refused: live.refused, gone: live.gone });
 const remember = (l: LiveCli) => l.proc?.setMeta(metaOf(l));
 
+/** Without the office's plugin OpenCode does nothing more, and tells nobody: it's stopped if the plugin stays away. */
+function waitForPlugin(live: LiveCli) {
+  clearTimeout(live.goneTimer);
+  if (live.gone) live.goneTimer = setTimeout(() => (live.session ? live.session.unplugged?.() : void endLive(live)), GONE_MS);
+}
+
 /** A CLI is running in its terminal: its output, its hooks, the terminal's size and (`takesKeys`) what is typed there are connected. */
 function wire(live: LiveCli, office?: OfficeTools, takesKeys = true) {
   const pty = live.proc!;
   lives.set(live.term, live);
-  // Without the office's plugin OpenCode does nothing more, and tells nobody.
-  const waitForPlugin = () => {
-    clearTimeout(live.goneTimer);
-    if (live.gone) live.goneTimer = setTimeout(() => (live.session ? live.session.unplugged?.() : void endLive(live)), GONE_MS);
-  };
-  waitForPlugin(); // it may have gone before the office was restarted, and tells if it's back
   const hook = (body: Record<string, unknown>) => {
     if (body.hook_event_name === 'Ready' || body.hook_event_name === 'Gone') {
       live.gone = body.hook_event_name === 'Gone';
       remember(live);
-      waitForPlugin();
+      waitForPlugin(live);
       live.session?.hook(body);
       return { heard: true }; // or the plugin tells it again
     }
@@ -500,6 +500,8 @@ export function startBoxSignIn(o: { api: BoxApi; boxId: string; cli: 'claude' | 
 export function hooksReady() {
   keeperHooksReady();
   boxHooksReady();
+  // A plugin that was gone before the restart may be back by now: only from here on can it tell.
+  for (const live of lives.values()) waitForPlugin(live);
 }
 
 /**
@@ -964,7 +966,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
   };
 
   const noPlugin = `${label} runs without the office's plugin, so the office can't check what it does. It did nothing, and was stopped. A \`plugin.use\` policy in your OpenCode config, or your organization's, may keep the plugin out.`;
-  const unplugged = () => finish({ ok: false, text: lastText, errors: [`${label} dropped the office's plugin while it worked, so it could do nothing more and was stopped. A change in your OpenCode config, or your organization's, may have done that.`] });
+  const unplugged = () => finish({ ok: false, text: lastText, errors: [`${label} was left without the office's plugin, so it could do nothing more and was stopped. A change in your OpenCode config, or your organization's, may have done that.`] });
   /** A CEO whose OpenCode may still be waiting for a model: what is typed there is lost when it never takes the task. */
   const untaken = () => cli === 'opencode' && opts.role === 'ceo' && !kept;
 
@@ -1145,7 +1147,7 @@ export function startCliSession(opts: SessionOptions, callbacks: SessionCallback
   const header = `── ${label}${opts.label ? ` · ${opts.label}` : ''}${box ? ' · ☁ cloud machine' : ''} ──`;
   term.note(header);
   const resumeId = cli === 'codex' ? (opts.resumeSessionId ?? null) : sessionId;
-  const launching: LiveCli = { agentId: opts.agentId ?? '', cli, term, proc: null, token, dir, resumeId, opening: prompt.trim().slice(0, 40), statusLine, shots: new Set(), session: { hook, exited, unplugged }, rules, guard: launchMark(cli, inBox, rules), ...(box ? { box: { api: box.api, boxId: box.boxId } } : {}) };
+  const launching: LiveCli = { agentId: opts.agentId ?? '', cli, term, proc: null, token, dir, resumeId, opening: prompt.trim().slice(0, 40), statusLine, shots: new Set(), session: { hook, exited, unplugged }, rules, guard: launchMark(cli, inBox, rules), gone: cli === 'opencode', ...(box ? { box: { api: box.api, boxId: box.boxId } } : {}) };
 
   // Starting up: answer the folder-trust question for the office's own worktrees (the answer that trusts it), and say
   // so when a CLI is waiting on something only the manager can do (signing in). Each --add-dir folder can add one more
