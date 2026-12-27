@@ -9,6 +9,7 @@ const agent = (over: Partial<ReconcileAgent> = {}): ReconcileAgent => ({
   deskExists: true,
   cliAlive: false,
   resumable: true,
+  recovered: false,
   ...over,
 });
 
@@ -60,6 +61,34 @@ describe('reconcileStep', () => {
     expect(reconcileStep(agent({ status: 'stopped' }))).toBe('keep');
     expect(reconcileStep(agent({ status: 'error', deskExists: false }))).toBe('requeue');
     expect(reconcileStep(agent({ status: 'stopped', deskExists: false }))).toBe('requeue');
+  });
+});
+
+// The office started from an older copy of its state: a task in it may be done, or its agent on another one by now.
+describe('reconcileStep after a recovery', () => {
+  const recovered = (over: Partial<ReconcileAgent> = {}) => reconcileStep(agent({ recovered: true, ...over }));
+
+  it('follows a CLI at work on the task, and resumes nobody', () => {
+    expect(recovered({ cliAlive: true })).toBe('reattach');
+    expect(recovered({ cliAlive: true, deskExists: false })).toBe('requeue');
+    expect(recovered()).toBe('requeue');
+    expect(recovered({ status: 'preparing' })).toBe('requeue');
+  });
+
+  it('takes the work from everyone who was not at it, whatever their desk or CLI', () => {
+    for (const status of ['stopped', 'error', 'done', 'idle']) {
+      for (const deskExists of [true, false]) {
+        for (const cliAlive of [true, false]) expect(recovered({ status, deskExists, cliAlive })).toBe('requeue');
+      }
+    }
+  });
+
+  it('clears finished work and leaves the CEO and agents without a task alone, as ever', () => {
+    expect(recovered({ work: 'merged' })).toBe('clear');
+    expect(recovered({ work: 'closed', status: 'done' })).toBe('clear');
+    expect(recovered({ work: 'unknown' })).toBe('requeue');
+    expect(recovered({ role: 'ceo' })).toBe('none');
+    expect(recovered({ task: null })).toBe('none');
   });
 });
 

@@ -20,9 +20,14 @@ export interface KeptCli {
   resumeId: string | null;
 }
 
-/** The office follows a CLI that kept working through the restart only when it is on the agent's current task. */
-export function followKeptCli(a: RestartAgent, cli: KeptCli | undefined): boolean {
+/**
+ * The office follows a CLI that kept working through the restart only when it is on the agent's current task. recovered:
+ * the agent comes from an older copy of the state (stateFile.ts), so the CLI has to be known to be in their conversation,
+ * and on an issue: every pull request in the copy goes back to QA.
+ */
+export function followKeptCli(a: RestartAgent, cli: KeptCli | undefined, recovered = false): boolean {
   if (!cli?.busy || a.status === 'preparing') return false;
+  if (recovered) return a.task === 'issue' && !!cli.resumeId && cli.resumeId === a.sessionId;
   return !(a.sessionId && cli.resumeId && cli.resumeId !== a.sessionId);
 }
 

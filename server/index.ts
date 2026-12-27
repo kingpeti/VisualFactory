@@ -68,6 +68,7 @@ import { PresenceHub } from './presence.ts';
 import { boundaryTrust, createBoundary, type BoundaryTrust } from './requestBoundary.ts';
 import { debugLog } from './log.ts';
 import { claimOffice } from './officeLock.ts';
+import { StateFileError } from './stateFile.ts';
 import { HttpError, Swarm } from './swarm.ts';
 
 // One office per SWARM_HOME, claimed before anything touches the home (a test importing this file would claim its own per-file home).
@@ -84,7 +85,13 @@ const swarm = new Swarm(DEMO ? createDemoBackend(DEMO_SCALE) : realBackend);
 const presence = new PresenceHub({ demo: DEMO });
 // Sessions the office picks back up while it starts need the address their CLIs call back on before it listens.
 if (PORT) setOfficeUrl(`http://${localAddress(HOST)}:${PORT}`);
-await swarm.init();
+try {
+  await swarm.init();
+} catch (error) {
+  if (!(error instanceof StateFileError)) throw error;
+  console.error(error.message);
+  process.exit(1); // nothing can have saved: the routes, signals and the launcher's shutdown are wired up below
+}
 
 const app = express();
 // The request boundary (server/requestBoundary.ts) goes first, before the gateway, the agents' callbacks and any body

@@ -25,6 +25,8 @@ export interface ReconcileAgent {
   cliAlive: boolean;
   /** Their session may be resumed (restartRecovery.ts resumesAfterRestart). */
   resumable: boolean;
+  /** The office started from an older copy of its state (stateFile.ts), so their task may be done, or another by now. */
+  recovered: boolean;
 }
 
 /**
@@ -38,13 +40,14 @@ export function reconcileStep(a: ReconcileAgent): ReconcileStep {
   if (a.role === 'ceo' || !a.task) return 'none';
   if (a.work === 'closed' || a.work === 'merged') return 'clear';
   if (a.status !== 'preparing' && a.status !== 'working') {
+    if (a.recovered) return 'requeue'; // their desk may hold a later task, and a message would resume the old one there
     // Done (waiting on QA) keeps its card: a fix sets up a desk of its own. A failed or stopped one whose desk is gone
     // could only be picked up again from scratch.
     return a.deskExists || a.status === 'done' || a.status === 'idle' ? 'keep' : 'requeue';
   }
   if (!a.deskExists) return 'requeue';
   if (a.cliAlive) return 'reattach';
-  return a.resumable ? 'resume' : 'requeue';
+  return a.resumable && !a.recovered ? 'resume' : 'requeue';
 }
 
 /**

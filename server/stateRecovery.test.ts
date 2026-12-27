@@ -1,0 +1,426 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Backend } from './backend.ts';
+import type { CeoJob } from './ceo.ts';
+import { HOME_DIR, STATE_FILE } from './config.ts';
+import { createDemoBackend } from './demo.ts';
+import { ADA_ID, ADA_SESSION, heldPull, PIXEL_TODO, RESTARTED_AT, savedOffice, WEATHER_API, type SavedOffice, type SavedRow } from './savedOffice.samples.ts';
+import { stateCopyFile, StateFileError } from './stateFile.ts';
+import { Swarm } from './swarm.ts';
+
+// An office whose state file is damaged (#118): it starts from the copy of its last start, drops the work that copy
+// names, which may be done by now, and saves nothing before that. stateFile.test.ts has which file it starts from,
+// reconcile.test.ts what becomes of one agent.
+
+const COPY = stateCopyFile(STATE_FILE);
+const DAMAGED = JSON.stringify(savedOffice()).slice(0, 4000);
+const ADA_DESK = '/demo/machines/0ada0000/work/demo-co/pixel-todo';
+/** Ada in a session on issue #1. */
+const BUILDING = { status: 'working', task: 'issue', issueNumber: 1, issueTitle: 'Add dark mode toggle', branch: 'swarm/issue-1-ada', endedAt: null };
+const NOTHING_TO_DO = { status: 'idle', task: null, issueNumber: null, branch: null, prNumber: null, lastError: null };
+
+const CHAT: CeoJob = { kind: 'chat', text: 'File an issue for each page.', at: RESTARTED_AT - 1 };
+const PLAN: CeoJob = { kind: 'plan', repoId: PIXEL_TODO, at: RESTARTED_AT - 1 };
+const REVIEW: CeoJob = { kind: 'review', at: RESTARTED_AT - 1 };
+const ONBOARD: CeoJob = { kind: 'onboard', repoId: WEATHER_API, at: RESTARTED_AT - 1 };
+const TRIAGE: CeoJob = { kind: 'triage', repoId: PIXEL_TODO, prNumber: 7, at: RESTARTED_AT - 1 };
+
+interface Internals {
+  schedule(): void;
+  saveTerminals(all: boolean): Promise<void>;
+  sweepMachines(): Promise<void>;
+  beginTask(agent: { name: string }, job: { task: string; issueNumber?: number; prNumber?: number }): unknown;
+  runCeoJob(agent: unknown, job: CeoJob): Promise<void>;
+  readyIssues(repo: { id: string }): { issue: { number: number } }[];
+  boxMachines: { list(): Promise<string[]>; sweepStrays(machine: string, keep: string[]): Promise<number>; pause(machine: string): Promise<void> };
+}
+
+let offices: Swarm[] = [];
+let warnings: string[];
+
+/** How often an answer was waited for that never comes. */
+let waitedFor = 0;
+const never = () => {
+  waitedFor++;
+  return new Promise<never>(() => undefined);
+};
+const failing = (code: string) => Object.assign(new Error(`${code}: made up`), { code });
+const readState = () => fs.readFile(STATE_FILE, 'utf8');
+const files = async () => (await fs.readdir(HOME_DIR)).filter((name) => name.startsWith(path.basename(STATE_FILE))).sort();
+/** The sample, changed. */
+const office = (change: (state: SavedOffice) => void = () => undefined): SavedOffice => {
+  const state = savedOffice();
+  change(state);
+  return state;
+};
+const withAda = (ada: SavedRow, also: (state: SavedOffice) => void = (state) => { state.qa = []; }) =>
+  office((state) => {
+    Object.assign(state.agents[0], ada);
+    also(state);
+  });
+
+/** An office on these files, not started yet, with a clock that stands still. */
+async function prepare({ state, copy, backend: patch = {} }: { state?: string | SavedOffice | null; copy?: string | SavedOffice | null; backend?: Partial<Backend> }) {
+  await fs.mkdir(HOME_DIR, { recursive: true });
+  for (const [file, content] of [[STATE_FILE, state], [COPY, copy]] as const) {
+    if (content === null) await fs.rm(file, { force: true });
+    else if (content !== undefined) await fs.writeFile(file, typeof content === 'string' ? content : JSON.stringify(content));
+  }
+  const backend = createDemoBackend();
+  const startSession = vi.fn((_options: { agentId: string }) => ({ send: () => undefined, stop: () => undefined }));
+  const mergePull = vi.fn(async () => undefined);
+  const remove = vi.fn(async () => ({ removed: true, patches: [] }));
+  Object.assign(backend, {
+    demo: false, // the demo resumes nobody
+    listPulls: async (fullName: string) => (fullName === PIXEL_TODO ? [heldPull()] : []),
+    deskExists: (dir: string) => dir === ADA_DESK,
+    startSession,
+    mergePull,
+    closeIssue: async () => undefined, // after a merge: the demo's GitHub would remember it into the next test
+    ...patch,
+  });
+  Object.assign(backend.machines, { list: async () => ['0ada0000', 'stranger'], remove });
+  const swarm = new Swarm(backend);
+  offices.push(swarm);
+  const internals = swarm as unknown as Internals;
+  vi.spyOn(internals, 'saveTerminals').mockResolvedValue(undefined); // on shutdown it would wait for a timer, and the clock stands still
+  const beginTask = vi.spyOn(internals, 'beginTask').mockImplementation(() => undefined);
+  const runCeoJob = vi.spyOn(internals, 'runCeoJob').mockResolvedValue(undefined);
+  return {
+    swarm,
+    internals,
+    sessions: () => startSession.mock.calls.map(([options]) => options),
+    mergePull,
+    remove,
+    inLine: () => internals.readyIssues({ id: PIXEL_TODO }).map(({ issue }) => issue.number),
+    phone: () => swarm.snapshot().messages.map(({ text }) => text).slice(1), // the sample has one
+    /** One pass of the scheduler: the jobs it gives the CEO, and the agents' tasks. */
+    handsOut: () => {
+      for (const spy of [beginTask, runCeoJob]) spy.mockClear();
+      internals.schedule();
+      return { ceo: runCeoJob.mock.calls.map(([, job]) => job.kind), team: beginTask.mock.calls.map(([agent, { task }]) => `${agent.name}: ${task}`) };
+    },
+  };
+}
+
+async function start(files: Parameters<typeof prepare>[0]) {
+  const opened = await prepare(files);
+  await opened.swarm.init();
+  return opened;
+}
+
+beforeEach(async () => {
+  await fs.rm(HOME_DIR, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); // this file's own (vitest.setup.ts)
+  offices = [];
+  warnings = [];
+  waitedFor = 0;
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'], now: RESTARTED_AT });
+  vi.spyOn(console, 'log').mockImplementation(() => undefined);
+  vi.spyOn(console, 'warn').mockImplementation((...parts) => void warnings.push(parts.join(' ')));
+});
+
+afterEach(async () => {
+  for (const swarm of offices) await swarm.shutdown();
+  vi.clearAllTimers();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+// The longer limit is for slow disks: a start makes dozens of disk calls, one after the other.
+describe('an office whose state file is damaged', { timeout: 20_000 }, () => {
+  it('does not start without a copy, and never saves over the file', async () => {
+    const { swarm, remove, sessions } = await prepare({ state: DAMAGED });
+    await expect(swarm.init()).rejects.toThrow(StateFileError);
+    await vi.advanceTimersByTimeAsync(2000); // a save comes 1.5 s after a change
+    expect(await readState()).toBe(DAMAGED);
+    expect(await files()).toEqual([path.basename(STATE_FILE)]);
+    expect(remove).not.toHaveBeenCalled();
+    expect(sessions()).toEqual([]);
+  });
+
+  it.each([
+    ['cut off', DAMAGED],
+    ['one with nobody on its team list', JSON.stringify({ ...savedOffice(), agents: [null] })],
+    ['one with a broken phone message', JSON.stringify({ ...savedOffice(), settings: { ...savedOffice().settings, managerName: 'From the damaged file' }, messages: [{ id: 500 }, null] })],
+  ])('starts from the copy (%s), says so once, and leaves nobody without a machine', async (_what, damaged) => {
+    const { swarm, internals, phone, remove } = await start({ state: damaged, copy: office((state) => { delete state.settings.managerName; }) });
+    const { repos, agents, messages, settings } = swarm.snapshot();
+    expect(settings.managerName).toBe(''); // the default, for what the copy doesn't have
+    expect(repos.map(({ id }) => id)).toEqual([PIXEL_TODO, WEATHER_API]);
+    expect(agents.map(({ name }) => name)).toEqual(['Ada', 'Linus', 'Morgan']);
+    expect(settings.companyName).toBe('Demo Co.');
+    expect(messages.map(({ id }) => id)).toEqual([9, 10]); // counted from the copy's, whatever the damaged file had
+
+    const aside = (await files()).find((name) => name.includes('.damaged-')) ?? 'none';
+    expect(await fs.readFile(path.join(HOME_DIR, aside), 'utf8')).toBe(damaged);
+    expect(phone()).toHaveLength(1);
+    for (const text of ['was damaged', path.basename(COPY), path.join(HOME_DIR, aside)]) expect(phone()[0]).toContain(text);
+    expect(warnings.filter((line) => line.includes(aside) && line.includes(COPY))).toHaveLength(1);
+
+    await internals.sweepMachines();
+    expect(remove).not.toHaveBeenCalled(); // 'stranger' may be somebody's who was hired after the copy
+    expect(JSON.parse(await readState())).toMatchObject({ officeId: 'a1b2c3' });
+  });
+
+  it('is an ordinary office at its next start, which keeps a new copy and removes machines nobody has', async () => {
+    const first = await start({ state: DAMAGED, copy: savedOffice() });
+    await first.swarm.shutdown();
+    const saved = await readState();
+    const { phone, internals, remove } = await prepare({}).then(async (next) => {
+      vi.spyOn(next.internals.boxMachines, 'list').mockResolvedValue(['stranger']);
+      vi.spyOn(next.internals.boxMachines, 'sweepStrays').mockRejectedValue(new Error('not in an ordinary start'));
+      await next.swarm.init();
+      return next;
+    });
+    expect(warnings.filter((line) => line.includes('cloud machine'))).toEqual([]);
+    expect(await fs.readFile(COPY, 'utf8')).toBe(saved);
+    expect(phone()).toHaveLength(1); // the first start's
+    await internals.sweepMachines();
+    expect(remove).toHaveBeenCalledWith('stranger');
+    expect(remove).not.toHaveBeenCalledWith('0ada0000');
+  });
+
+  it('opens a new office when the file is gone, and keeps the copy, its machines and a way back', async () => {
+    const { swarm, internals, remove } = await start({ state: null, copy: savedOffice() });
+    const earlier = path.join(HOME_DIR, (await files()).find((name) => name.includes('.earlier-')) ?? 'none');
+    expect(swarm.snapshot().repos).toEqual([]);
+    expect(swarm.snapshot().messages.map(({ text }) => text)).toEqual([expect.stringContaining(earlier)]);
+    expect(warnings.filter((line) => line.includes(earlier))).toHaveLength(1);
+    await internals.sweepMachines();
+    expect(remove).not.toHaveBeenCalled();
+    await swarm.shutdown();
+
+    await start({}); // which makes the new office's state the copy
+    expect(await fs.readFile(earlier, 'utf8')).toBe(JSON.stringify(savedOffice()));
+  });
+
+  it('says nothing of a copy at a first run', async () => {
+    const { swarm } = await start({ state: null, copy: null });
+    expect(swarm.snapshot().messages).toEqual([]);
+    expect(warnings.filter((line) => line.includes('saved state'))).toEqual([]);
+  });
+
+  // The clean-up takes such a file; it is a later step of the start that trips over it.
+  it('keeps the copy that works when the office cannot start from the file', async () => {
+    const { swarm } = await prepare({ state: office((state) => { delete state.qa[0].checks; }), copy: savedOffice() });
+    await expect(swarm.init()).rejects.toThrow(TypeError);
+    expect(await fs.readFile(COPY, 'utf8')).toBe(JSON.stringify(savedOffice()));
+  });
+
+  it('keeps the QA screenshots of pull requests the copy does not know, until the next start', async () => {
+    const shot = path.join(HOME_DIR, 'qa-shots', 'demo-co__pixel-todo', 'pr-99', '01.png');
+    await fs.mkdir(path.dirname(shot), { recursive: true });
+    await fs.writeFile(shot, 'a picture');
+    const { swarm } = await start({ state: DAMAGED, copy: savedOffice() });
+    await swarm.shutdown();
+    expect(await fs.readFile(shot, 'utf8')).toBe('a picture');
+    await start({});
+    await vi.waitFor(async () => expect(await fs.stat(shot).catch(() => null)).toBeNull(), { timeout: 5000 });
+  });
+});
+
+describe('the work in the copy', { timeout: 20_000 }, () => {
+  it('goes on as usual when the file is not damaged', async () => {
+    const working = withAda(BUILDING, (state) => {
+      state.qa = [];
+      (state.ceo as { job: CeoJob; queue: CeoJob[] }).job = CHAT;
+      (state.ceo as { queue: CeoJob[] }).queue = [PLAN];
+    });
+    const { sessions, handsOut } = await start({ state: working, backend: { listPulls: async () => [] } });
+    expect(sessions()).toMatchObject([{ agentId: ADA_ID, resumeSessionId: ADA_SESSION }]);
+    expect(handsOut().ceo).toEqual(['chat']);
+  });
+
+  it('is back in line, and nobody resumes a conversation', async () => {
+    const { swarm, sessions, inLine, phone } = await start({ state: DAMAGED, copy: withAda(BUILDING), backend: { listPulls: async () => [] } });
+    expect(sessions()).toEqual([]);
+    expect(swarm.snapshot().agents[0]).toMatchObject(NOTHING_TO_DO);
+    expect(inLine()).toEqual([1, 2, 4, 5, 6]);
+    expect(phone()[1]).toBe('↻ Restarted: put 1 task back in line.');
+    const saved = JSON.parse(await readState()) as SavedOffice;
+    expect(saved.agents[0]).toMatchObject(NOTHING_TO_DO); // already in the first save, so a crash now changes nothing
+  });
+
+  // A message to them would resume the old conversation at a desk that may hold a later task's work.
+  it.each(['stopped', 'error', 'done'])('is taken from an agent who was %s, with their desk still there', async (status) => {
+    const { swarm, sessions } = await start({ state: DAMAGED, copy: withAda({ ...BUILDING, status, lastError: 'x' }), backend: { listPulls: async () => [] } });
+    expect(swarm.snapshot().agents[0]).toMatchObject(NOTHING_TO_DO);
+    expect(sessions()).toEqual([]);
+  });
+
+  it.each([
+    ['the conversation in the copy', ADA_SESSION, 'working'],
+    ['another conversation', 'another-session', 'idle'],
+    ['a conversation nobody knows', null, 'idle'],
+  ])('is followed in a CLI that kept working only in %s', async (_what, resumeId, status) => {
+    const { swarm, sessions } = await start({
+      state: DAMAGED,
+      copy: withAda(BUILDING),
+      backend: { listPulls: async () => [], reconnectClis: async () => [{ agentId: ADA_ID, cli: 'claude', resumeId, busy: true }] },
+    });
+    expect(swarm.snapshot().agents[0].status).toBe(status);
+    expect(sessions()).toMatchObject(status === 'working' ? [{ agentId: ADA_ID, reattach: true }] : []);
+  });
+
+  it('is taken from a tester who was stopped, when their pull request has merged since', async () => {
+    const merged = heldPull({ state: 'MERGED', mergedAt: new Date(RESTARTED_AT - 1).toISOString() });
+    const { swarm } = await start({
+      state: DAMAGED,
+      copy: withAda({ ...BUILDING, status: 'stopped', task: 'qa', prNumber: 7, branch: 'qa/pr-7-ada' }, () => undefined),
+      backend: { listPulls: async () => [merged], prDetails: async () => ({ ...merged, body: '', isCrossRepository: false, checkNames: [], failedChecks: [] }) },
+    });
+    expect(swarm.snapshot().agents[0]).toMatchObject(NOTHING_TO_DO);
+  });
+
+  it('is not merged on a pass from before the copy: QA looks again', async () => {
+    const green = heldPull({ labels: [] });
+    const passed = office((state) => Object.assign(state.qa[0], { heldFor: null, mergeNote: null }));
+    const backend = { listPulls: async (fullName: string) => (fullName === PIXEL_TODO ? [green] : []) };
+
+    const usual = await start({ state: passed, backend });
+    await vi.waitFor(() => expect(usual.mergePull).toHaveBeenCalled());
+    await usual.swarm.shutdown();
+
+    const at = Date.now(); // vi.waitFor moved it
+    const { swarm, mergePull, handsOut } = await start({ state: DAMAGED, copy: passed, backend });
+    await swarm.syncRepo(PIXEL_TODO);
+    expect(mergePull).not.toHaveBeenCalled();
+    expect((JSON.parse(await readState()) as SavedOffice).qa).toMatchObject([{ prNumber: 7, status: 'queued', round: 3, retests: 2, passedSha: null, heldFor: null, updatedAt: at }]);
+    expect(handsOut().team[0]).toBe('Ada: qa'); // the only one on the floor
+  });
+
+  // The fix may be pushed by now, or the pass withdrawn: neither old findings nor an old pass decide anything.
+  it.each([
+    ['failed QA', { status: 'failed', fixReason: 'qa', passedSha: null, testedSha: 'the tested one' }, 'the tested one'],
+    ['had a red check after it passed', { status: 'failed', fixReason: 'checks', testedSha: 'a later one', passedSha: 'the passed one' }, 'the passed one'],
+    ['was being fixed', { status: 'fixing', fixReason: 'checks', passedSha: 'the passed one' }, 'the passed one'],
+    ['was stuck', { status: 'needs-human', escalated: true, sessionFailures: 3, passedSha: 'the passed one' }, 'the passed one'],
+    ['was in QA with nobody on it', { status: 'testing', qaAgentId: 'nobody', round: 3, passedSha: 'the passed one' }, 'the passed one'],
+  ])('goes to QA again when the pull request %s', async (_what, before, reviewedFrom) => {
+    const { handsOut } = await start({ state: DAMAGED, copy: office((state) => Object.assign(state.qa[0], before)) });
+    expect((JSON.parse(await readState()) as SavedOffice).qa).toMatchObject([{ status: 'queued', round: 3, sessionFailures: 0, escalated: false, passedSha: null, testedSha: reviewedFrom }]);
+    expect(handsOut().team[0]).toBe('Ada: qa');
+  });
+
+  it('is still what the manager asked for, on a pull request they sent back', async () => {
+    const asked = { status: 'failed', fixReason: 'manager', fixInstructions: 'Use the brand colours.', passedSha: 'the passed one' };
+    const { handsOut } = await start({ state: DAMAGED, copy: office((state) => Object.assign(state.qa[0], asked)) });
+    expect((JSON.parse(await readState()) as SavedOffice).qa).toMatchObject([{ ...asked, round: 2 }]);
+    expect(handsOut().team[0]).toBe('Ada: fix');
+  });
+
+  it('holds no team change the CEO proposed: with changes on auto it would be carried out at once', async () => {
+    const letGo = { id: 'let-go', kind: 'let-go', agentId: ADA_ID, name: 'Ada', status: 'pending', note: null, decidedAt: null, decidedBy: null };
+    const copy = office((state) => {
+      state.settings.scaling = 'auto';
+      state.agents.push({ ...state.agents[1], id: 'a-second-one', name: 'Grace', repoId: PIXEL_TODO, desk: 1 });
+      const [hire] = state.requests as SavedRow[];
+      state.requests = [{ ...hire, ...letGo }];
+    });
+    const { swarm, handsOut } = await start({ state: DAMAGED, copy });
+    handsOut();
+    expect(swarm.snapshot().agents.map(({ id }) => id)).toContain(ADA_ID);
+    expect(swarm.snapshot().requests).toMatchObject([{ id: 'let-go', status: 'rejected', decidedBy: 'auto', note: expect.stringContaining('older copy') }]);
+  });
+
+  it.each<[string, CeoJob | null, CeoJob[], CeoJob['kind'][]]>([
+    ['a chat and a plan are dropped', CHAT, [PLAN, REVIEW], []],
+    ['the triage of a pull request that stays stuck is done', CHAT, [PLAN, TRIAGE], ['triage']],
+    ['an onboarding that had begun is done', ONBOARD, [REVIEW], ['onboard']],
+  ])('of the CEO: %s', async (_what, job, queue, done) => {
+    const copy = office((state) => {
+      Object.assign(state.ceo as SavedRow, { job, queue });
+      Object.assign(state.agents[2], { status: 'working', sessionId: 'the-old-plan', sessionCli: 'claude' });
+      Object.assign(state.qa[0], { status: 'needs-human', escalated: false, fixReason: 'manager' });
+    });
+    const { handsOut, swarm } = await start({ state: DAMAGED, copy });
+    expect(swarm.snapshot().ceo.queue.map(({ kind }) => kind)).toEqual(done);
+    expect((JSON.parse(await readState()) as SavedOffice).agents[2]).toMatchObject({ role: 'ceo', sessionId: null, sessionCli: null }); // the next chat starts afresh
+    await vi.waitFor(() => expect(swarm.snapshot().repos.every(({ cloneStatus }) => cloneStatus === 'ready')).toBe(true));
+    expect(handsOut().ceo).toEqual(done);
+  });
+
+  it('is stopped in cloud machines nobody in the copy has, which stay, paused', async () => {
+    const copy = office((state) => {
+      Object.assign(state.agents[0], { host: 'box' });
+      Object.assign(state.agents[1], { host: 'box', machine: null }); // no task yet when the copy was made
+    });
+    const { swarm, internals } = await prepare({ state: DAMAGED, copy });
+    vi.spyOn(internals.boxMachines, 'list').mockResolvedValue(['0ada0000', '11005000', 'stranger', 'broken']);
+    const pause = vi.spyOn(internals.boxMachines, 'pause').mockResolvedValue(undefined);
+    const sweep = vi.spyOn(internals.boxMachines, 'sweepStrays').mockImplementation(async (machine) => {
+      if (machine === 'broken') throw failing('ETIMEDOUT');
+      return 1;
+    });
+    await swarm.init();
+    expect(sweep.mock.calls).toEqual([['11005000', []], ['stranger', []], ['broken', []]]); // not Ada's: init sees to hers
+    expect(pause.mock.calls).toEqual([['stranger']]);
+    expect(warnings.filter((line) => line.includes('cloud machine broken'))).toHaveLength(1);
+  });
+
+  it.each<[string, () => Promise<string[]>, string]>([
+    ['fails', () => Promise.reject(failing('ETIMEDOUT')), 'could not look for cloud machines at work'],
+    ['never answers', never, 'cloud machines this office does not know may still be at work'],
+  ])('does not keep the office shut when Upstash %s', async (_how, list, warning) => {
+    const { swarm, internals } = await prepare({ state: DAMAGED, copy: savedOffice() });
+    vi.spyOn(internals.boxMachines, 'list').mockImplementation(list);
+    let open = false;
+    void swarm.init().then(() => (open = true));
+    await vi.waitFor(() => expect(open || waitedFor > 0).toBe(true), { timeout: 15_000 });
+    if (!open) await vi.advanceTimersByTimeAsync(30_000);
+    await vi.waitFor(() => expect(open).toBe(true), { timeout: 5000 });
+    expect(warnings.filter((line) => line.includes(warning))).toHaveLength(1);
+    expect(JSON.parse(await readState())).toHaveProperty('agents');
+  });
+});
+
+describe('a recovery that is cut short', { timeout: 20_000 }, () => {
+  const busy = withAda(BUILDING, (state) => {
+    state.qa = [];
+    Object.assign(state.ceo as SavedRow, { job: CHAT, queue: [PLAN] });
+  });
+  const noPulls = { listPulls: async () => [] };
+
+  it.each<[string, Partial<Backend>]>([
+    ['while GitHub is asked about the work', { ...noPulls, issueState: never }],
+    ['in the first sync', { listPulls: never }],
+    ['while GitHub is asked who the manager is', { ...noPulls, user: never }],
+  ])('%s saves and starts nothing, and the next start recovers again', async (_when, backend) => {
+    const { swarm, sessions, handsOut } = await prepare({ state: DAMAGED, copy: busy, backend });
+    void swarm.init();
+    await vi.waitFor(() => expect(waitedFor).toBeGreaterThan(0), { timeout: 15_000 });
+    await vi.advanceTimersByTimeAsync(4000); // well past the save the phone message asked for
+    await swarm.writeState(); // which would wait for it
+    expect(await readState()).toBe(DAMAGED);
+    expect(handsOut()).toEqual({ ceo: [], team: [] });
+    expect(sessions()).toEqual([]);
+
+    offices = []; // it never gets further: a crash
+    vi.clearAllTimers();
+    vi.setSystemTime(RESTARTED_AT);
+    const next = await start({ backend: noPulls });
+    expect(next.phone()[0]).toContain('was damaged');
+    expect(next.sessions()).toEqual([]);
+    expect(next.inLine()).toEqual([1, 2, 4, 5, 6]);
+    expect(next.swarm.snapshot().ceo).toMatchObject({ job: null, queue: [] });
+    expect((JSON.parse(await readState()) as SavedOffice).agents[0]).toMatchObject(NOTHING_TO_DO);
+  });
+
+  it('stops the office when its first save fails, before any work is handed out', async () => {
+    const { swarm, sessions, handsOut } = await prepare({ state: DAMAGED, copy: busy, backend: noPulls });
+    const rename = fs.rename;
+    vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+      if (to === STATE_FILE) throw failing('ENOSPC');
+      return rename(from, to);
+    });
+    const error: Error = await swarm.init().then(() => Promise.reject(new Error('it started')), (refusal: Error) => refusal);
+    expect(error).toBeInstanceOf(StateFileError);
+    expect(error.message).toContain('ENOSPC');
+    expect(error.message).toContain(STATE_FILE);
+    expect(handsOut()).toEqual({ ceo: [], team: [] });
+    expect(sessions()).toEqual([]);
+    expect(await readState()).toBe(DAMAGED);
+    expect(await fs.readFile(COPY, 'utf8')).toBe(JSON.stringify(busy));
+  });
+});

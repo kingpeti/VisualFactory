@@ -44,6 +44,7 @@ import { emptyHistory, loadHistory, opsView, recordChecks, recordCost, recordMer
 import { clampTrimIdleMin, DEFAULT_TRIM_IDLE_MIN, desksToTrim, formatBytes, freedMessage, idleSince, TRIM_SWEEP_MS } from './deskTrim.ts';
 import { boxVersions, ceoCliChoice, cliLabel, cliProblem, conversationCli, isCli, nextSession } from './clis.ts';
 import { machineName, type MachineProvider } from './machines.ts';
+import { loadStateFile, stateCopyFile, StateFileError, type StateLoad } from './stateFile.ts';
 import { MACHINES_DIR, type DeskTrim } from './workspace.ts';
 import { envSecrets, Journal, writeAtomic } from './journal.ts';
 import { officeReader } from './ceoFiles.ts';
@@ -384,6 +385,8 @@ const oneLine = (err: unknown) => (err instanceof Error ? err.message : String(e
 // While a cloud agent signs in, the office looks whether it's done this often (someone watching their terminal), else less.
 const SIGN_IN_POLL_MS = 8_000;
 const SIGN_IN_IDLE_POLL_MS = 60_000;
+/** How long a recovery waits for Upstash before the office opens. */
+const STRAY_BOXES_MS = 30_000;
 // What a session that lost its sign-in mid-task is told when it carries on.
 const SIGNED_IN_AGAIN = 'You were signed out in the middle of your task and are signed in again. Carry on where you left off.';
 
@@ -621,6 +624,10 @@ export class Swarm {
   private ceoIssues = new IssueCap(MAX_ISSUES_PER_JOB); // issues filed during the current CEO job
   private ceoAsked = false; // the manager asked for work in the current CEO job (a plan, or a message): only then are issues filed
   private messageSeq = 1;
+  /** This run started without the last saved state (from its copy, or anew): what it doesn't know may be wanted again, and stays. */
+  private stateLost = false;
+  /** Starting from the copy of the state (startRecovery), until its old work is dropped and saved. */
+  private recovering = false;
   private agentRt = new Map<string, AgentRuntime>();
   private seenActivity = new Map<string, SeenActivity>(); // agent id -> their latest action in the log
   private shownActivity = new Map<string, AgentActivity | null>(); // agent id -> the activity clients last heard
@@ -750,9 +757,7 @@ export class Swarm {
   // ---------- lifecycle ----------
 
   async init() {
-    try {
-      const raw = await fs.readFile(STATE_FILE, 'utf8');
-      const loaded = JSON.parse(raw) as Partial<Persisted>;
+    const cleanUp = (loaded: Partial<Persisted>) => {
       this.state = {
         settings: { ...this.state.settings, ...loaded.settings },
         repos: (loaded.repos ?? []).map((r) => ({
@@ -848,8 +853,18 @@ export class Swarm {
       if (loaded.settings && loaded.settings.setupDone === undefined && this.state.repos.length > 0) {
         Object.assign(this.state.settings, { setupDone: true, tutorialStep: -1 });
       }
-    } catch {
-      // first run
+    };
+    const fresh = structuredClone(this.state);
+    const load = await loadStateFile(STATE_FILE, (loaded) => {
+      this.state = structuredClone(fresh); // a file the clean-up tripped over leaves nothing behind for the copy
+      this.messageSeq = 1;
+      cleanUp(loaded as Partial<Persisted>);
+    });
+    if (load.from === 'copy') this.startRecovery(load);
+    else if (load.from === 'new' && load.earlier) {
+      this.stateLost = true;
+      console.warn(`no saved state at ${STATE_FILE}: starting a new office. The state of an earlier one is kept as ${load.earlier}`);
+      this.postMessage('office', `⚠️ There was no saved state, so this is a new office. The state of an earlier office is kept as ${load.earlier}. To go back to it, stop the office and save that file as ${STATE_FILE}.`);
     }
     await this.voice.init();
     await this.weather.init();
@@ -901,8 +916,9 @@ export class Swarm {
       if (agent && rt) rt.ran = { cli, saved: !!resumeId && resumeId === agent.sessionId };
     }
     for (const r of this.state.repos) this.repoRt.set(r.id, { issues: [], pulls: [], lastSync: null, syncing: false, cloneStatus: 'pending', lastMergedAt: null, folderSync: null, merging: false, closedIssues: new Map(), closedPulls: new Map(), openAt: new Map() });
+    if (this.recovering) this.dropOldPlans();
     const keptOf = (agent: PersistedAgent) => back.find(({ agentId }) => agentId === agent.id);
-    const restart = await this.reconcileRestart((agent) => followKeptCli(agent, keptOf(agent)));
+    const restart = await this.reconcileRestart((agent) => followKeptCli(agent, keptOf(agent), this.recovering));
     interrupted.push(...restart.interrupted);
     for (const c of back) if (c.busy && !restart.carryOn.some((a) => a.id === c.agentId)) this.agentRt.get(c.agentId)?.terminal?.releaseIdle?.();
     for (const agent of restart.carryOn) {
@@ -951,10 +967,11 @@ export class Swarm {
       this.previews.clearOrphans(this.state.repos),
     ]);
     for (const r of this.state.repos) void this.previews.refreshDefault(r);
-    void pruneQaShots(QA_SHOTS_DIR, new Set(this.state.qa.map((q) => `${q.repoId}#${q.prNumber}`)));
+    if (!this.stateLost) void pruneQaShots(QA_SHOTS_DIR, new Set(this.state.qa.map((q) => `${q.repoId}#${q.prNumber}`)));
     this.finishRestart(restart);
     // A PR the restart left in "testing" with nobody on it: test it again (the result, if any, was lost).
     for (const rec of orphanedQa(this.state.qa, this.state.agents, BUSY)) this.setQa(rec, { status: 'queued', qaAgentId: null });
+    if (this.recovering) await this.endRecovery();
     if (this.state.prLimits < PR_LIMITS_VERSION) this.catchUpPrs();
     this.officeHead = await this.backend.office.head();
     const updated = await this.backend.office.takeLastUpdate().catch(() => null);
@@ -993,6 +1010,77 @@ export class Swarm {
       this.state.repos.map((r) => this.repoView(r)),
     );
     setTimeout(() => this.schedule(), 1000);
+    if (load.from === 'state') await load.keep();
+  }
+
+  /**
+   * The state file was damaged and the office starts from the copy of its last start. The copy says who was at work and
+   * what the CEO was doing then: taking that up would do old work again. So until the old work is dropped and saved
+   * (endRecovery) nothing else is saved or handed out, and an office that stops before that starts from the copy again.
+   */
+  private startRecovery({ copyAt, aside, problem }: Extract<StateLoad, { from: 'copy' }>) {
+    this.stateLost = true;
+    this.recovering = true;
+    const copy = stateCopyFile(STATE_FILE);
+    console.warn(`the saved state ${STATE_FILE} is damaged (${problem}): starting from ${copy}, from ${new Date(copyAt).toLocaleString()}. The damaged file is kept as ${aside}`);
+    this.postMessage(
+      'office',
+      `⚠️ The office's saved state was damaged (${problem}), so it started from ${path.basename(copy)}, the copy made at its last start (${new Date(copyAt).toLocaleString()}). People, floors, settings and results from after that are missing. Open work starts over from the queue, and QA tests the open pull requests again. The CEO's chats, plans, reviews and team proposals from the copy are dropped: ask again for what you still need. The damaged file is kept as ${aside}.`,
+    );
+  }
+
+  /** Recovery, before the floors sync: what the CEO was at goes, and QA looks at every open pull request again. */
+  private dropOldPlans() {
+    // An old chat or plan could file its issues twice. An onboarding files none, and only a triage tells the manager of a stuck PR.
+    const stays = (job: CeoJob) => job.kind === 'onboard' || job.kind === 'triage';
+    const { agents, ceo, qa, requests } = this.state;
+    if (ceo.job && !stays(ceo.job)) ceo.job = null;
+    ceo.queue = ceo.queue.filter(stays);
+    for (const agent of agents) if (agent.role === 'ceo') Object.assign(agent, { sessionId: null, sessionCli: null }); // the next chat would go on with the old plan
+    for (const request of requests) if (request.status === 'pending') this.decide(request, { status: 'rejected', note: 'Dropped: the office started from an older copy of its state.', decidedBy: 'auto' });
+    // What became of a pull request since (new commits, a later round, requested changes) is lost with the damaged file, so
+    // an old pass merges nothing and old findings send nobody out.
+    const decided = ['passed', 'failed', 'fixing', 'needs-human'];
+    for (const rec of qa) {
+      if (rec.fixReason === 'manager') continue; // the manager's own request still stands, and nothing merges before a new pass
+      Object.assign(rec, { testedSha: rec.passedSha ?? rec.testedSha, passedSha: null }); // the review still starts from the commit QA vouched for
+      if (decided.includes(rec.status)) this.setQa(rec, { ...retestPatch(rec), sessionFailures: 0 });
+    }
+  }
+
+  /** Recovery, once nobody has old work any more: the first save replaces the damaged file, and only then work goes out. */
+  private async endRecovery() {
+    // Upstash may answer late or never, and the office opens only after this.
+    const inTime = await Promise.race([this.stopStrayBoxes().then(() => true), new Promise<boolean>((resolve) => setTimeout(() => resolve(false), STRAY_BOXES_MS))]);
+    if (!inTime) console.warn('cloud machines this office does not know may still be at work: Upstash has not answered yet');
+    try {
+      await this.writeState(true);
+    } catch (error) {
+      throw new StateFileError(
+        `The office stopped before it handed out any work: it started from the copy of its saved state, and its first save failed (${oneLine(error)}).\n  ${STATE_FILE}\nThat file is still the damaged one. Start the office again once it can write there.`,
+      );
+    }
+    this.recovering = false;
+  }
+
+  /** Cloud machines the copy knows nothing about: a CLI at work there is on an issue somebody else gets now. The Box stays, paused. */
+  private async stopStrayBoxes() {
+    const machines = await this.boxMachines.list().catch((error) => {
+      console.warn(`could not look for cloud machines at work: ${oneLine(error)}`);
+      return [];
+    });
+    await Promise.all(
+      machines.map(async (machine) => {
+        const owner = this.state.agents.find((agent) => agent.role !== 'ceo' && agent.host === 'box' && (agent.machine ?? machineName(agent.id)) === machine);
+        if (owner?.machine) return; // init swept theirs
+        try {
+          await this.boxMachines.sweepStrays(machine, []);
+          if (!owner) await this.boxMachines.pause(machine);
+        } catch (error) {
+          console.warn(`could not stop what runs in cloud machine ${machine}: ${oneLine(error)}`);
+        }
+      }),
+    );
   }
 
   /**
@@ -1030,6 +1118,7 @@ export class Swarm {
             deskExists: a.host === 'box' || (a.status === 'preparing' && !!a.unsaved) || this.backend.deskExists(this.deskOf(a, repo)),
             cliAlive: alive(a),
             resumable: resumesAfterRestart(a, neverStarted(a), this.backend.demo),
+            recovered: this.recovering,
           }),
         );
       }),
@@ -1037,7 +1126,7 @@ export class Swarm {
     const out: Restart = { carryOn: [], interrupted: [], preparing: new Set(), requeue: new Set(), counts: { cleared: 0, reattached: 0, resumed: 0, requeued: 0 } };
     for (const a of this.state.agents) {
       const step = plan.get(a);
-      if (step === 'requeue') out.requeue.add(a);
+      if (step === 'requeue' || (this.recovering && step === 'clear')) out.requeue.add(a); // a stopped tester's merged PR clears nobody
       if (!BUSY.includes(a.status)) continue;
       if (step === 'reattach' || (step === undefined && alive(a))) {
         out.carryOn.push(a);
@@ -1376,10 +1465,14 @@ export class Swarm {
     this.saveTimer = setTimeout(() => void this.writeState().catch((err) => console.warn('could not save the state', err)), 1500);
   }
 
-  /** Write the state file now, e.g. before the office stops or answers a hold-paths save. Waits for a write in progress. */
-  writeState(): Promise<void> {
+  /**
+   * Write the state file now, e.g. before the office stops or answers a hold-paths save. Waits for a write in progress.
+   * During a recovery only its own first save (recovery) writes: the damaged file stays until then.
+   */
+  writeState(recovery = false): Promise<void> {
     if (this.saveTimer) clearTimeout(this.saveTimer);
     this.saveTimer = null;
+    if (this.recovering && !recovery) return Promise.resolve();
     const next = this.writing.then(() => this.writeStateFile());
     this.writing = next.catch(() => undefined);
     return next;
@@ -1387,10 +1480,7 @@ export class Swarm {
 
   private async writeStateFile() {
     for (const a of this.state.agents) a.logTail = (this.agentRt.get(a.id)?.log ?? []).slice(-200);
-    await fs.mkdir(path.dirname(STATE_FILE), { recursive: true });
-    const tmp = `${STATE_FILE}.tmp`;
-    await fs.writeFile(tmp, JSON.stringify(this.state, null, 2));
-    await fs.rename(tmp, STATE_FILE);
+    await writeAtomic(STATE_FILE, JSON.stringify(this.state, null, 2), true);
   }
 
   // ---------- lookups ----------
@@ -1475,6 +1565,7 @@ export class Swarm {
 
   /** Machines whose agents are gone (on this computer, or Boxes of this office): removed while still in use, or left by an office that stopped half-way. */
   private async sweepMachines() {
+    if (this.stateLost) return; // people the lost state knows still have theirs if the manager brings it back
     for (const host of ['local', 'box'] as const) {
       const anyones = (m: string) => this.state.agents.some((a) => a.role !== 'ceo' && (a.host ?? 'local') === host && (a.machine ?? machineName(a.id)) === m);
       for (const m of await this.machinesFor({ host }).list().catch(() => [])) if (!anyones(m)) await this.removeMachine(m, null, host);
@@ -4664,6 +4755,7 @@ export class Swarm {
    * so no repo can hog the slots.
    */
   private schedule() {
+    if (this.recovering) return; // the old work isn't dropped yet
     this.tickUsage();
     this.progressTick();
     if (this.officeUpdateTick()) return; // draining for the office's own update
