@@ -94,11 +94,14 @@ export function parseRange(q: Record<string, unknown>, now: number): { from: num
   return { from, to, seek: q.seek === '1' || q.seek === 'true' };
 }
 
-/** Writes `data` to `file` through a temp file and a rename; Windows may briefly refuse the rename (EPERM/EBUSY). */
-export async function writeAtomic(file: string, data: string) {
+/**
+ * Writes `data` to `file` through a temp file and a rename; Windows may briefly refuse the rename (EPERM/EBUSY). flush: the
+ * bytes are on the disk before the rename, or a power cut can leave the renamed file empty.
+ */
+export async function writeAtomic(file: string, data: string, flush = false) {
   await fs.mkdir(path.dirname(file), { recursive: true });
   const tmp = `${file}.tmp`;
-  await fs.writeFile(tmp, data);
+  await fs.writeFile(tmp, data, { flush });
   for (let i = 0; ; i++) {
     try {
       await fs.rename(tmp, file);
