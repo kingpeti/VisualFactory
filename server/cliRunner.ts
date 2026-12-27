@@ -349,7 +349,7 @@ function redraw({ proc, term }: LiveCli) {
 /** Whether a kept CLI says all of itself that the office needs to go on with it. */
 const isWhole = (meta: Partial<CliMeta>): meta is Partial<CliMeta> & Pick<CliMeta, 'agentId' | 'cli' | 'token' | 'dir'> => isCli(meta.cli) && !!meta.token && !!meta.dir && !!meta.agentId;
 
-/** A CLI the keeper held, back in its agent's terminal; null when it exited meanwhile, or that terminal is gone or taken. */
+/** A CLI the keeper held, back in its agent's terminal; null when it exited meanwhile, what was kept of it isn't whole, or that terminal is gone or taken. */
 function takeBack(heldCli: HeldPty, terminalFor: (agentId: string) => AgentTerminal | null): LiveCli | null {
   const meta = (heldCli.meta ?? {}) as Partial<CliMeta>;
   const term = meta.agentId ? terminalFor(meta.agentId) : null;
@@ -576,18 +576,18 @@ export function idleGuard(cli: AgentCli | null, rules: OfficeRules | undefined, 
 }
 
 /** A tool call from a CLI waiting at its prompt. */
-function idleToolCall(live: LiveCli, b: Record<string, unknown>): Record<string, unknown> {
-  const { answer, refusal } = idleGuard(asksOffice(live) ? live.cli : null, live.rules, b);
+function idleToolCall(live: LiveCli, body: Record<string, unknown>): Record<string, unknown> {
+  const { answer, refusal } = idleGuard(asksOffice(live) ? live.cli : null, live.rules, body);
   if (refusal) {
-    debugLog('rules', 'denied at the prompt', { agentId: live.agentId, cli: live.cli, tool: b.tool_name });
+    debugLog('rules', 'denied at the prompt', { agentId: live.agentId, cli: live.cli, tool: body.tool_name });
     live.term.onIdleRefusal?.(refusal);
   }
   return answer;
 }
 
 /** Typed at a CLI waiting at its prompt: a follow-up, or refused when the office can't take it. */
-function idlePrompt(live: LiveCli, b: Record<string, unknown>): Record<string, unknown> {
-  const text = String(b.prompt ?? '').trim();
+function idlePrompt(live: LiveCli, body: Record<string, unknown>): Record<string, unknown> {
+  const text = String(body.prompt ?? '').trim();
   if (!text) return {};
   const taken = live.term.onIdlePrompt?.(text);
   live.refused = live.cli === 'opencode' && !taken;
@@ -833,7 +833,8 @@ class CliSession implements SessionHandle {
     return signedOutScreen(this.term.screen()) || errors.some((error) => /authentication failed/i.test(error));
   }
 
-  private stopWatching() {
+  /** Stop what goes on for the session, and drop the CEO's task file. */
+  private cleanUp() {
     for (const timer of [this.finishTimer, ...this.watches]) clearTimeout(timer);
     if (this.term.onInput === this.watchKeys) this.term.onInput = null;
     if (this.ceoTask) fs.rm(this.ceoTask, { force: true, maxRetries: 3 }, () => undefined);
@@ -846,7 +847,7 @@ class CliSession implements SessionHandle {
     const signedOut = this.lostSignIn(result);
     const ending: Ending = signedOut ? { ...result, ok: false, signedOut, errors: [`${this.label}'s sign-in in their cloud machine expired or was turned away.`] } : result;
     this.collectShots(true);
-    this.stopWatching();
+    this.cleanUp();
     const { live } = this;
     const close = () => {
       if (live) this.letGo(live, keep && !signedOut);
@@ -1164,7 +1165,7 @@ class CliSession implements SessionHandle {
 // ---------- starting up ----------
 
 const SIGN_IN = /Not logged in|run \/login|Select login method|Sign in with ChatGPT|Please login|Invalid API key/i;
-/** First-run screens only the manager should answer. */
+/** First-run screens only the manager should answer: the CLI waits for them in the terminal. */
 const SETUP = /Choose the text style|Press Enter to continue|Bypass Permissions mode|Settings Error|Codex agent sandbox|Use existing model/i;
 
 /**
@@ -1229,8 +1230,8 @@ class BootWatch {
     this.session.log([{ kind: 'system', text: enforced ? `ℹ ${label} has hooks, yours or the repository's, that you haven't reviewed: they stay off. To review them, type /hooks in this terminal.` : `ℹ To see ${label}'s steps here, trust the office's hooks once: in this terminal, type /hooks and press t. Until then the office shows its task.` }]);
   }
 
-  /** Whether to tell the manager now: `what` is on screen, and wasn't told yet. */
-  private isNew(what: string, onScreen: boolean): boolean {
+  /** Whether the manager is to be told of `what`, which is on screen, for the first time. It then counts as told. */
+  private firstTime(what: string, onScreen: boolean): boolean {
     if (!onScreen || this.nudged.has(what)) return false;
     this.nudged.add(what);
     return true;
@@ -1238,12 +1239,11 @@ class BootWatch {
 
   private nudge(screen: string) {
     const { session } = this;
-    if (this.isNew('login', SIGN_IN.test(screen))) return this.needsSignIn();
-    // The CLI waits for them in the terminal.
+    if (this.firstTime('login', SIGN_IN.test(screen))) return this.needsSignIn();
     const inSetup = !trustKey(screen) && Date.now() - this.trustedAt > 5000 && SETUP.test(screen);
-    if (this.isNew('setup', inSetup)) return session.log([{ kind: 'error', text: `⚠ ${session.label} is waiting on a setup screen: open the terminal to answer it.` }]);
+    if (this.firstTime('setup', inSetup)) return session.log([{ kind: 'error', text: `⚠ ${session.label} is waiting on a setup screen: open the terminal to answer it.` }]);
     const question = managerQuestion(screen);
-    if (question && this.isNew(question, true)) session.log([{ kind: 'error', text: question === 'idle resume' ? `⚠ ${session.label} is asking whether to resume an idle conversation, which uses part of your usage limit: open the terminal to answer it.` : `⚠ ${session.label}'s conversation began on another Claude account, so their task wasn't sent: open the terminal to choose an account.` }]);
+    if (question && this.firstTime(question, true)) session.log([{ kind: 'error', text: question === 'idle resume' ? `⚠ ${session.label} is asking whether to resume an idle conversation, which uses part of your usage limit: open the terminal to answer it.` : `⚠ ${session.label}'s conversation began on another Claude account, so their task wasn't sent: open the terminal to choose an account.` }]);
   }
 
   private needsSignIn() {
@@ -1290,7 +1290,11 @@ interface NewCli {
   live: LiveCli;
 }
 
-/** The office's own environment, as an agent's CLI gets it. */
+/**
+ * The office's own environment for a CLI. Each agent must be a clean instance on the account its CLI is logged into: no
+ * API keys (they would switch Claude Code's billing to the API) and nothing inherited from a Claude Code session the
+ * office itself was started from.
+ */
 function officeEnv(): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [name, value] of Object.entries(process.env)) {
@@ -1488,10 +1492,8 @@ class CliStart {
   }
 
   /**
-   * Each agent must be a clean instance on the account its CLI is logged into: no API keys (they would switch Claude
-   * Code's billing to the API) and nothing inherited from a Claude Code session the office itself was started from.
-   * In a Box nothing of the office's own environment goes along (a Windows PATH, the manager's other secrets): only
-   * what a Box needs and the credentials this CLI signs in with. And git's own guard, for every CLI.
+   * What the CLI runs with, and git's own guard for every one. In a Box nothing of the office's own environment goes
+   * along (a Windows PATH, the manager's other secrets): only what a Box needs and the credentials this CLI signs in with.
    */
   private environment(launchEnv: Record<string, string>): Record<string, string> {
     const { box, opts, rules, statusLine } = this.session;
@@ -1620,7 +1622,7 @@ class CliStart {
 }
 
 export function startCliSession(opts: SessionOptions, callbacks: SessionCallbacks): SessionHandle {
-  const prev = lives.get(opts.terminal!);
+  const prev = opts.terminal && lives.get(opts.terminal);
   const rules = sessionRulesOf(opts);
   const waiting = prev && picksUp(prev, opts, rules) ? prev : null;
   if (prev && !waiting) endLive(prev);
