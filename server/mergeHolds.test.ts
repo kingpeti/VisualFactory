@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDemoBackend } from './demo.ts';
 import { HttpError } from './httpError.ts';
 import { Swarm } from './swarm.ts';
@@ -6,6 +6,7 @@ import type { PullInfo } from '../shared/types.ts';
 
 // Merge holds (shared/holds.ts) on a demo floor with auto-merge on: a held PR passes QA but never merges itself, and
 // neither does one whose changed files can't be read (fail closed). The floor's hold paths are checked by Swarm.
+// Also what happens to a passed PR that can't merge: repaired while held, left alone on a floor with auto-merge off.
 
 interface QaRecordLike {
   repoId: string;
@@ -16,7 +17,9 @@ interface QaRecordLike {
 }
 type Internals = {
   state: { qa: QaRecordLike[]; repos: { id: string; holdPaths: string[] }[]; messages: { text: string }[] };
-  repoRt: Map<string, { pulls: PullInfo[]; fetchedAt?: number; syncing?: boolean }>;
+  repoRt: Map<string, { pulls: PullInfo[]; fetchedAt?: number; syncing?: boolean; merging?: boolean }>;
+  schedule(): void;
+  setQa(rec: QaRecordLike, patch: object): void;
   advanceMerges(repo: unknown): Promise<void>;
 };
 
@@ -81,10 +84,10 @@ const passed = (repoId: string, prNumber: number) => ({
 });
 
 /**
- * A demo floor with auto-merge on, `holdPaths`, and one passed PR (`labels` on it, head `headSha`, `mergeState`) whose
- * files are `files`, after one merge tick.
+ * A demo floor with `holdPaths`, auto-merge on unless `autoMerge` is false, and one passed PR (`labels` on it, head
+ * `headSha`, `mergeState`) whose files are `files`, after one merge tick.
  */
-async function floor(holdPaths: string[], files: () => Promise<string[]>, labels: string[] = [], headSha = SHA, mergeState = 'CLEAN') {
+async function floor(holdPaths: string[], files: () => Promise<string[]>, labels: string[] = [], headSha = SHA, mergeState = 'CLEAN', autoMerge = true) {
   const backend = createDemoBackend();
   const mergePull = vi.fn(async () => undefined);
   backend.mergePull = mergePull;
@@ -95,7 +98,7 @@ async function floor(holdPaths: string[], files: () => Promise<string[]>, labels
   const internals = swarm as unknown as Internals;
   const rt = internals.repoRt.get(view.id);
   if (!rt) throw new Error('the demo floor has no runtime');
-  swarm.updateRepo(view.id, { holdPaths });
+  swarm.updateRepo(view.id, { holdPaths, autoMerge });
   await vi.waitFor(() => expect(rt.syncing).toBeFalsy()); // the syncs so far, so none replaces the pulls below
   const repo = internals.state.repos.find((candidate) => candidate.id === view.id);
   const rec = passed(view.id, 7);
@@ -113,8 +116,12 @@ async function floor(holdPaths: string[], files: () => Promise<string[]>, labels
     rt.fetchedAt = Date.now();
     await internals.advanceMerges(repo);
   };
+  /** Changes the PR on GitHub, as the next sync would read it. */
+  const setPull = (patch: Partial<PullInfo>) => {
+    rt.pulls = rt.pulls.map((current) => ({ ...current, ...patch }));
+  };
   await tick();
-  return { swarm, backend, rec, mergePull, updateBranch, notify, tick, messages: internals.state.messages, repoId: view.id };
+  return { swarm, backend, internals, rt, rec, mergePull, updateBranch, notify, tick, setPull, messages: internals.state.messages, repoId: view.id };
 }
 
 afterEach(() => vi.restoreAllMocks());
@@ -267,5 +274,103 @@ describe('merge holds', () => {
     expect(() => swarm.updateRepo(repoId, { holdPaths: ['b/**'], connection: first.connection })).toThrow(expect.objectContaining({ status: 409 }));
     expect(swarm.snapshot().repos.find((repo) => repo.id === repoId)?.holdPaths).toEqual([]);
     expect(swarm.updateRepo(repoId, { holdPaths: ['b/**'], connection: again.connection }).holdPaths).toEqual(['b/**']);
+  });
+});
+
+describe('repairs of a passed PR that cannot merge', () => {
+  const RED: Partial<PullInfo> = { checks: 'failing', failedChecks: [{ name: 'CI / build', url: 'https://example.test/actions/runs/4711/job/1' }] };
+  const CONFLICTING: Partial<PullInfo> = { mergeable: 'CONFLICTING', mergeState: 'DIRTY' };
+  const HELD_MESSAGE = '✋ PR #7 on demo-co/pixel-todo passed QA and is held for you: PR 7 (label swarm:hold).';
+  const FIXED = 'fed9876';
+  let opened: Swarm | null = null;
+
+  /** The floor above without hold paths, its re-runs counted. Nothing hands out the repairs, so a record stays as the merge gate left it. */
+  const open = async (labels: string[], autoMerge: boolean) => {
+    const demo = await floor([], async () => [], labels, SHA, 'CLEAN', autoMerge);
+    opened = demo.swarm;
+    vi.spyOn(demo.internals, 'schedule').mockImplementation(() => undefined);
+    const rerunFailedJobs = vi.fn(async (_fullName: string, _runIds: number[]) => undefined);
+    demo.backend.rerunFailedJobs = rerunFailedJobs;
+    const heldMessages = () => demo.messages.map(({ text }) => text).filter((text) => text.startsWith('✋'));
+    return { ...demo, rerunFailedJobs, heldMessages };
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers(); // the re-run's grace period passes on the clock, not in the test
+  });
+
+  afterEach(async () => {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+    await opened?.shutdown();
+    opened = null;
+  });
+
+  it("re-run a held PR's red check once for its head, and send it to a developer when it stays red", async () => {
+    const { rec, tick, setPull, rerunFailedJobs, mergePull, heldMessages } = await open(['swarm:hold'], true);
+    setPull(RED);
+    await tick();
+    expect(rec).toMatchObject({ status: 'passed', heldFor: 'label swarm:hold', mergeNote: 're-running a failed check', mergeFixes: 0 });
+    vi.setSystemTime(Date.now() + 119_000);
+    await tick();
+    expect(rec).toMatchObject({ status: 'passed', heldFor: 'label swarm:hold', mergeFixes: 0 });
+    vi.setSystemTime(Date.now() + 2_000); // past the two minutes GitHub gets to show the re-run
+    await tick();
+    expect(rec).toMatchObject({
+      status: 'failed',
+      fixReason: 'checks',
+      fixInstructions: '- CI / build: https://example.test/actions/runs/4711/job/1',
+      mergeFixes: 1,
+      heldFor: null,
+      mergeNote: null,
+    });
+    expect(Object.keys(rec).sort()).toEqual(Object.keys(passed('', 7)).sort()); // held, re-run and sent back, it saves no new field
+    expect(rerunFailedJobs.mock.calls).toEqual([['demo-co/pixel-todo', [4711]]]);
+    expect(mergePull).not.toHaveBeenCalled();
+    expect(heldMessages()).toEqual([HELD_MESSAGE]);
+  });
+
+  it('send a held PR that conflicts to a developer at once', async () => {
+    const { rec, tick, setPull, rerunFailedJobs, updateBranch, mergePull } = await open(['swarm:hold'], true);
+    setPull(CONFLICTING);
+    await tick();
+    expect(rec).toMatchObject({ status: 'failed', fixReason: 'conflict', fixInstructions: 'It conflicts with main.', mergeFixes: 1, heldFor: null });
+    expect(rerunFailedJobs).not.toHaveBeenCalled();
+    expect(updateBranch).not.toHaveBeenCalled();
+    expect(mergePull).not.toHaveBeenCalled();
+  });
+
+  it('hold a repaired PR again once it passes, and tell the manager a second time', async () => {
+    const { internals, rec, tick, setPull, mergePull, heldMessages } = await open(['swarm:hold'], true);
+    setPull(CONFLICTING);
+    await tick();
+    expect(rec.heldFor).toBeNull();
+    setPull({ mergeable: 'MERGEABLE', mergeState: 'CLEAN', headSha: FIXED });
+    internals.setQa(rec, { status: 'passed', testedSha: FIXED, passedSha: FIXED });
+    await tick();
+    await tick(); // held already: nothing new to tell
+    expect(rec).toMatchObject({ status: 'passed', heldFor: 'label swarm:hold', mergeFixes: 1 });
+    expect(heldMessages()).toEqual([HELD_MESSAGE, HELD_MESSAGE]);
+    expect(mergePull).not.toHaveBeenCalled();
+  });
+
+  // The gap #120 is about: on a floor whose manager merges by hand, nobody repairs what QA passed.
+  it.each([
+    ['red', RED],
+    ['conflicting', CONFLICTING],
+  ])('leave a passed PR that is %s alone with auto-merge off (until #120)', async (_state, patch) => {
+    const { swarm, backend, rt, rec, tick, setPull, rerunFailedJobs, updateBranch, mergePull, repoId } = await open([], false);
+    setPull(patch);
+    const { pulls } = rt;
+    backend.listPulls = async () => pulls;
+    await swarm.syncRepo(repoId);
+    await vi.waitFor(() => expect(rt.merging).toBeFalsy()); // the sync doesn't wait for a merge tick it starts
+    vi.setSystemTime(Date.now() + 60 * 60_000);
+    await tick();
+    expect(rt.pulls).toEqual([expect.objectContaining(patch)]);
+    expect(rec).toMatchObject({ status: 'passed', round: 1, fixReason: null, fixInstructions: null, mergeFixes: 0, rerunSha: null, mergeNote: null });
+    expect(rerunFailedJobs).not.toHaveBeenCalled();
+    expect(updateBranch).not.toHaveBeenCalled();
+    expect(mergePull).not.toHaveBeenCalled();
   });
 });
