@@ -207,27 +207,38 @@ const NEW_FILE_MAX_BYTES = 25 * 1024 * 1024;
 
 /**
  * Save the worktree's modified files, its new (untracked, non-ignored) files and its unpushed commits to BOX_LEFTOVERS.
- * Prints SAVED or NONE; a step that fails ends it with that step's exit code and neither. A new file too big for it is
- * named on a line of its own (LEFT_OUT, on stderr: stdout goes into the index there).
+ * Prints SAVED or NONE last; a step that fails ends it with that step's exit code and neither. A new file too big for it
+ * is named on a line of its own (LEFT_OUT, on stderr: stdout goes into the index there).
  */
 export function leftoversScript(fullName: string): string {
   checkRepo(fullName);
+  // As a desk on this PC is saved (workspace.ts): the real bytes and the prefixes a plain `git apply` expects, whatever git is set to there.
+  const format = '--binary --no-ext-diff --no-textconv --no-color --src-prefix=a/ --dst-prefix=b/';
   return [
     `cd ${sq(boxDeskDir(fullName))} 2>/dev/null || { echo NONE; exit 0; }`,
-    'git rev-parse --verify -q HEAD >/dev/null || { echo NONE; exit 0; }',
+    'git rev-parse --git-dir >/dev/null 2>&1 || { echo NONE; exit 0; }',
     'set -eo pipefail',
+    // A new orphan branch has no commit yet. Off any branch (a stopped rebase, a look at another commit) the branches have the work.
+    'BASE=HEAD; TIPS=HEAD',
+    'git symbolic-ref -q HEAD >/dev/null || TIPS="HEAD --branches"',
+    'git rev-parse --verify -q HEAD >/dev/null || { BASE=$(git hash-object -t tree /dev/null); TIPS=--branches; }',
     'D=$(git status --porcelain --untracked-files=normal)', // whatever the repo's or the agent's git settings hide
-    'C=$(git rev-list --count HEAD --not --remotes)',
+    'C=$(git rev-list --count $TIPS --not --remotes)',
     'if [ -z "$D" ] && [ "$C" = 0 ]; then echo NONE; exit 0; fi',
     'T=$(mktemp -d)',
-    'if [ "$C" != 0 ]; then git format-patch -q -o "$T" HEAD --not --remotes; fi',
-    // The new files are added to a copy of the index: whoever looks at the desk finds it as the agent left it.
+    // format-patch leaves merges out, and with them a conflict's resolution.
+    'M=$(git rev-list --count --merges $TIPS --not --remotes)',
+    `if [ "$M" != 0 ]; then git -c log.diffMerges=first-parent log --reverse -p ${format} -m --first-parent --format=email $TIPS --not --remotes > "$T/0000-unpushed.patch"`,
+    'elif [ "$C" != 0 ]; then git format-patch -q --src-prefix=a/ --dst-prefix=b/ -o "$T" $TIPS --not --remotes; fi',
+    // The new files are added to a copy of the index: whoever looks at the desk finds it as the agent left it. A checkout that was cut off has none.
+    'I=$(git rev-parse --git-path index)',
     'X=$(mktemp)',
-    'cp "$(git rev-parse --git-path index)" "$X"',
+    'if [ -f "$I" ]; then cp "$I" "$X"; else rm -f "$X"; fi',
     'export GIT_INDEX_FILE="$X"',
+    '[ -f "$X" ] || git read-tree "$BASE"',
     'git add -u',
-    `git ls-files -z -o --exclude-standard | while IFS= read -r -d '' F; do if [ -L "$F" ] || { [ -f "$F" ] && [ "$(wc -c < "$F")" -le ${NEW_FILE_MAX_BYTES} ]; }; then printf '%s\\0' "$F"; elif [ -f "$F" ]; then printf 'LEFT_OUT %s\\n' "$F" >&2; fi; done | git update-index -z --add --stdin`,
-    'git diff --cached HEAD --binary --output="$T/zz-uncommitted.patch"',
+    `git ls-files -z -o --exclude-standard | while IFS= read -r -d '' F; do if [ -L "$F" ] || { [ -f "$F" ] && [ "$(wc -c < "$F")" -le ${NEW_FILE_MAX_BYTES} ]; }; then printf '%s\\0' "$F"; elif [ -f "$F" ]; then printf 'LEFT_OUT %s\\n' "\${F//[[:cntrl:]]/?}" >&2; fi; done | git update-index -z --add --stdin`,
+    `git diff --cached "$BASE" ${format} > "$T/zz-uncommitted.patch"`,
     `cat $(ls "$T"/* | sort) > ${sq(BOX_LEFTOVERS)}`,
     'rm -rf "$T" "$X"',
     `if [ -s ${sq(BOX_LEFTOVERS)} ]; then echo SAVED; else echo NONE; fi`,

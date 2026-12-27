@@ -2,7 +2,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
   BOX_HOME,
   boxDeskDir,
@@ -154,15 +154,22 @@ describe('leftoversScript', { timeout: 60_000 }, () => {
   /** What a clone of the pushed work has once the saved patch is applied to it. */
   const restored = async () => {
     const clone = path.join(home, 'clone');
+    await fs.rm(clone, { recursive: true, force: true });
     git(home, 'clone', '-q', 'origin.git', 'clone');
     git(clone, 'apply', path.join(home, '.cubefarm', 'leftovers.patch'));
     const names = (await fs.readdir(clone)).filter((name) => name !== '.git');
     return Object.fromEntries(await Promise.all(names.map(async (name) => [name, await fs.readFile(path.join(clone, name), 'utf8')])));
   };
 
-  beforeEach(async () => {
-    home = await fs.mkdtemp(path.join(os.tmpdir(), "ada's box "));
+  const at = (folder: string) => {
+    home = folder;
     desk = path.join(home, 'work', 'acme__web');
+  };
+  let ready: string; // a home with a desk whose work is pushed: each test gets a copy
+
+  beforeAll(async () => {
+    ready = await fs.mkdtemp(path.join(os.tmpdir(), "ada's box "));
+    at(ready);
     env = { ...process.env, GIT_CONFIG_GLOBAL: path.join(home, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1' };
     await fs.writeFile(path.join(home, 'gitconfig'), ['[user]', 'name = Ada', 'email = ada@example.com'].join('\n'));
     await fs.mkdir(path.join(home, '.cubefarm'));
@@ -173,10 +180,17 @@ describe('leftoversScript', { timeout: 60_000 }, () => {
     await write('.gitignore', 'dist.txt\n');
     git(desk, 'add', '.');
     git(desk, 'commit', '-q', '-m', 'first');
-    git(desk, 'remote', 'add', 'origin', path.join(home, 'origin.git'));
+    git(desk, 'remote', 'add', 'origin', '../../origin.git');
     git(desk, 'push', '-q', '-u', 'origin', 'main');
   });
-  afterEach(() => fs.rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
+  const remove = (folder: string) => fs.rm(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  afterAll(() => remove(ready));
+
+  beforeEach(async () => {
+    at(await fs.mkdtemp(path.join(os.tmpdir(), "ada's box ")));
+    await fs.cp(ready, home, { recursive: true });
+  });
+  afterEach(() => remove(home));
 
   it('saves new files with the edits, but no ignored one, and leaves the desk as it is', async () => {
     await write('app.txt', 'two\n');
@@ -203,10 +217,81 @@ describe('leftoversScript', { timeout: 60_000 }, () => {
     expect(await restored()).toMatchObject({ 'app.txt': 'committed\n' });
   });
 
+  // The office has them merge the default branch into theirs, and a merge commit is in no format-patch.
+  it('saves the resolution of a conflict that was committed and not pushed', async () => {
+    const commit = async (text: string, message: string) => {
+      await write('app.txt', text);
+      git(desk, 'commit', '-q', '-a', '-m', message);
+    };
+    git(desk, 'checkout', '-q', '-b', 'swarm/issue-1-ada');
+    await commit('ours\n', 'ours');
+    git(desk, 'push', '-q', 'origin', 'swarm/issue-1-ada');
+    git(desk, 'checkout', '-q', 'main');
+    await commit('theirs\n', 'theirs');
+    git(desk, 'push', '-q', 'origin', 'main');
+    git(desk, 'checkout', '-q', 'swarm/issue-1-ada');
+    expect(() => git(desk, 'merge', 'main')).toThrow();
+    await commit('both\n', 'merge main');
+    expect(save()).toMatchObject({ status: 0, said: 'SAVED' });
+    git(path.join(home, 'origin.git'), 'symbolic-ref', 'HEAD', 'refs/heads/swarm/issue-1-ada');
+    expect(await restored()).toMatchObject({ 'app.txt': 'both\n' });
+  });
+
+  it("saves the branch's commits when the desk is off it, as in a stopped rebase", async () => {
+    await write('second.txt', 'second\n');
+    git(desk, 'add', '.');
+    git(desk, 'commit', '-q', '-m', 'second');
+    git(desk, 'checkout', '-q', 'origin/main');
+    expect(save()).toMatchObject({ status: 0, said: 'SAVED' });
+    expect(await restored()).toMatchObject({ 'second.txt': 'second\n' });
+  });
+
+  it('saves the files of a new branch without a commit', async () => {
+    git(desk, 'checkout', '-q', '--orphan', 'pages');
+    git(desk, 'rm', '-q', '-r', '-f', '.');
+    await write('page.html', 'page\n');
+    git(desk, 'add', '.');
+    await write('new.html', 'new\n');
+    expect(save()).toMatchObject({ status: 0, said: 'SAVED' });
+    expect(await restored()).toMatchObject({ 'page.html': 'page\n', 'new.html': 'new\n' });
+  });
+
+  it('works on a desk whose checkout was cut off before it had an index', async () => {
+    await write('dist.txt', 'tracked, though ignored\n');
+    git(desk, 'add', '-f', 'dist.txt');
+    git(desk, 'commit', '-q', '-m', 'second');
+    git(desk, 'push', '-q');
+    await fs.rm(path.join(desk, '.git', 'index'));
+    await write('new.txt', 'new\n');
+    expect(save()).toMatchObject({ status: 0, said: 'SAVED' });
+    expect(await restored()).toMatchObject({ 'app.txt': 'one\n', 'dist.txt': 'tracked, though ignored\n', 'new.txt': 'new\n' });
+  });
+
+  it.each([
+    ['diff.external', 'true'],
+    ['diff.noprefix', 'true'],
+    ['color.ui', 'always'],
+    ['diff.upper.textconv', 'tr a-z A-Z <'],
+  ])('saves a patch git can apply with %s set there', async (setting, value) => {
+    git(desk, 'config', setting, value);
+    await fs.appendFile(path.join(desk, '.git', 'info', 'attributes'), '*.txt diff=upper\n');
+    await write('app.txt', 'committed\n');
+    git(desk, 'commit', '-q', '-a', '-m', 'second');
+    await write('app.txt', 'edited\n');
+    expect(save()).toMatchObject({ status: 0, said: 'SAVED' });
+    expect(await restored()).toMatchObject({ 'app.txt': 'edited\n' });
+  });
+
   it('has nothing to save on a clean desk, and names a new file over 25 MB, which it leaves out', async () => {
     expect(save()).toEqual({ status: 0, said: 'NONE', leftOut: [] });
     await write('my video.bin', Buffer.alloc(25 * 1024 * 1024 + 1));
     expect(save()).toEqual({ status: 0, said: 'NONE', leftOut: ['LEFT_OUT my video.bin'] });
+  });
+
+  // Windows allows no such name.
+  it.skipIf(process.platform === 'win32')('keeps the name of a file left out on one line', async () => {
+    await write('video\nNONE', Buffer.alloc(25 * 1024 * 1024 + 1));
+    expect(save()).toEqual({ status: 0, said: 'NONE', leftOut: ['LEFT_OUT video?NONE'] });
   });
 
   it('lists the desks to save, none without the folder, and fails when it cannot', async () => {
