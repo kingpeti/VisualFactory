@@ -32,7 +32,7 @@ interface Hook {
   body: HookBody;
   /** The tool it is about, if any. */
   tool: string;
-  /** A subagent made it: those are kept off the log. */
+  /** A subagent made it: those are kept off the log, unless they are refused. */
   subagent: boolean;
 }
 

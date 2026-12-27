@@ -177,7 +177,7 @@ type Setup = Pick<LaunchContext, 'prompt' | 'files' | 'browser' | 'office'>;
 /** The browser a session gets, and what to say when something is wrong with it. */
 type FoundBrowser = { browser: Setup['browser']; issue: string | null };
 
-/** A file of the session's own, in its folder. */
+/** A file the office writes for a session, on this computer or in its Box. */
 interface SessionFile {
   file: string;
   text: string;
