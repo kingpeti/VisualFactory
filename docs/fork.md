@@ -80,7 +80,8 @@ carry upstream's change over by hand to where that code is now:
 | Upstream's function | Here |
 | --- | --- |
 | `startCliSession` (`server/cliRunner.ts`), its choice between a waiting CLI and a new one (`adopt`) | `picksUp`, then `CliSession.resume` (`server/cliSession.ts`) or `CliStart` (`server/cliStart.ts`) |
-| its state, `finish`, `send`, `exited`, screenshots | `CliSession` (`server/cliSession.ts`) |
+| its state, `finish`, `send`, `exited` | `CliSession` (`server/cliSession.ts`) |
+| its screenshots: `collectShots`, `collectBoxShots`, `boxScreenshotFile`, and those of `PostToolUse` | `SessionShots` (`server/cliShots.ts`) |
 | its `hook`, a `case` for each event | `CliSession`: the `events` table, and a method for each event |
 | its `watchBoot` | `BootWatch` (`server/cliStart.ts`) |
 | the rest: command, session files, environment, `begin`, `beginInBox` | `CliStart` (`server/cliStart.ts`) |

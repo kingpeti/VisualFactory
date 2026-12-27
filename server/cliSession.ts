@@ -1,10 +1,10 @@
 import fs from 'node:fs';
-import path from 'node:path';
-import { clip, describeTool, newScreenshots, screenshotFile, summariseResult, tidyPaths, todoLines, type LogEntry, type SessionCallbacks, type SessionHandle, type SessionOptions, type SessionResult } from './agentRunner.ts';
+import { clip, describeTool, summariseResult, tidyPaths, todoLines, type LogEntry, type SessionCallbacks, type SessionHandle, type SessionOptions, type SessionResult } from './agentRunner.ts';
 import type { BoxTarget } from './boxCli.ts';
 import { CLAUDE_ALLOW, sessionRulesOf, toolGuard } from './cliRules.ts';
 import { asksOffice, endLive, hasGuards, launchMark, lives, lostConversation, quietly, remember, resumableSession, toolInput, toolOutput, waitAtPrompt, type LiveCli } from './cliRunner.ts';
 import { cliLabel, interruptions, signedOutScreen } from './clis.ts';
+import { SessionShots, type ToolResult } from './cliShots.ts';
 import { CliStart } from './cliStart.ts';
 import { HttpError } from './httpError.ts';
 import { debugLog } from './log.ts';
@@ -26,6 +26,42 @@ type Ending = Omit<SessionResult, 'costUsd' | 'turns'>;
 /** What a CLI reports to the office, or the office's answer to it. */
 type HookBody = Record<string, unknown>;
 
+/** A hook's call: what a CLI reports at one of its events. */
+interface Hook {
+  event: string;
+  body: HookBody;
+  /** The tool it is about, if any. */
+  tool: string;
+  /** A subagent made it: those are kept off the log. */
+  subagent: boolean;
+}
+
+const readHook = (body: HookBody): Hook => ({
+  event: String(body.hook_event_name ?? ''),
+  body,
+  tool: String(body.tool_name ?? ''),
+  subagent: typeof body.agent_id === 'string' && body.agent_id !== '',
+});
+
+/** One of Claude's usage limits: how much of it is used, in percent, and when it resets (epoch ms; null: not told). */
+interface UsageLimit {
+  type: string;
+  used: number;
+  resetsAt: number | null;
+}
+
+/** The usage limits in what Claude Code gives its status line. */
+function usageLimits(body: HookBody): UsageLimit[] {
+  const limits = (body.rate_limits ?? {}) as Record<string, { used_percentage?: unknown; resets_at?: unknown } | null>;
+  return Object.entries(limits).map(([type, limit]) => {
+    const resets = Number(limit?.resets_at);
+    return { type, used: Number(limit?.used_percentage), resetsAt: resets > 0 ? resets * 1000 : null };
+  });
+}
+
+/** Whether a session was ended from outside, or its lost sign-in is known already. */
+const wasCut = ({ errors, interrupted, signedOut }: Ending) => interrupted || signedOut || errors[0] === 'Stopped by manager';
+
 const hostOf = (box: { boxId: string } | undefined): string | null => box?.boxId ?? null;
 
 /** Whether the CLI is in the conversation this session is to go on with. */
@@ -44,7 +80,14 @@ function picksUp(live: LiveCli, opts: SessionOptions, rules: OfficeRules): boole
   return hostOf(live.box) === hostOf(opts.box) && sameGuard && inSameConversation(live, opts);
 }
 
-const imageMime = (file: string): string | null => (/\.png$/i.test(file) ? 'image/png' : /\.jpe?g$/i.test(file) ? 'image/jpeg' : null);
+/** The CLI that waits in the session's terminal, if the session goes on in it. Any other one there is closed. */
+function takeWaiting(opts: SessionOptions, rules: OfficeRules): LiveCli | null {
+  const live = opts.terminal && lives.get(opts.terminal);
+  if (!live) return null;
+  if (picksUp(live, opts, rules)) return live;
+  endLive(live);
+  return null;
+}
 
 function assistantLines(text: string): LogEntry[] {
   const lines = text.split('\n');
@@ -78,8 +121,8 @@ export class CliSession implements SessionHandle {
   readonly officePrompts: string[] = []; // prompts the office typed, so the ones the manager typed are told apart
   readonly launched: string[] = []; // every prompt the CLI was given, as given (Codex: finds its main thread)
   readonly watches: NodeJS.Timeout[] = []; // timers that end with the session
+  readonly shots: SessionShots;
   private readonly cb: SessionCallbacks;
-  private readonly savesShots: boolean; // its browser's screenshots are only in files (collectShots)
   private readonly toolNames = new Map<string, string>();
   private mainThread: string | null;
   private kept: string | null = null; // the session that has the prompt, as a hook told the office
@@ -103,7 +146,7 @@ export class CliSession implements SessionHandle {
     this.statusLine = `🏢 cubefarm${topic}`;
     this.header = `── ${this.label}${topic}${this.box ? ' · ☁ cloud machine' : ''} ──`;
     this.cb = { ...callbacks };
-    this.savesShots = this.cli !== 'claude' && opts.browserTesting;
+    this.shots = new SessionShots(this, this.cb);
     this.mainThread = opts.resumeSessionId ?? null;
     this.term.onInput = this.watchKeys;
   }
@@ -126,74 +169,15 @@ export class CliSession implements SessionHandle {
       if (opts.typed) this.launched.push(opts.prompt.trim());
       else if (!live.resumeId && live.opening) this.launched.push(live.opening);
     } else this.send(opts.prompt);
-    this.watchShots();
-  }
-
-  // ---------- screenshots ----------
-
-  watchShots() {
-    this.watches.push(setInterval(() => this.collectShots(), 2000));
-  }
-
-  /** Codex and OpenCode don't send a screenshot along: pass on those their browser saved. all: the last look. */
-  private collectShots(all = false) {
-    const { live } = this;
-    if (!this.savesShots || !live) return;
-    if (live.box) return; // collectBoxShots
-    for (const shot of newScreenshots(path.join(live.dir, 'browser'), live.shots, all ? Infinity : Date.now())) {
-      live.shots.add(shot.name);
-      try {
-        this.cb.screenshot(fs.readFileSync(shot.file), shot.mime);
-      } catch {
-        // removed before we got to it
-      }
-    }
-  }
-
-  /** The same in a Box, read from its browser folder there, all at once: the session's last look, before it closes. */
-  private async collectBoxShots({ box, dir, shots }: LiveCli) {
-    if (!box) return;
-    const folder = `${dir}/browser`;
-    const files = await box.api.files(box.boxId, folder);
-    for (const { name } of files.sort((first, second) => first.name.localeCompare(second.name))) {
-      const mime = imageMime(name);
-      if (!mime || shots.has(name)) continue;
-      const data = await box.api.read(box.boxId, `${folder}/${name}`, { base64: true }).catch(() => null);
-      if (!data) continue;
-      shots.add(name);
-      this.cb.screenshot(Buffer.from(data, 'base64'), mime);
-    }
-  }
-
-  /** screenshotFile for a Box: the saved screenshot read from the agent's worktree there. */
-  private async boxScreenshotFile(text: string) {
-    const link = text.match(/\]\(([^)\s]+\.(?:png|jpe?g))\)/i)?.[1];
-    const box = this.live?.box;
-    if (!link || !box) return;
-    const file = link.startsWith('/') ? link : path.posix.join(this.opts.cwd, link);
-    const data = await box.api.read(box.boxId, file, { base64: true }).catch(() => null);
-    if (data) this.cb.screenshot(Buffer.from(data, 'base64'), imageMime(link) ?? 'image/jpeg');
-  }
-
-  /** The images a tool call returned, or the file its screenshot went to. */
-  private toolShots(name: string, { text, images }: ReturnType<typeof toolOutput>) {
-    // Codex's unnamed screenshots are collected from the browser's folder (a cloud agent's hooks may not be trusted yet).
-    if (this.cli === 'claude') for (const image of images) this.cb.screenshot(Buffer.from(image.data, 'base64'), image.mime);
-    if (name !== 'mcp__playwright__browser_take_screenshot' || images.length) return;
-    if (this.inBox) {
-      void this.boxScreenshotFile(text);
-      return;
-    }
-    const saved = screenshotFile(this.opts.cwd, text);
-    if (saved) this.cb.screenshot(saved.data, saved.mime);
+    this.shots.watch();
   }
 
   // ---------- how a turn and the session end ----------
 
   /** A cloud agent's CLI that failed (or said nothing) because its login expired: the task waits for a new sign-in. */
-  private lostSignIn({ ok, text, errors, interrupted, signedOut }: Ending): boolean {
-    const cut = interrupted || signedOut || errors[0] === 'Stopped by manager';
-    if (!this.inBox || cut) return false;
+  private lostSignIn(ending: Ending): boolean {
+    const { ok, text, errors } = ending;
+    if (!this.inBox || wasCut(ending)) return false;
     if (ok && text) return false;
     return signedOutScreen(this.term.screen()) || errors.some((error) => /authentication failed/i.test(error));
   }
@@ -211,7 +195,7 @@ export class CliSession implements SessionHandle {
     this.done = true;
     const signedOut = this.lostSignIn(result);
     const ending: Ending = signedOut ? { ...result, ok: false, signedOut, errors: [`${this.label}'s sign-in in their cloud machine expired or was turned away.`] } : result;
-    this.collectShots(true);
+    this.shots.collect(true);
     this.cleanUp();
     const { live } = this;
     const close = () => {
@@ -220,7 +204,7 @@ export class CliSession implements SessionHandle {
       this.cb.finished({ ...ending, costUsd: this.costUsd, turns: this.turns });
     };
     // A Box's screenshots are fetched before its CLI (and its session folder) can go.
-    if (live?.box && this.savesShots) void this.collectBoxShots(live).catch(() => undefined).finally(close);
+    if (live?.box && this.shots.inFiles) void this.shots.collectInBox(live).catch(() => undefined).finally(close);
     else close();
   }
 
@@ -270,6 +254,10 @@ export class CliSession implements SessionHandle {
     const working = this.begun && !this.done;
     if (data !== '\x1b' || !working) return;
     if (this.cli === 'opencode') return; // its plugin says it, and one Esc stops nothing there
+    this.awaitInterrupt();
+  };
+
+  private awaitInterrupt() {
     const before = interruptions(this.term.screen());
     let looks = 0;
     const look = () => {
@@ -278,7 +266,7 @@ export class CliSession implements SessionHandle {
       else if (++looks < 4) setTimeout(look, 1000);
     };
     setTimeout(look, 800);
-  };
+  }
 
   private conversationLost() {
     this.cb.sessionId(null);
@@ -307,44 +295,44 @@ export class CliSession implements SessionHandle {
   // ---------- what the CLI reports ----------
 
   /** What the session does at each event; one it doesn't know, or that needs no answer, gets {}. */
-  private readonly events = new Map<string, (body: HookBody, subagent: boolean) => HookBody | void>([
-    ['PreToolUse', (body, subagent) => this.toolCall(body, subagent)],
-    ['PreSkillShellCommand', (body, subagent) => this.guard(body, subagent)], // a command written into a skill, run as the skill loads: no tool call of its own
-    ['PostToolUse', (body, subagent) => this.toolDone(body, subagent)],
-    ['PostToolUseFailure', (body, subagent) => this.toolDone(body, subagent)],
-    ['UserPromptSubmit', (body, subagent) => this.promptTaken(body, subagent)],
-    ['Stop', (body) => this.answered(body)],
-    ['StopFailure', (body) => this.turnedAway(body)],
-    ['Notification', (body) => this.notified(body)],
-    ['StatusLine', (body) => this.statusSeen(body)],
-    ['Interrupt', (_body, subagent) => (subagent ? undefined : this.interrupted())], // Codex and OpenCode: Esc in their terminal
+  private readonly events = new Map<string, (hook: Hook) => HookBody | void>([
+    ['PreToolUse', (hook) => this.toolCall(hook)],
+    ['PreSkillShellCommand', (hook) => this.guard(hook)], // a command written into a skill, run as the skill loads: no tool call of its own
+    ['PostToolUse', (hook) => this.toolDone(hook)],
+    ['PostToolUseFailure', (hook) => this.toolDone(hook)],
+    ['UserPromptSubmit', (hook) => this.promptTaken(hook)],
+    ['Stop', ({ body }) => this.answered(body)],
+    ['StopFailure', ({ body }) => this.turnedAway(body)],
+    ['Notification', ({ body }) => this.notified(body)],
+    ['StatusLine', ({ body }) => this.statusSeen(body)],
+    ['Interrupt', ({ subagent }) => (subagent ? undefined : this.interrupted())], // Codex and OpenCode: Esc in their terminal
     // Codex's notify program and the OpenCode plugin
-    ['TurnComplete', (body) => this.turnComplete(body)],
-    ['TurnError', (body) => this.turnFailed(body)],
+    ['TurnComplete', ({ body }) => this.turnComplete(body)],
+    ['TurnError', ({ body }) => this.turnFailed(body)],
     ['SessionLost', () => this.conversationLost()],
     ['Ready', () => void (this.plugged = true)], // OpenCode's plugin is set up
   ]);
 
   hook(body: HookBody): HookBody {
-    const event = String(body.hook_event_name ?? '');
-    const subagent = typeof body.agent_id === 'string' && body.agent_id !== ''; // a subagent's call: kept off the log
-    if (!subagent) this.keepSession(event, body);
-    return this.events.get(event)?.(body, subagent) ?? {};
+    const hook = readHook(body);
+    if (!hook.subagent) this.keepSession(hook);
+    return this.events.get(hook.event)?.(hook) ?? {};
   }
 
   /** The session a hook reports, once there is a conversation to go on with. */
-  private reportedSession(event: string, body: HookBody): string | null {
+  private reportedSession({ event, body }: Hook): string | null {
     // OpenCode's plugin has no file to show: the session is there once it takes a prompt. In a Box, its hook script
     // looked for the transcript there.
     if (this.cli !== 'opencode') return resumableSession(body, this.inBox ? () => body.transcript_exists === true : fs.existsSync);
     return event === 'UserPromptSubmit' && typeof body.session_id === 'string' ? body.session_id : null;
   }
 
-  private keepSession(event: string, body: HookBody) {
+  private keepSession(hook: Hook) {
+    const { event, body } = hook;
     // Not yet for a notification, which can come from a question asked before the prompt is taken, or Codex's start.
     if (event === 'Notification' || event === 'SessionStart') return;
     if (body.session_id === this.kept) return;
-    const id = this.reportedSession(event, body);
+    const id = this.reportedSession(hook);
     if (!id) return;
     this.kept = this.mainThread = id;
     if (this.live) {
@@ -355,52 +343,56 @@ export class CliSession implements SessionHandle {
   }
 
   /** A guard event's answer by the session's rules; a refusal is logged with its reason. */
-  private guard(body: HookBody, subagent: boolean): HookBody {
+  private guard({ body, tool, subagent }: Hook): HookBody {
     const { cli, opts, rules } = this;
     if (!this.enforced) return CLAUDE_ALLOW;
     const { answer, denied } = toolGuard(cli, rules, body);
     if (denied) {
-      const name = String(body.tool_name ?? '');
       // Of OpenCode's steps only a refused one is shown (#112).
-      if (cli === 'opencode') this.log([{ kind: 'tool', tool: name, text: `⏺ ${describeTool(opts.cwd, name, toolInput(body))}` }]);
+      if (cli === 'opencode') this.log([{ kind: 'tool', tool, text: `⏺ ${describeTool(opts.cwd, tool, toolInput(body))}` }]);
       this.log([{ kind: 'error', text: denialLine(denied.reason) }]);
       debugLog('rules', 'denied', { agentId: opts.agentId, cli, kind: rules.kind, tool: body.tool_name, rule: denied.rule, subagent });
     }
     return answer;
   }
 
-  private toolCall(body: HookBody, subagent: boolean): HookBody {
-    if (this.cli === 'opencode' || subagent) return this.guard(body, subagent);
-    this.toolStarted(String(body.tool_name ?? ''), body);
-    const answer = this.guard(body, subagent);
+  private toolCall(hook: Hook): HookBody {
+    if (this.cli === 'opencode' || hook.subagent) return this.guard(hook);
+    this.toolStarted(hook);
+    const answer = this.guard(hook);
     if (answer !== CLAUDE_ALLOW) this.cb.tool(null);
     return answer;
   }
 
-  private toolStarted(name: string, body: HookBody) {
+  private toolStarted({ tool, body }: Hook) {
     const input = toolInput(body);
     this.busy();
     this.turns += 1;
-    this.toolNames.set(String(body.tool_use_id ?? ''), name);
-    this.log([{ kind: 'tool', tool: name, text: `⏺ ${describeTool(this.opts.cwd, name, input)}` }, ...(name === 'TodoWrite' ? todoLines(input) : [])]);
-    this.cb.tool(name);
-    if (name === 'mcp__playwright__browser_navigate' && typeof input.url === 'string') this.cb.browserUrl(input.url);
+    this.toolNames.set(String(body.tool_use_id ?? ''), tool);
+    this.log([{ kind: 'tool', tool, text: `⏺ ${describeTool(this.opts.cwd, tool, input)}` }, ...(tool === 'TodoWrite' ? todoLines(input) : [])]);
+    this.cb.tool(tool);
+    if (tool === 'mcp__playwright__browser_navigate' && typeof input.url === 'string') this.cb.browserUrl(input.url);
   }
 
-  private toolDone(body: HookBody, subagent: boolean) {
+  private toolDone({ event, body, tool, subagent }: Hook) {
     if (subagent) return;
     const { cwd } = this.opts;
-    const name = this.toolNames.get(String(body.tool_use_id ?? '')) ?? String(body.tool_name ?? '');
-    const out = toolOutput(body.tool_response);
-    this.toolShots(name, out);
-    const url = name.startsWith('mcp__playwright__') ? out.text.match(/Page URL:\s*(\S+)/) : null;
-    if (url) this.cb.browserUrl(url[1]);
-    if (body.hook_event_name === 'PostToolUseFailure') this.log([{ kind: 'error', text: `  ⎿ ${clip(tidyPaths(cwd, String(body.error ?? out.text ?? 'Error')).split('\n')[0] || 'Error', 200)}` }]);
-    else if (name !== 'TodoWrite') this.log(summariseResult(cwd, name, out.text));
+    const name = this.toolNames.get(String(body.tool_use_id ?? '')) ?? tool;
+    const result: ToolResult = { name, ...toolOutput(body.tool_response) };
+    this.shots.ofTool(result);
+    this.followBrowser(result);
+    if (event === 'PostToolUseFailure') this.log([{ kind: 'error', text: `  ⎿ ${clip(tidyPaths(cwd, String(body.error ?? result.text ?? 'Error')).split('\n')[0] || 'Error', 200)}` }]);
+    else if (name !== 'TodoWrite') this.log(summariseResult(cwd, name, result.text));
     this.cb.tool(null);
   }
 
-  private promptTaken(body: HookBody, subagent: boolean) {
+  /** The page the session's browser says it is on now. */
+  private followBrowser({ name, text }: ToolResult) {
+    const url = name.startsWith('mcp__playwright__') ? text.match(/Page URL:\s*(\S+)/) : null;
+    if (url) this.cb.browserUrl(url[1]);
+  }
+
+  private promptTaken({ body, subagent }: Hook) {
     if (subagent) return;
     this.busy();
     const prompt = String(body.prompt ?? '').trim();
@@ -434,15 +426,12 @@ export class CliSession implements SessionHandle {
   private statusSeen(body: HookBody): HookBody {
     const cost = Number((body.cost as { total_cost_usd?: unknown } | undefined)?.total_cost_usd);
     if (Number.isFinite(cost)) this.costUsd = cost;
-    const limits = (body.rate_limits ?? {}) as Record<string, { used_percentage?: unknown; resets_at?: unknown } | null>;
-    for (const [type, limit] of Object.entries(limits)) this.usageSeen(type, Number(limit?.used_percentage), Number(limit?.resets_at));
+    for (const limit of usageLimits(body)) this.usageSeen(limit);
     return { statusLine: this.statusLine };
   }
 
-  /** How much of a usage limit is used, and when it resets (epoch seconds; NaN: not told). */
-  private usageSeen(type: string, used: number, resets: number) {
+  private usageSeen({ type, used, resetsAt }: UsageLimit) {
     if (!Number.isFinite(used)) return;
-    const resetsAt = resets > 0 ? resets * 1000 : null;
     this.usageResets.set(type, used >= 100 ? resetsAt : null);
     const near = used >= USAGE_WARN_PCT && used < 100;
     if (!near || this.warned.has(type)) return;
@@ -506,11 +495,15 @@ export class CliSession implements SessionHandle {
     if (!proc) return;
     this.busy();
     this.officePrompts.push(text.trim());
-    // Pasted, so newlines stay in the message instead of sending it early; then Enter.
     const clean = text.replace(/\x1b\[20[01]~/g, '').replace(/\r\n?/g, '\n');
     this.launched.push(clean.trim());
     this.clearRefused(proc);
-    quietly(() => proc.write(`\x1b[200~${clean}\x1b[201~`));
+    this.paste(proc, clean);
+  }
+
+  /** Pasted, so newlines stay in the message instead of sending it early; then Enter. */
+  private paste(proc: Pty, message: string) {
+    quietly(() => proc.write(`\x1b[200~${message}\x1b[201~`));
     setTimeout(() => quietly(() => this.live?.proc?.write('\r')), 150);
   }
 
@@ -528,10 +521,8 @@ export class CliSession implements SessionHandle {
 }
 
 export function startCliSession(opts: SessionOptions, callbacks: SessionCallbacks): SessionHandle {
-  const prev = opts.terminal && lives.get(opts.terminal);
   const rules = sessionRulesOf(opts);
-  const waiting = prev && picksUp(prev, opts, rules) ? prev : null;
-  if (prev && !waiting) endLive(prev);
+  const waiting = takeWaiting(opts, rules);
   const session = new CliSession(opts, callbacks, rules, waiting);
   if (waiting) session.resume(waiting);
   else if (opts.reattach) session.failSoon(`${session.label} stopped while the office restarted.`); // its CLI didn't make it through the restart after all

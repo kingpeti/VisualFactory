@@ -447,7 +447,7 @@ export class CliStart {
     live.proc = pty;
     session.live = live;
     wire(live, opts.office);
-    session.watchShots();
+    session.shots.watch();
     new BootWatch(session, pty);
     if (cli === 'codex' && opts.role === 'ceo') this.watchFailure();
   }
