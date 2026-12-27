@@ -122,40 +122,50 @@ function openCodeShell(program: string | undefined, platform: NodeJS.Platform): 
   return /^(?:pwsh|powershell)$/i.test(program ?? '') ? 'powershell' : 'windows';
 }
 
+const pathsOf = (platform: NodeJS.Platform) => (platform === 'win32' ? path.win32 : path.posix);
+
+/** A file OpenCode writes. It reads `~` as the home folder, which the rules refuse as it is. */
+function openCodeWrite(file: string, { cwd }: OpenCodeCall, platform: NodeJS.Platform): Extract<ToolCall, { kind: 'write' }> {
+  const asNamed = !file || file.startsWith('~') || pathsOf(platform).isAbsolute(file);
+  return { kind: 'write', path: asNamed ? file : fromFolder(cwd, file, platform) };
+}
+
+/** A picture or video: its files get an extension or a number of their own, so those of `.` land beside the folder. */
+function openCodeMedia(tool: string, input: Record<string, unknown>, call: OpenCodeCall, platform: NodeJS.Platform): ToolCall[] {
+  if (input.path === undefined || input.path === '') return [{ kind: 'other', name: tool }]; // into its own temp folder
+  const named = openCodeWrite(textInput(input, 'path'), call, platform);
+  const { dir, name } = pathsOf(platform).parse(normalizePath(named.path, platform));
+  return [named, openCodeWrite(pathsOf(platform).join(dir, `${name}.png`), call, platform)];
+}
+
+function openCodePatch(patch: string, call: OpenCodeCall, platform: NodeJS.Platform): ToolCall[] {
+  const files = [...patch.matchAll(OPENCODE_PATCH_FILE)].map(([, file]) => file.trim());
+  return (files.length ? files : ['']).map((file) => openCodeWrite(file, call, platform));
+}
+
+/** A tool of an MCP server, or one the rules don't know. */
+function openCodeOther(tool: string, { mcp, unknown }: OpenCodeCall): ToolCall[] {
+  if (!mcp) return [{ kind: 'other', name: tool }, ...(unknown ? readings(tool, '_') : [])];
+  const server = mcp.server === 'office' ? 'your office' : mcp.server; // the manager's own, by the name the rules know the office's by
+  return [{ kind: 'mcp', server: server === OPENCODE_OFFICE ? 'office' : server, tool: mcp.tool }];
+}
+
 /** One OpenCode tool call for checkToolCalls. */
-export function openCodeToolCalls(tool: string, input: Record<string, unknown>, { cwd, shell, mcp, unknown }: OpenCodeCall, platform: NodeJS.Platform): ToolCall[] {
-  const text = (key: string): string => (typeof input[key] === 'string' ? input[key] : '');
-  // OpenCode reads `~` as the home folder, which the rules refuse as it is. Off Windows `..` stays, for `written` to judge.
-  const paths = platform === 'win32' ? path.win32 : path.posix;
-  const target = (file: string): string => {
-    if (!file || file.startsWith('~') || paths.isAbsolute(file)) return file;
-    return platform === 'win32' ? paths.resolve(cwd, file) : `${cwd}/${file}`;
-  };
-  const write = (file: string): ToolCall => ({ kind: 'write', path: target(file) });
+export function openCodeToolCalls(tool: string, input: Record<string, unknown>, call: OpenCodeCall, platform: NodeJS.Platform): ToolCall[] {
   if (OPENCODE_AWAY.includes(tool)) return [{ kind: 'away', name: tool }];
   switch (tool) {
     case 'shell':
-      return [{ kind: 'shell', shell: openCodeShell(shell, platform), command: text('command') }];
+      return [{ kind: 'shell', shell: openCodeShell(call.shell, platform), command: textInput(input, 'command') }];
     case 'edit':
     case 'write':
-      return [write(text('path'))];
+      return [openCodeWrite(textInput(input, 'path'), call, platform)];
     case 'generate_image':
-    case 'generate_video': {
-      if (input.path === undefined || input.path === '') return [{ kind: 'other', name: tool }]; // into its own temp folder
-      // The files get an extension or a number of their own: those of `.` land beside the folder.
-      const { dir, name } = paths.parse(normalizePath(target(text('path')), platform));
-      return [write(text('path')), write(paths.join(dir, `${name}.png`))];
-    }
-    case 'patch': {
-      const files = [...text('patchText').matchAll(OPENCODE_PATCH_FILE)].map(([, file]) => file.trim());
-      return (files.length ? files : ['']).map(write);
-    }
+    case 'generate_video':
+      return openCodeMedia(tool, input, call, platform);
+    case 'patch':
+      return openCodePatch(textInput(input, 'patchText'), call, platform);
   }
-  if (mcp) {
-    const server = mcp.server === 'office' ? 'your office' : mcp.server; // the manager's own, by the name the rules know the office's by
-    return [{ kind: 'mcp', server: server === OPENCODE_OFFICE ? 'office' : server, tool: mcp.tool }];
-  }
-  return [{ kind: 'other', name: tool }, ...(unknown ? readings(tool, '_') : [])];
+  return openCodeOther(tool, call);
 }
 
 /** A line of a Codex patch that names a file to add, change, delete or move to. */
