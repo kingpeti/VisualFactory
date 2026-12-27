@@ -2703,8 +2703,17 @@ export class Swarm {
 
   // Settings → Cloud agents (REST)
 
+  /** The Boxes of an account that a key opens (again) weren't looked after meanwhile: not saved, and after a recovery not swept either. */
+  private accountChanged() {
+    for (const agent of this.state.agents) delete agent.savedOn;
+    this.save();
+    if (this.stateLost) void this.stopStrayBoxes();
+  }
+
   setCloudKey(key: string) {
+    const before = this.cloud.account()?.id;
     return this.cloud.setKey(key).then((view) => {
+      if (this.cloud.account()?.id !== before) this.accountChanged();
       if (!view.keySet && this.state.settings.cloud.machineKind === 'box') {
         // No key, no cloud: new agents work on this computer until it's back.
         this.state.settings.cloud = { ...this.state.settings.cloud, machineKind: 'local' };

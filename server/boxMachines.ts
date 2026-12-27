@@ -472,17 +472,16 @@ export class BoxMachines implements MachineProvider {
   /** Stop whatever runs in a machine nobody has, and pause its Box. */
   putAway(machine: string): Promise<void> {
     return this.hold(machine, async () => {
-      try {
-        await this.inEachAwake(machine, async (api, id) => {
-          try {
-            await sweepStrayClis(api, id, []);
-          } finally {
-            await api.pause(id); // what couldn't be stopped stands still at least
-          }
-        });
-      } finally {
-        await this.sleep(machine).catch(() => undefined); // the one it knows, should Upstash not list them
-      }
+      const inEach = this.inEachAwake(machine, async (api, id) => {
+        try {
+          await sweepStrayClis(api, id, []);
+        } finally {
+          await api.pause(id); // what couldn't be stopped stands still at least
+        }
+      });
+      const [stopped] = await Promise.allSettled([inEach]);
+      const [asleep] = await Promise.allSettled([this.sleep(machine)]); // the one it knows, should Upstash not list it as awake
+      for (const step of [stopped, asleep]) if (step.status === 'rejected') throw step.reason;
     });
   }
 

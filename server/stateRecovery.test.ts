@@ -649,6 +649,28 @@ describe('the work in the copy', { timeout: 20_000 }, () => {
     expect(now.steps.join(', ')).toBe('save first, desk first, desk first, save second, desk second, desk second, save first, desk first');
   });
 
+  it('is saved again after the key was changed there and back, or taken out, with no desk in between', async () => {
+    const { swarm } = await start({ state: savedOffice() });
+    const linus = (swarm as unknown as { state: SavedOffice }).state.agents[1];
+    await swarm.setCloudKey('key-a');
+    for (const [keys, saved] of [[['key-a'], true], [['key-b', 'key-a'], false], [['', 'key-a'], false]] as const) {
+      linus.savedOn = swarm.cloud.account()?.id;
+      for (const key of keys) await swarm.setCloudKey(key);
+      expect([keys, linus.savedOn === swarm.cloud.account()?.id]).toEqual([keys, saved]);
+    }
+  });
+
+  it.each([
+    ['are looked into again for work of before the recovery', { state: DAMAGED, copy: savedOffice() }, 1],
+    ['are left alone in an office that lost nothing', { state: savedOffice() }, 0],
+  ])('and the Boxes of an account that another key opens %s', async (_what, files, times) => {
+    const { swarm } = await start(files);
+    const sweep = vi.spyOn(swarm as unknown as { stopStrayBoxes(): Promise<void> }, 'stopStrayBoxes').mockResolvedValue(undefined);
+    await swarm.setCloudKey('key-a');
+    await swarm.setCloudKey('key-a');
+    expect(sweep).toHaveBeenCalledTimes(times);
+  });
+
   it('is saved on the account that the next desk is on, whenever another Upstash key is saved meanwhile', async () => {
     const { linus, now, nextTask } = await cloudTasks();
     const seen = new Set<string>();
