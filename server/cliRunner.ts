@@ -12,6 +12,7 @@ import { BOX_ENV } from './cloud.ts';
 import { ADD_DIR_TITLE, bundledClaude, checkCodexVersion, checkOpenCodeVersion, cliLabel, CLIS, CODEX_HOOK_SOURCE, codexFailure, codexHookArgs, codexHookCommand, codexHookTrust, codexServersOff, codexThread, commandFor, hookReviewKey, interruptions, isCli, launchArgs, managerQuestion, newSessionId, NOTIFY_SOURCE, OPENCODE_PLUGIN_FILES, screenSince, signedOutScreen, startupKey, STATUSLINE_SOURCE, trustKey } from './clis.ts';
 import { adoptPty, discardPty, hooksReady as keeperHooksReady, keeperHookUrl, keeperPid, leaveKeeper, spawnPty, startKeeper, terminalsAvailable, type Pty } from './ptyClient.ts';
 import type { BoxApi } from './box.ts';
+import type { HeldPty } from './ptyProtocol.ts';
 import {
   clip,
   describeTool,
@@ -338,6 +339,34 @@ export interface ReconnectedCli {
   busy: boolean;
 }
 
+/** Resizing makes a CLI draw its whole screen again, over whatever the saved copy of the terminal missed. */
+function redraw({ proc, term }: LiveCli) {
+  if (!proc) return;
+  proc.resize(term.cols - 1, term.rows);
+  proc.resize(term.cols, term.rows);
+}
+
+/** Whether a kept CLI says all of itself that the office needs to go on with it. */
+const isWhole = (meta: Partial<CliMeta>): meta is Partial<CliMeta> & Pick<CliMeta, 'agentId' | 'cli' | 'token' | 'dir'> => isCli(meta.cli) && !!meta.token && !!meta.dir && !!meta.agentId;
+
+/** A CLI the keeper held, back in its agent's terminal; null when it exited meanwhile, or that terminal is gone or taken. */
+function takeBack(heldCli: HeldPty, terminalFor: (agentId: string) => AgentTerminal | null): LiveCli | null {
+  const meta = (heldCli.meta ?? {}) as Partial<CliMeta>;
+  const term = meta.agentId ? terminalFor(meta.agentId) : null;
+  if (!term || lives.has(term)) return null;
+  if (heldCli.exit !== null || !isWhole(meta)) return null;
+  const rules = officeRulesSchema.safeParse(meta.rules).data;
+  if (meta.rules && !rules) debugLog('rules', 'dropped saved rules', { agentId: meta.agentId });
+  return { agentId: meta.agentId, cli: meta.cli, term, proc: adoptPty(heldCli), token: meta.token, dir: meta.dir, resumeId: meta.resumeId ?? null, opening: meta.opening, statusLine: '🏢 cubefarm', shots: new Set(), session: null, unfollowed: !!meta.busy, rules, guard: meta.guard, refused: meta.refused, gone: meta.gone };
+}
+
+/** Stop a CLI nobody goes on with. Its Codex thread is archived once it is gone. */
+function dropHeld(heldCli: HeldPty) {
+  const meta = (heldCli.meta ?? {}) as Partial<CliMeta>;
+  discardPty(heldCli);
+  if (meta.cli === 'codex' && meta.resumeId) void codexThread('archive', meta.resumeId, heldCli.exit === null ? new Promise((resolve) => setTimeout(resolve, 5000)) : undefined);
+}
+
 /**
  * The office started: connect to the terminal keeper and take back the CLIs it kept running through the restart, each
  * into its agent's terminal. They wait at their prompt until the office follows their session again (busy ones) or
@@ -356,28 +385,24 @@ export async function reconnectClis(terminalFor: (agentId: string) => AgentTermi
   const back: ReconnectedCli[] = [];
   const closing: Promise<void>[] = [];
   for (const heldCli of held) {
-    const meta = (heldCli.meta ?? {}) as Partial<CliMeta>;
-    const term = meta.agentId ? terminalFor(meta.agentId) : null;
-    if (heldCli.exit !== null || !term || lives.has(term) || !isCli(meta.cli) || !meta.token || !meta.dir || !meta.agentId) {
-      discardPty(heldCli);
-      if (meta.cli === 'codex' && meta.resumeId) void codexThread('archive', meta.resumeId, heldCli.exit === null ? new Promise((resolve) => setTimeout(resolve, 5000)) : undefined);
+    const live = takeBack(heldCli, terminalFor);
+    if (!live) {
+      dropHeld(heldCli);
       continue;
     }
-    const rules = officeRulesSchema.safeParse(meta.rules).data;
-    if (meta.rules && !rules) debugLog('rules', 'dropped saved rules', { agentId: meta.agentId });
-    const live: LiveCli = { agentId: meta.agentId, cli: meta.cli, term, proc: adoptPty(heldCli), token: meta.token, dir: meta.dir, resumeId: meta.resumeId ?? null, opening: meta.opening, statusLine: '🏢 cubefarm', shots: new Set(), session: null, unfollowed: !!meta.busy, rules, guard: meta.guard, refused: meta.refused, gone: meta.gone };
+    const { unfollowed: busy } = live;
     wire(live, undefined, hasGuards(live));
-    if (!rules || (!meta.busy && !hasGuards(live))) {
+    const goesOn = busy || hasGuards(live);
+    if (!live.rules || !goesOn) {
       // Its hooks, static rules and git guard are launch settings, which it can't take on any more: a fresh CLI goes on
       // with its work. One at work without a guard finishes its turn first (finish).
-      debugLog('rules', 'closed a CLI started without the rules or a guard', { agentId: live.agentId, cli: live.cli, busy: !!meta.busy });
+      debugLog('rules', 'closed a CLI started without the rules or a guard', { agentId: live.agentId, cli: live.cli, busy });
       closing.push(endLive(live));
       continue;
     }
     waitAtPrompt(live);
-    // Resizing makes the CLI draw its whole screen again, over whatever the saved copy of the terminal missed.
-    setTimeout(() => quietly(() => (live.proc?.resize(term.cols - 1, term.rows), live.proc?.resize(term.cols, term.rows))), 500);
-    back.push({ agentId: live.agentId, cli: live.cli, resumeId: live.resumeId, busy: !!meta.busy });
+    setTimeout(() => quietly(() => redraw(live)), 500);
+    back.push({ agentId: live.agentId, cli: live.cli, resumeId: live.resumeId, busy: !!busy });
   }
   await Promise.all(closing);
   return back;
