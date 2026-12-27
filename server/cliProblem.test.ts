@@ -5,7 +5,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import type { AgentCli, CliView } from '../shared/types.ts';
 import type { SessionCallbacks, SessionResult } from './agentRunner.ts';
 import type { BoxApi } from './box.ts';
-import { detachBoxClis, startBoxSignIn, startCliSession } from './cliRunner.ts';
+import { detachBoxClis, startBoxSignIn } from './cliRunner.ts';
+import { startCliSession } from './cliSession.ts';
 import { checkOpenCodeVersion, cliProblem, commandFor, detectClis, openCodeVersionProblem } from './clis.ts';
 import { HOME_DIR, STATE_FILE } from './config.ts';
 import { createDemoBackend } from './demo.ts';
