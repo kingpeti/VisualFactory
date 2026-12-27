@@ -489,6 +489,22 @@ describe('BoxMachines leftovers', () => {
     expect(second.boxes).toHaveLength(1);
   });
 
+  it.each(['has', 'has no'])('goes on with the account of a key saved while it looks, which %s Box of theirs', async (has) => {
+    const first = boxWith('');
+    const second = boxWith('');
+    if (has === 'has no') second.boxes.length = 0;
+    let current = first.api;
+    const provider = machines(() => current);
+    await provider.list();
+    first.boxes.length = 0;
+    first.api.get = async () => {
+      current = second.api;
+      return null;
+    };
+    const id = await provider.ensure('a1b2c3d4');
+    expect([first.boxes, second.boxes.map((box) => box.id)]).toEqual([[], [id]]);
+  });
+
   it('saves the work of a Box that is just being paused, before it is removed', async () => {
     const account = boxWith('From abc\n+work\n');
     const provider = machines(account.api);

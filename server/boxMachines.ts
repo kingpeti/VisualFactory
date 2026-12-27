@@ -177,8 +177,8 @@ export class BoxMachines implements MachineProvider {
   }
 
   private async bringUp(machine: string, note?: (text: string) => void): Promise<string> {
-    const api = this.api();
     const info = await this.lookUp(machine);
+    const api = this.api(); // after the look, which goes on with another key that is saved meanwhile
     let id = info?.id;
     if (info?.status === 'paused') {
       note?.('Waking their cloud machine…');
