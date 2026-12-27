@@ -155,7 +155,7 @@ interface PersistedAgent {
   host?: MachineHost; // 'box': their machine is an Upstash Box (docs/cloud.md); absent: a folder on this computer
   boxCli?: BoxCliRecord | null; // a cloud agent's live CLI in their Box, to pick up again after a restart
   needsSignIn?: boolean; // a cloud agent whose CLI waits for the manager to sign it in, in their terminal (docs/cloud.md)
-  saveFirst?: boolean; // since a recovery, or since they left the cloud: their Box, if they have one or get theirs back, may have work nobody goes on with, saved before the next desk resets it
+  saveFirst?: boolean; // since a recovery, another Upstash key, or since they left the cloud: their Box, if they have one or get theirs back, may have work nobody goes on with, saved before the next desk resets it
   status: AgentStatus;
   issueNumber: number | null;
   issueTitle: string | null;
@@ -632,7 +632,6 @@ export class Swarm {
   /** This run started from the copy of the state (startRecovery): what it doesn't know may be wanted again, and stays. */
   private stateLost = false;
   /** Starting from the copy of the state (startRecovery), until its old work is dropped and saved. */
-  private afterRecovery: (() => void)[] = []; // what an ended session asks for meanwhile: nothing new starts before the first save
   private recovering = false;
   private agentRt = new Map<string, AgentRuntime>();
   private seenActivity = new Map<string, SeenActivity>(); // agent id -> their latest action in the log
@@ -736,6 +735,10 @@ export class Swarm {
       office: () => this.state.officeId,
       machines: () => new Set(this.state.agents.filter((a) => a.host === 'box' && a.machine).map((a) => a.machine!)),
       changed: (cloud) => this.broadcast({ type: 'cloud', cloud }),
+      accountChanged: () => {
+        this.saveBeforeNextDesk();
+        void this.writeState().catch((error) => console.warn('could not save the state', error));
+      },
       log: (line) => console.warn(line),
     });
     this.boxMachines = new BoxMachines({
@@ -1047,6 +1050,11 @@ export class Swarm {
     );
   }
 
+  /** What the agents' Boxes have is nobody's to go on with, or not known. */
+  private saveBeforeNextDesk() {
+    for (const agent of this.state.agents) if (agent.role !== 'ceo') agent.saveFirst = true;
+  }
+
   /** Recovery, before the floors sync: what the CEO was at goes, merging waits for the manager, and QA looks at the pull requests again. */
   private dropOldPlans() {
     // An old chat or plan could file its issues twice. An onboarding files none, and only a triage tells the manager of a stuck PR.
@@ -1055,7 +1063,7 @@ export class Swarm {
     if (ceo.job && !stays(ceo.job)) ceo.job = null;
     ceo.queue = ceo.queue.filter(stays);
     for (const agent of agents) if (agent.role === 'ceo') Object.assign(agent, { sessionId: null, sessionCli: null }); // the next chat would go on with the old plan
-    for (const agent of agents) if (agent.role !== 'ceo') agent.saveFirst = true;
+    this.saveBeforeNextDesk();
     for (const request of requests) if (request.status === 'pending') this.decide(request, { status: 'rejected', note: 'Dropped: the office started from an older copy of its state.', decidedBy: 'auto' });
     // Auto-merge may have been turned off since, or a held path added.
     for (const repo of repos) repo.autoMerge = false;
@@ -1083,7 +1091,6 @@ export class Swarm {
       );
     }
     this.recovering = false;
-    for (const next of this.afterRecovery.splice(0)) next();
   }
 
   /**
@@ -1597,11 +1604,11 @@ export class Swarm {
 
   /**
    * Remove a machine, saying where its unpushed work went, or once that it stays; that one, and one still in use, is tried again by sweepMachines.
-   * boxId: only this Box of it (the manager may have changed the Upstash account since it was listed).
+   * boxId: only this Box of it.
    */
   private async removeMachine(machine: string, name: string | null, host: MachineHost = 'local', boxId?: string) {
-    const keep = (id: string | null) => !!this.ownerOf(machine, host) || (!!boxId && id !== boxId);
-    const r = await this.machinesFor({ host }).remove(machine, keep).catch((): Awaited<ReturnType<MachineProvider['remove']>> => ({ removed: false, patches: [] }));
+    const keep = () => !!this.ownerOf(machine, host);
+    const r = await this.machinesFor({ host }).remove(machine, { keep, boxId }).catch((): Awaited<ReturnType<MachineProvider['remove']>> => ({ removed: false, patches: [] }));
     if (r.patches.length) this.postMessage('office', `🧳 ${name ?? 'A former agent'} left work that was on no GitHub branch: saved in ${path.dirname(r.patches[0])}.`);
     if (r.removed && r.leftOut?.length) this.postMessage('office', `⚠️ Some work ${name ?? 'a former agent'} left in their cloud machine is not saved, and went with it: ${firstOf(r.leftOut)}.`);
     if (r.removed) this.machinesKept.delete(machine);
@@ -3316,11 +3323,10 @@ export class Swarm {
   /** Saves what a cloud agent's Box still has of work nobody goes on with (saveFirst). Throws while it can't: a new desk would wipe it, so their task waits. */
   private async saveOldWork(a: PersistedAgent) {
     if (a.host !== 'box' || !a.saveFirst) return;
-    const { patches, leftOut, found, problem } = await this.boxMachines.saveWork(this.machineOf(a));
+    const { patches, leftOut, problem } = await this.boxMachines.saveWork(this.machineOf(a));
     if (patches.length) this.postMessage('office', `🧳 Work in ${a.name}'s cloud machine that was on no GitHub branch is saved in ${path.dirname(patches[0])}.`);
     if (problem) throw new CloudError(`Old work in ${a.name}'s cloud machine could not be saved, and a new desk would wipe it. The next task they get tries again. To go on without that machine, clear their desk and move them to this computer: it stays. (${oneLine(problem)})`, 'other');
     if (leftOut.length) this.postMessage('office', `⚠️ Some work in ${a.name}'s cloud machine is not saved, and a new desk there removes it: ${firstOf(leftOut)}.`);
-    if (!found) return; // it may be on another Upstash account, and theirs again when its key comes back
     delete a.saveFirst;
     this.save();
   }
@@ -3781,13 +3787,8 @@ export class Swarm {
    * who has the context and the worktree, is asked once to finish; after that the issue goes back on the board.
    */
   private noPullRequest(a: PersistedAgent, repo: PersistedRepo) {
-    if (this.recovering) {
-      const run = this.runOf(a);
-      const issue = a.issueNumber; // a sync may find it closed meanwhile, and take it off them
-      return void this.afterRecovery.push(() => this.runOf(a) === run && a.issueNumber === issue && this.noPullRequest(a, repo));
-    }
     const key = `${repo.id}#${a.issueNumber}`;
-    if (this.nudged.has(key)) return this.releaseIssue(a, repo);
+    if (this.recovering || this.nudged.has(key)) return this.releaseIssue(a, repo); // nothing new starts before a recovery is saved
     this.nudged.add(key);
     // message() starts the session before its first await, so the scheduler can't hand this developer other work first.
     void this.message(

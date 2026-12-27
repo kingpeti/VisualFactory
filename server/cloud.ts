@@ -136,6 +136,8 @@ export interface CloudDeps {
   /** The machines that have an agent (a Box of this office for any other machine is an orphan). */
   machines: () => Set<string>;
   changed: (view: CloudView) => void;
+  /** Another key is used from now on, maybe another account's, and an agent may have a Box there already. */
+  accountChanged: () => void;
   log: (line: string) => void;
 }
 
@@ -213,6 +215,7 @@ export class Cloud {
         throw new HttpError(e.kind === 'auth' ? 400 : 502, e.message);
       }
       this.api = api;
+      if (key !== this.secrets.upstashBoxKey) this.deps.accountChanged();
     } else this.api = null;
     this.secrets.upstashBoxKey = key || undefined;
     this.keyError = null;

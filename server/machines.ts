@@ -24,8 +24,8 @@ export interface MachineProvider {
   /** Delete finished swarm/qa branches in the agent's clone that nothing in `keep` names; returns how many went. */
   sweep(machine: string, fullName: string, keep: string[]): Promise<number>;
   /** Remove the machine; work on no remote branch is saved to leftovers first. removed: false while it's in use, or its work can't be saved (problem: why). */
-  /** keep: asked once more right before a cloud machine goes, as saving its work takes a while: its agent may be back. boxId: the Box found for it, null when the account has none. */
-  remove(machine: string, keep?: (boxId: string | null) => boolean): Promise<{ removed: boolean; patches: string[]; leftOut?: string[]; problem?: string }>;
+  /** keep: asked once more right before a cloud machine goes, as saving its work takes a while: its agent may be back. boxId: only this Box of it, as listed: it may have two, or be on another account by now. */
+  remove(machine: string, only?: { keep?: () => boolean; boxId?: string }): Promise<{ removed: boolean; patches: string[]; leftOut?: string[]; problem?: string }>;
   /** The machines that exist. */
   list(): Promise<string[]>;
   /** The agent's worktree is there (a session started in a missing one fails). */

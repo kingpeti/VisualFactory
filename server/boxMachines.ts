@@ -128,7 +128,6 @@ export class BoxMachines implements MachineProvider {
     const info = id && (await api.get(id));
     if (info) return info;
     this.ids.delete(machine);
-    this.ready.delete(machine);
     return remembered ? this.lookUp(machine) : null;
   }
 
@@ -179,16 +178,11 @@ export class BoxMachines implements MachineProvider {
 
   private async bringUp(machine: string, note?: (text: string) => void): Promise<string> {
     const api = this.api();
-    let id = await this.boxId(machine);
-    if (id) {
-      const info = await api.get(id);
-      if (!info) {
-        this.ids.delete(machine);
-        id = null;
-      } else if (info.status === 'paused') {
-        note?.('Waking their cloud machine…');
-        await api.resume(id);
-      }
+    const info = await this.lookUp(machine);
+    let id = info?.id;
+    if (info?.status === 'paused') {
+      note?.('Waking their cloud machine…');
+      await api.resume(info.id);
     }
     if (!id) {
       this.setState(machine, 'creating');
@@ -260,11 +254,16 @@ export class BoxMachines implements MachineProvider {
     return r.output.split('\n').filter((l) => l.startsWith('SWEPT ')).length;
   }
 
-  remove(machine: string, keep: (boxId: string | null) => boolean = () => false): ReturnType<MachineProvider['remove']> {
-    return this.hold(machine, () => this.saveAndRemove(machine, keep));
+  remove(machine: string, { keep = () => false, boxId }: { keep?: () => boolean; boxId?: string } = {}): ReturnType<MachineProvider['remove']> {
+    return this.hold(machine, () => this.saveAndRemove(machine, keep, boxId));
   }
 
-  private async saveAndRemove(machine: string, keep: (boxId: string | null) => boolean): ReturnType<MachineProvider['remove']> {
+  private async saveAndRemove(machine: string, keep: () => boolean, boxId?: string): ReturnType<MachineProvider['remove']> {
+    if (keep()) return { removed: false, patches: [] };
+    if (boxId) {
+      this.ids.set(machine, boxId);
+      this.ready.delete(machine); // of the other one, maybe: should this one stay, what is saved and what is worked in is the same Box
+    }
     let api: BoxApi;
     let info: BoxInfo | null;
     try {
@@ -273,7 +272,7 @@ export class BoxMachines implements MachineProvider {
     } catch (err) {
       return { removed: false, patches: [], problem: (err as Error).message }; // that is not the same as no Box: the next sweep tries
     }
-    if (keep(info?.id ?? null)) return { removed: false, patches: [] };
+    if (keep() || (boxId && info?.id !== boxId)) return { removed: false, patches: [] };
     if (!info) return { removed: true, patches: [] };
     const { id } = info;
     const saved: SavedDesks = { patches: [], leftOut: [] };
@@ -288,7 +287,7 @@ export class BoxMachines implements MachineProvider {
       await this.sleep(machine).catch(() => undefined);
       return { removed: false, patches: await survivors(saved.patches), problem };
     }
-    if (keep(id)) return { removed: false, patches: await survivors(saved.patches) };
+    if (keep()) return { removed: false, patches: await survivors(saved.patches) };
     const removed = await api.remove(id).then(() => true, async (err) => {
       this.deps.log(`could not delete cloud machine ${machine}: ${(err as Error).message}`);
       await this.sleep(machine).catch(() => undefined); // the next sweep tries again
@@ -306,19 +305,18 @@ export class BoxMachines implements MachineProvider {
    * Save what a machine's Box has on no GitHub branch, as remove() does, for an agent between two tasks; the Box stays.
    * CLIs still at work there are stopped first: they would go on writing. problem: why not all of it is saved.
    */
-  saveWork(machine: string): Promise<SavedDesks & { found: boolean; problem: string | null }> {
+  saveWork(machine: string): Promise<SavedDesks & { problem: string | null }> {
     return this.hold(machine, () => this.saveAwake(machine));
   }
 
-  private async saveAwake(machine: string): Promise<SavedDesks & { found: boolean; problem: string | null }> {
+  private async saveAwake(machine: string): Promise<SavedDesks & { problem: string | null }> {
     const saved: SavedDesks = { patches: [], leftOut: [] };
-    let found = false;
     let problem: string | null = null;
+    const account = this.deps.api();
     try {
       const api = this.api();
       const info = await this.lookUp(machine);
       if (info) {
-        found = true;
         if (info.status === 'paused') await api.resume(info.id);
         await sweepStrayClis(api, info.id, []);
         await this.saveDesks(info.id, machine, saved);
@@ -327,7 +325,10 @@ export class BoxMachines implements MachineProvider {
       problem = (err as Error).message;
       await this.sleep(machine).catch(() => undefined); // no new desk is set up there until it works
     }
-    return { patches: await survivors(saved.patches), leftOut: saved.leftOut, found, problem };
+    const patches = await survivors(saved.patches);
+    // With nothing awaited after it: the next desk may be in another account's Box.
+    if (this.deps.api() !== account) problem ??= 'the Upstash key was changed meanwhile';
+    return { patches, leftOut: saved.leftOut, problem };
   }
 
   /** The unpushed work of every worktree in the Box, a patch each, added to `saved`. Throws when it can't tell or can't save. */
@@ -376,10 +377,12 @@ export class BoxMachines implements MachineProvider {
     if (!api) return [];
     const office = this.deps.office();
     const out: string[] = [];
-    for (const b of await api.list()) {
-      const m = b.status === 'deleted' ? null : machineOfBox(b, office);
+    const boxes = (await api.list()).filter((b) => b.status !== 'deleted');
+    for (const b of boxes) {
+      const m = machineOfBox(b, office);
       if (!m) continue;
-      this.ids.set(m, b.id);
+      // Of two with its label it stays the one that is known, else it's the first, as in boxId().
+      if (!boxes.some(({ id }) => id === this.ids.get(m))) this.ids.set(m, b.id);
       if (b.status === 'paused' && !this.states.has(m)) this.states.set(m, 'paused');
       out.push(m);
     }

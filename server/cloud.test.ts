@@ -106,6 +106,7 @@ describe('Cloud', () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cubefarm-cloud-'));
     const views: unknown[] = [];
     const live = new Set(['a1b2c3d4']); // agents' machines
+    const accounts: boolean[] = [];
     const cloud = new Cloud({
       secretsFile: path.join(dir, 'secrets.json'),
       env: { CUBEFARM_CLAUDE_TOKEN: 'sk-ant-oat01-from-env' },
@@ -114,20 +115,25 @@ describe('Cloud', () => {
       office: () => 'k3f9qa',
       machines: () => new Set(live),
       changed: (v) => views.push(v),
+      accountChanged: () => void accounts.push(cloud.boxApi() !== null),
       log: () => undefined,
     });
     await cloud.init();
-    return { cloud, dir, views, live };
+    return { cloud, dir, views, live, accounts };
   };
 
   it('checks a key before saving it, and keeps it out of the view', async () => {
-    const { cloud, dir } = await setup();
+    const { cloud, dir, accounts } = await setup();
     await expect(cloud.setKey('bad-key')).rejects.toThrow(/turned the Box API key away/);
+    expect(accounts).toEqual([]);
     expect(cloud.boxApi()).toBeNull();
     const view = await cloud.setKey('good-key');
     expect(view.keySet).toBe(true);
     expect(JSON.stringify(view)).not.toContain('good-key');
     expect(JSON.parse(await fs.readFile(path.join(dir, 'secrets.json'), 'utf8'))).toEqual({ upstashBoxKey: 'good-key' });
+    // The office is told of another key once it is used, not of the same one again.
+    await cloud.setKey('good-key');
+    expect(accounts).toEqual([true]);
   });
 
   it("counts the account's Boxes and finds this office's orphans", async () => {
