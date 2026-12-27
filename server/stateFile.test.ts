@@ -122,6 +122,12 @@ describe('loadStateFile', () => {
     expect(warnings).toEqual([expect.stringContaining(path.join(folder, kept))]);
   });
 
+  it('changes nothing when the copy goes away while the office starts from it', async () => {
+    await write('{"repos":[', EARLIER);
+    vi.spyOn(fs, 'stat').mockRejectedValue(failing('ENOENT'));
+    await refuses(stateCopyFile(file), 'ENOENT');
+  });
+
   // An antivirus scan may lock the file right after it was read.
   it('keeps the bytes it read of a damaged file, without reading it again', async () => {
     await write('{"repos":[', EARLIER);

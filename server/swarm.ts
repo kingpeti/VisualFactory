@@ -3284,9 +3284,10 @@ export class Swarm {
 
   /** Saves what a cloud agent's Box still has from before a recovery. Throws while it can't: a new desk would wipe it, so their task waits. */
   private async saveOldWork(a: PersistedAgent) {
-    const { patches, problem } = await this.boxMachines.saveWork(this.machineOf(a));
+    const { patches, leftOut, problem } = await this.boxMachines.saveWork(this.machineOf(a));
     if (patches.length) this.postMessage('office', `🧳 Work in ${a.name}'s cloud machine that was on no GitHub branch is saved in ${path.dirname(patches[0])}.`);
     if (problem) throw new CloudError(`Work in ${a.name}'s cloud machine from before the office's recovery could not be saved, and a new desk would wipe it: ${oneLine(problem)}`, 'other');
+    if (leftOut.length) this.postMessage('office', `⚠️ New files over 25 MB in ${a.name}'s cloud machine are not saved, and their new desk removes them: ${leftOut.slice(0, 3).join(', ')}${leftOut.length > 3 ? ` and ${leftOut.length - 3} more` : ''}.`);
     delete a.saveFirst;
     this.save();
   }

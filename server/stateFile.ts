@@ -121,9 +121,7 @@ export async function loadStateFile(file: string, take: Take): Promise<StateLoad
 /** The start without a usable state file: it is damaged, or gone (null). */
 async function loadCopy(file: string, state: Damaged | null, take: Take): Promise<StateLoad> {
   const copy = stateCopyFile(file);
-  const saved = await read(copy, take).catch((error) => {
-    throw refusal(file, state, `its copy ${copy} could not be read (${codeOf(error)})`, 'The copy may be whole: close what holds it, then start the office again.');
-  });
+  const saved = await read(copy, take).catch(unreadCopy(file, state));
   if (saved?.problem === null) return recovery(file, state);
   if (state) {
     const copyToo = saved ? `so is its copy ${copy} (${saved.problem})` : 'there is no copy of an earlier one';
@@ -136,9 +134,13 @@ async function loadCopy(file: string, state: Damaged | null, take: Take): Promis
 const refusal = (file: string, state: Damaged | null, why: string, wayOn: string) =>
   new StateFileError(`The office did not start: its saved state is ${state ? `damaged (${state.problem})` : 'gone'}, and ${why}.\n  ${file}\nNothing was changed. ${wayOn}`);
 
+const unreadCopy = (file: string, state: Damaged | null) => (error: unknown): never => {
+  throw refusal(file, state, `its copy ${stateCopyFile(file)} could not be read (${codeOf(error)})`, 'The copy may be whole: close what holds it, then start the office again.');
+};
+
 /** The start from the copy, which `take` has. */
 async function recovery(file: string, state: Damaged | null): Promise<StateLoad> {
-  const copyAt = (await fs.stat(stateCopyFile(file))).mtimeMs;
+  const { mtimeMs: copyAt } = await fs.stat(stateCopyFile(file)).catch(unreadCopy(file, state));
   if (!state) return { from: 'copy', copyAt, damaged: null };
   const aside = await setAside(file, state.bytes).catch((error) => {
     throw refusal(file, state, `it could not be copied aside first (${codeOf(error)})`, 'Its copy is whole: once the office can write to this folder it starts from that.');

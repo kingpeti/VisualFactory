@@ -68,6 +68,12 @@ function failure(what: string, output: string, secrets: string[]) {
   return new Error(`${what}${tail ? `: ${tail.slice(0, 400)}` : ''}`);
 }
 
+/** What saving a Box's desks came to: the patches, and the new files too big for one (owner/repo: path). */
+interface SavedDesks {
+  patches: string[];
+  leftOut: string[];
+}
+
 const stamp = (d: Date) => `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
 
 export class BoxMachines implements MachineProvider {
@@ -240,26 +246,27 @@ export class BoxMachines implements MachineProvider {
     const api = this.deps.api();
     const id = api ? await this.boxId(machine).catch(() => null) : null;
     if (!api || !id) return { removed: !!api, patches: [] }; // without the key it can't be deleted yet: the next sweep tries
-    const patches: string[] = [];
+    const saved: SavedDesks = { patches: [], leftOut: [] };
     try {
       const info = await api.get(id);
       if (info?.status === 'paused') await api.resume(id);
-      if (info) await this.saveDesks(id, machine, patches);
+      if (info) await this.saveDesks(id, machine, saved);
     } catch (err) {
       // Its work couldn't be saved: keep the Box for the next sweep rather than lose it.
       this.deps.log(`could not save the leftovers of cloud machine ${machine}: ${(err as Error).message}`);
-      return { removed: false, patches: await survivors(patches) };
+      return { removed: false, patches: await survivors(saved.patches) };
     }
+    if (saved.leftOut.length) this.deps.log(`left new files too big for a patch out of the leftovers of cloud machine ${machine}: ${saved.leftOut.join(', ')}`);
     await api.remove(id);
     this.ids.delete(machine);
     this.ready.delete(machine);
     this.states.delete(machine);
-    return { removed: true, patches: await survivors(patches) };
+    return { removed: true, patches: await survivors(saved.patches) };
   }
 
   /** Save what a machine's Box has on no GitHub branch, as remove() does; the Box stays. problem: why not all of it is saved. */
-  async saveWork(machine: string): Promise<{ patches: string[]; problem: string | null }> {
-    const patches: string[] = [];
+  async saveWork(machine: string): Promise<SavedDesks & { problem: string | null }> {
+    const saved: SavedDesks = { patches: [], leftOut: [] };
     let problem: string | null = null;
     try {
       const api = this.api(); // without the key a machine that is there looks like none
@@ -267,36 +274,38 @@ export class BoxMachines implements MachineProvider {
       const info = id && (await api.get(id));
       if (id && info) {
         if (info.status === 'paused') await api.resume(id);
-        await this.saveDesks(id, machine, patches);
+        await this.saveDesks(id, machine, saved);
       }
     } catch (err) {
       problem = (err as Error).message;
     }
-    return { patches: await survivors(patches), problem };
+    return { patches: await survivors(saved.patches), leftOut: saved.leftOut, problem };
   }
 
-  /** The unpushed work of every worktree in the Box, a patch each, added to `patches`. Throws when it can't tell or can't save. */
-  private async saveDesks(id: string, machine: string, patches: string[]): Promise<void> {
+  /** The unpushed work of every worktree in the Box, a patch each, added to `saved`. Throws when it can't tell or can't save. */
+  private async saveDesks(id: string, machine: string, saved: SavedDesks): Promise<void> {
     const api = this.api();
     const listed = await api.run(id, worktreesScript());
     if (listed.code !== 0) throw new Error(`could not list its desks (exit code ${listed.code})`); // -1: the connection dropped
     const repos = listed.output.split('\n').map((l) => l.trim()).filter((l) => /^[\w.-]+\/[\w.-]+$/.test(l));
     for (const fullName of repos) {
-      const work = await this.unpushedWork(id, fullName);
-      if (work) patches.push(await this.saveLeftovers(fullName, machine, work));
+      const { work, leftOut } = await this.unpushedWork(id, fullName);
+      saved.leftOut.push(...leftOut.map((file) => `${fullName}: ${file}`));
+      if (work) saved.patches.push(await this.saveLeftovers(fullName, machine, work));
     }
   }
 
-  /** One worktree's unpushed work as a patch; null when there is none. */
-  private async unpushedWork(id: string, fullName: string): Promise<Buffer | null> {
+  /** One worktree's unpushed work as a patch (null when there is none), and the new files too big for it. */
+  private async unpushedWork(id: string, fullName: string): Promise<{ work: Buffer | null; leftOut: string[] }> {
     const api = this.api();
     const r = await api.run(id, leftoversScript(fullName));
     const answer = /^(SAVED|NONE)\s*$/m.exec(r.output)?.[1];
     if (r.code !== 0 || !answer) throw new Error(`could not look for unpushed work in ${fullName} (exit code ${r.code})`);
-    if (answer === 'NONE') return null;
+    const leftOut = [...r.output.matchAll(/^LEFT_OUT (.+?)\r?$/gm)].map(([, file]) => file);
+    if (answer === 'NONE') return { work: null, leftOut };
     const data = await api.read(id, BOX_LEFTOVERS, { base64: true });
     if (!data) throw new Error(`could not read the unpushed work of ${fullName}`);
-    return Buffer.from(data, 'base64');
+    return { work: Buffer.from(data, 'base64'), leftOut };
   }
 
   async list(): Promise<string[]> {

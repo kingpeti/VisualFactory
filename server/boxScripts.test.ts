@@ -25,6 +25,7 @@ import {
   tmuxAttach,
   tmuxSocket,
   tmuxStart,
+  worktreesScript,
 } from './boxScripts.ts';
 
 const versions = { claude: '2.1.283', playwrightMcp: '0.0.83', codex: '0.163.0' };
@@ -146,9 +147,9 @@ describe('leftoversScript', { timeout: 60_000 }, () => {
   const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, env, encoding: 'utf8', stdio: 'pipe' });
   const write = (name: string, text: string | Buffer) => fs.writeFile(path.join(desk, name), text);
   const save = () => {
-    const script = leftoversScript('acme/web').replaceAll(BOX_HOME, home.replaceAll('\\', '/'));
-    const { status, stdout } = spawnSync(bash, ['-c', script], { env, encoding: 'utf8' });
-    return { status, said: stdout.trim() };
+    const script = leftoversScript('acme/web').replaceAll(BOX_HOME, sq(home.replaceAll('\\', '/')).slice(1, -1));
+    const { status, stdout, stderr } = spawnSync(bash, ['-c', script], { env, encoding: 'utf8' });
+    return { status, said: stdout.trim(), leftOut: stderr.split('\n').filter((line) => line.startsWith('LEFT_OUT')) };
   };
   /** What a clone of the pushed work has once the saved patch is applied to it. */
   const restored = async () => {
@@ -160,7 +161,7 @@ describe('leftoversScript', { timeout: 60_000 }, () => {
   };
 
   beforeEach(async () => {
-    home = await fs.mkdtemp(path.join(os.tmpdir(), 'box leftovers '));
+    home = await fs.mkdtemp(path.join(os.tmpdir(), "ada's box "));
     desk = path.join(home, 'work', 'acme__web');
     env = { ...process.env, GIT_CONFIG_GLOBAL: path.join(home, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1' };
     await fs.writeFile(path.join(home, 'gitconfig'), ['[user]', 'name = Ada', 'email = ada@example.com'].join('\n'));
@@ -181,23 +182,42 @@ describe('leftoversScript', { timeout: 60_000 }, () => {
     await write('app.txt', 'two\n');
     await write('new file.txt', 'new\n');
     await write('dist.txt', 'built\n');
-    const before = git(desk, 'status', '--porcelain');
-    expect(save()).toEqual({ status: 0, said: 'SAVED' });
+    git(desk, 'config', 'status.showUntrackedFiles', 'no'); // the agent's own, or the repo's
+    const before = git(desk, 'status', '--porcelain', '-uall');
+    expect(save()).toEqual({ status: 0, said: 'SAVED', leftOut: [] });
     expect(await restored()).toEqual({ '.gitignore': 'dist.txt\n', 'app.txt': 'two\n', 'new file.txt': 'new\n' });
-    expect(git(desk, 'status', '--porcelain')).toBe(before);
+    expect(git(desk, 'status', '--porcelain', '-uall')).toBe(before);
+  });
+
+  it('saves a desk that has nothing but a new file, whatever its git settings hide', async () => {
+    git(desk, 'config', 'status.showUntrackedFiles', 'no');
+    await write('new.txt', 'new\n');
+    expect(save()).toMatchObject({ status: 0, said: 'SAVED' });
+    expect(await restored()).toMatchObject({ 'new.txt': 'new\n' });
   });
 
   it('saves a commit nobody pushed', async () => {
     await write('app.txt', 'committed\n');
     git(desk, 'commit', '-q', '-a', '-m', 'second');
-    expect(save()).toEqual({ status: 0, said: 'SAVED' });
+    expect(save()).toMatchObject({ status: 0, said: 'SAVED' });
     expect(await restored()).toMatchObject({ 'app.txt': 'committed\n' });
   });
 
-  it('has nothing to save on a clean desk, or when all there is is a new file over 25 MB', async () => {
-    expect(save()).toEqual({ status: 0, said: 'NONE' });
-    await write('video.bin', Buffer.alloc(25 * 1024 * 1024 + 1));
-    expect(save()).toEqual({ status: 0, said: 'NONE' });
+  it('has nothing to save on a clean desk, and names a new file over 25 MB, which it leaves out', async () => {
+    expect(save()).toEqual({ status: 0, said: 'NONE', leftOut: [] });
+    await write('my video.bin', Buffer.alloc(25 * 1024 * 1024 + 1));
+    expect(save()).toEqual({ status: 0, said: 'NONE', leftOut: ['LEFT_OUT my video.bin'] });
+  });
+
+  it('lists the desks to save, none without the folder, and fails when it cannot', async () => {
+    const list = (from: string) => {
+      const { status, stdout } = spawnSync(bash, ['-c', worktreesScript().replaceAll(BOX_HOME, sq(from.replaceAll('\\', '/')).slice(1, -1)).replace('ls -1', from === home ? 'ls -1' : 'ls --no-such-option')], { env, encoding: 'utf8' });
+      return { status, repos: stdout.trim() };
+    };
+    expect(list(home)).toEqual({ status: 0, repos: 'acme/web' });
+    expect(list(path.join(home, '.cubefarm'))).toEqual({ status: 0, repos: '' });
+    await fs.mkdir(path.join(home, 'broken', 'work'), { recursive: true });
+    expect(list(path.join(home, 'broken')).status).not.toBe(0);
   });
 
   it('says neither when a step fails', async () => {

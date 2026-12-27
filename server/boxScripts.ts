@@ -207,7 +207,8 @@ const NEW_FILE_MAX_BYTES = 25 * 1024 * 1024;
 
 /**
  * Save the worktree's modified files, its new (untracked, non-ignored) files and its unpushed commits to BOX_LEFTOVERS.
- * Prints SAVED or NONE; a step that fails ends it with that step's exit code and neither.
+ * Prints SAVED or NONE; a step that fails ends it with that step's exit code and neither. A new file too big for it is
+ * named on a line of its own (LEFT_OUT, on stderr: stdout goes into the index there).
  */
 export function leftoversScript(fullName: string): string {
   checkRepo(fullName);
@@ -215,7 +216,7 @@ export function leftoversScript(fullName: string): string {
     `cd ${sq(boxDeskDir(fullName))} 2>/dev/null || { echo NONE; exit 0; }`,
     'git rev-parse --verify -q HEAD >/dev/null || { echo NONE; exit 0; }',
     'set -eo pipefail',
-    'D=$(git status --porcelain)',
+    'D=$(git status --porcelain --untracked-files=normal)', // whatever the repo's or the agent's git settings hide
     'C=$(git rev-list --count HEAD --not --remotes)',
     'if [ -z "$D" ] && [ "$C" = 0 ]; then echo NONE; exit 0; fi',
     'T=$(mktemp -d)',
@@ -225,7 +226,7 @@ export function leftoversScript(fullName: string): string {
     'cp "$(git rev-parse --git-path index)" "$X"',
     'export GIT_INDEX_FILE="$X"',
     'git add -u',
-    `git ls-files -z -o --exclude-standard | while IFS= read -r -d '' F; do if [ -L "$F" ] || { [ -f "$F" ] && [ "$(wc -c < "$F")" -le ${NEW_FILE_MAX_BYTES} ]; }; then printf '%s\\0' "$F"; fi; done | git update-index -z --add --stdin`,
+    `git ls-files -z -o --exclude-standard | while IFS= read -r -d '' F; do if [ -L "$F" ] || { [ -f "$F" ] && [ "$(wc -c < "$F")" -le ${NEW_FILE_MAX_BYTES} ]; }; then printf '%s\\0' "$F"; elif [ -f "$F" ]; then printf 'LEFT_OUT %s\\n' "$F" >&2; fi; done | git update-index -z --add --stdin`,
     'git diff --cached HEAD --binary --output="$T/zz-uncommitted.patch"',
     `cat $(ls "$T"/* | sort) > ${sq(BOX_LEFTOVERS)}`,
     'rm -rf "$T" "$X"',
@@ -233,8 +234,11 @@ export function leftoversScript(fullName: string): string {
   ].join('\n');
 }
 
-/** The repos the Box has worktrees for (owner/repo). */
-export const worktreesScript = () => `ls -1 ${sq(`${BOX_HOME}/work`)} 2>/dev/null | sed 's#__#/#' || true`;
+/** The repos the Box has worktrees for (owner/repo); none without the folder. Fails when it can't be listed: its desks are saved by this list. */
+export function worktreesScript(): string {
+  const work = sq(`${BOX_HOME}/work`);
+  return `[ -d ${work} ] || exit 0; set -o pipefail; ls -1 ${work} | sed 's#__#/#'`;
+}
 
 /** Start a session's CLI in its own tmux server and attach to it (the launcher reads the command line from a file). */
 export function tmuxStart(token: string, cols: number, rows: number): string {

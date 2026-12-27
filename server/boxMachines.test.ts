@@ -285,10 +285,10 @@ describe('BoxMachines leftovers', () => {
     expect(patches.map((file) => path.dirname(file))).toEqual([folder]);
     expect(problem).toBe('Upstash is down');
     const { api } = prunedBox();
-    expect(await machines({ ...api, get: () => Promise.reject(new Error('no answer')) }).saveWork('a1b2c3d4')).toEqual({ patches: [], problem: 'no answer' });
+    expect(await machines({ ...api, get: () => Promise.reject(new Error('no answer')) }).saveWork('a1b2c3d4')).toEqual({ patches: [], leftOut: [], problem: 'no answer' });
     // Without the key nobody can tell, which isn't the same as a machine that was never made.
-    expect(await machines(null).saveWork('a1b2c3d4')).toEqual({ patches: [], problem: expect.stringContaining('Upstash Box API key') });
-    expect(await machines(api).saveWork('ffffffff')).toEqual({ patches: [], problem: null });
+    expect(await machines(null).saveWork('a1b2c3d4')).toMatchObject({ patches: [], problem: expect.stringContaining('Upstash Box API key') });
+    expect(await machines(api).saveWork('ffffffff')).toEqual({ patches: [], leftOut: [], problem: null });
   });
 
   // A dropped connection is no error of the call: the command ends with -1 and whatever it said until then.
@@ -301,7 +301,7 @@ describe('BoxMachines leftovers', () => {
   ])('keeps the Box and says so when %s', async (_what, breakIt, problem) => {
     const account = boxWith('From abc\n+work\n');
     breakIt(account);
-    expect(await machines(account.api).saveWork('a1b2c3d4')).toEqual({ patches: [], problem: expect.stringContaining(problem) });
+    expect(await machines(account.api).saveWork('a1b2c3d4')).toMatchObject({ patches: [], problem: expect.stringContaining(problem) });
     expect(await machines(account.api).remove('a1b2c3d4')).toMatchObject({ removed: false, patches: [] });
     expect(account.boxes).toHaveLength(1);
   });
@@ -309,7 +309,13 @@ describe('BoxMachines leftovers', () => {
   it('takes no word of git for the answer', async () => {
     const account = boxWith('From abc\n+work\n');
     answerTo(account.api, 'format-patch', { code: 0, output: "warning: in the working copy of 'SAVED.md', LF will be replaced by CRLF\nNONE\n" });
-    expect(await machines(account.api).saveWork('a1b2c3d4')).toEqual({ patches: [], problem: null });
+    expect(await machines(account.api).saveWork('a1b2c3d4')).toEqual({ patches: [], leftOut: [], problem: null });
+  });
+
+  it('names the new files that are too big to be saved', async () => {
+    const account = boxWith('From abc\n+work\n');
+    answerTo(account.api, 'format-patch', { code: 0, output: 'LEFT_OUT my video.bin\r\nLEFT_OUT data/dump.sql\nNONE\n' });
+    expect(await machines(account.api).saveWork('a1b2c3d4')).toEqual({ patches: [], leftOut: ['acme/leftovers: my video.bin', 'acme/leftovers: data/dump.sql'], problem: null });
   });
 
   it("prunes a patch aged 31 days when it saves a removed machine's work", async () => {

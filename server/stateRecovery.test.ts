@@ -33,7 +33,7 @@ interface Internals {
   beginTask(agent: { name: string }, job: { task: string; issueNumber?: number; prNumber?: number }): unknown;
   runCeoJob(agent: unknown, job: CeoJob): Promise<void>;
   readyIssues(repo: { id: string }): { issue: { number: number } }[];
-  boxMachines: { list(): Promise<string[]>; sweepStrays(machine: string, keep: string[]): Promise<number>; saveWork(machine: string): Promise<{ patches: string[]; problem: string | null }>; pause(machine: string): Promise<void>; prepareDesk(machine: string): Promise<string>; installDeps(machine: string): Promise<string> };
+  boxMachines: { list(): Promise<string[]>; sweepStrays(machine: string, keep: string[]): Promise<number>; saveWork(machine: string): Promise<{ patches: string[]; leftOut: string[]; problem: string | null }>; pause(machine: string): Promise<void>; prepareDesk(machine: string): Promise<string>; installDeps(machine: string): Promise<string> };
   prepare(agent: unknown, repo: unknown, base: object, branch: string): Promise<{ cwd: string } | null>;
 }
 
@@ -426,7 +426,7 @@ describe('the work in the copy', { timeout: 20_000 }, () => {
     vi.spyOn(internals.boxMachines, 'saveWork').mockImplementation(async (machine) => {
       steps.push(`save ${machine}`);
       if (stopped) linus.status = 'stopped';
-      return steps.length === 1 ? { patches: [], problem: 'the connection dropped' } : { patches: [patch], problem: null };
+      return steps.length === 1 ? { patches: [], leftOut: [], problem: 'the connection dropped' } : { patches: [patch], leftOut: ['demo-co/pixel-todo: video.bin'], problem: null };
     });
     vi.spyOn(internals.boxMachines, 'prepareDesk').mockImplementation(async () => {
       steps.push('new desk');
@@ -443,6 +443,7 @@ describe('the work in the copy', { timeout: 20_000 }, () => {
     expect(steps).toEqual(['save 11005000']);
     expect(await nextTask()).toMatchObject({ cwd: '/desk' });
     expect(phone()).toContainEqual(`🧳 Work in Linus's cloud machine that was on no GitHub branch is saved in ${path.dirname(patch)}.`);
+    expect(phone()).toContainEqual(expect.stringContaining('their new desk removes them: demo-co/pixel-todo: video.bin.'));
     await nextTask();
     expect(steps).toEqual(['save 11005000', 'save 11005000', 'new desk', 'new desk']);
 
