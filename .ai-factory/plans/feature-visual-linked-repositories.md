@@ -142,7 +142,7 @@ Chosen: tests at Swarm level on the demo backend, with expected values written o
 Vitest snapshots (the repo has none, and `-u` accepts any change unread) and a Playwright spec (CI doesn't run e2e).
 These tests pass today. Before each commit, break the line a test guards once by hand and see it fail.
 
-- [ ] Task 1.1: The saved state of an office without the new features. (depends on nothing)
+- [x] Task 1.1: The saved state of an office without the new features. (depends on nothing)
   Files: `server/savedOffice.samples.ts`, `server/savedState.test.ts` (new).
   `savedOffice(): Record<string, unknown>` returns a fresh object: state.json as main writes it today, all 14
   top-level keys (settings, repos, agents, qa, requests, ceo, messages, phoneReadAt, prLimits, ops, held, progress,
@@ -159,7 +159,7 @@ These tests pass today. Before each commit, break the line a test guards once by
   only settings, repos, agents and qa (the first version's keys) loads with autoMerge true and holdPaths [].
   Logging: none.
 
-- [ ] Task 1.2: Who gets work, and in what order. (depends on nothing)
+- [x] Task 1.2: Who gets work, and in what order. (depends on nothing)
   Files: `server/schedule.test.ts` (new).
   Harness: demo backend, `deskExists` true, `startSession` a stub, `Swarm.prepare` a promise that never settles, so
   the real `schedule()`, `assign`, `runQa` and `runFix` mark agents busy and nothing goes further. The test sets
@@ -177,7 +177,7 @@ These tests pass today. Before each commit, break the line a test guards once by
   "(until #n)" test edits it there.
   Logging: none.
 
-- [ ] Task 1.3: Repairs on held pull requests, and none with auto-merge off. (depends on nothing)
+- [x] Task 1.3: Repairs on held pull requests, and none with auto-merge off. (depends on nothing)
   Files: `server/mergeHolds.test.ts` (edit: `floor()` also returns `setPull(patch: Partial<PullInfo>)`).
   Tests: a PR held by `swarm:hold` with a red Actions check gets `rerunFailedJobs` once for its head and, past
   `RERUN_GRACE_MS` and still red, goes back with fixReason `checks` and mergeFixes 1; a conflicting one goes back with
@@ -185,7 +185,7 @@ These tests pass today. Before each commit, break the line a test guards once by
   gets no re-run, no send-back and no merge, and stays `passed`: the gap #120 is about.
   Logging: none.
 
-- [ ] Task 1.4: The office stops in the middle of work. (depends on 1.1)
+- [x] Task 1.4: The office stops in the middle of work. (depends on 1.1)
   Files: `server/restartOffice.test.ts` (new).
   Uses `savedOffice()` with one agent or record changed per row, and `demo: false` on the backend where a session has
   to resume (the demo resumes nobody, see ceoCli.test.ts). The rows are the crash points, one `it.each`:
@@ -197,7 +197,7 @@ These tests pass today. Before each commit, break the line a test guards once by
   These fail if a new field or status (#126 adds "paused until") falls through `reconcileRestart` or `recover`.
   Logging: none.
 
-- [ ] Task 1.5: What the office tells its sessions and the CEO. (depends on nothing)
+- [x] Task 1.5: What the office tells its sessions and the CEO. (depends on nothing)
   Files: `server/officeWords.test.ts` (new), `server/ceo.test.ts` (edit).
   ceo.test.ts: `ceoSystemPrompt` and `ceoJobPrompt` for chat, triage, onboard, plan and review, word for word (today
   only fragments). They stay in ceo.ts; #109 splits only `createOfficeTools`.
@@ -208,7 +208,7 @@ These tests pass today. Before each commit, break the line a test guards once by
   provider is paused.
   Logging: none.
 
-- [ ] Task 1.6: One issue from backlog to merge, and the written baseline. (depends on 1.1 to 1.5)
+- [x] Task 1.6: One issue from backlog to merge, and the written baseline. (depends on 1.1 to 1.5)
   Files: `server/officeLoop.test.ts` (new), `docs/fork.md` (edit).
   `createDemoBackend({ floors: 1, agents: 4 })` (no usage warning at that size), fake clock as in scale.test.ts, and
   `Math.random` as a seeded sequence within 0.4 to 0.9, so that QA passes, checks are green and no merge leaves a
