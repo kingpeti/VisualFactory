@@ -274,8 +274,9 @@ describe('BoxMachines leftovers', () => {
       during.add(account.boxes[0].status);
       return run(...args);
     };
-    const { patches, problem } = await machines(account.api).saveWork('a1b2c3d4');
+    const { patches, leftOut, problem } = await machines(account.api).saveWork('a1b2c3d4');
     expect(patches.map((file) => path.dirname(file))).toEqual([folder]);
+    expect(leftOut).toEqual(['acme/pruned: its patch (the leftovers folder is full)']);
     expect(problem).toBeNull();
     expect(during).not.toContain('paused'); // nothing runs in a Box that sleeps
     expect(account.boxes).toHaveLength(1);
@@ -448,6 +449,18 @@ describe('BoxMachines leftovers', () => {
     expect(await Promise.all([1, 2, 3].map(() => provider.ensure('a1b2c3d4')))).toEqual(['box-2', 'box-2', 'box-2']);
   });
 
+  it('says where the work of a Box is that Upstash does not delete, and what is not saved', async () => {
+    const account = boxWith('From abc\n+work\n');
+    answerTo(account.api, "ls -1 '/workspace/home/work'", { code: 0, output: 'acme/leftovers\n' });
+    account.api.remove = async () => {
+      throw new Error('Upstash is down');
+    };
+    expect(await machines(account.api).remove('a1b2c3d4')).toEqual({ removed: false, patches: [expect.any(String)], leftOut: [] });
+    expect(account.boxes[0].status).toBe('paused');
+    const pruned = await machines(prunedBox().api).remove('a1b2c3d4');
+    expect(pruned).toMatchObject({ removed: true, leftOut: ['acme/pruned: its patch (the leftovers folder is full)'] });
+  });
+
   it('is not held up by a Box that could not be paused', async () => {
     const account = fakeAccount([{ id: 'old', name: 'cubefarm-k3f9qa-a1b2c3d4', labels: boxLabels('k3f9qa', 'a1b2c3d4'), status: 'running' }]);
     const provider = machines(account.api);
@@ -460,12 +473,37 @@ describe('BoxMachines leftovers', () => {
     expect(await awake).toBe('old');
   });
 
+  it('stops strays before a new CLI can start, and says so when Upstash cannot tell what runs there', async () => {
+    const account = fakeAccount([{ id: 'old', name: 'cubefarm-k3f9qa-a1b2c3d4', labels: boxLabels('k3f9qa', 'a1b2c3d4'), status: 'running' }]);
+    const { run, get } = account.api;
+    let listed = false;
+    account.api.run = async (id, script, o) => {
+      if (script === tmuxList()) await new Promise((resolve) => setTimeout(resolve, 20));
+      listed ||= script === tmuxList();
+      return run(id, script, o);
+    };
+    const provider = machines(account.api);
+    const sweeping = provider.sweepStrays('a1b2c3d4', []);
+    await provider.ensure('a1b2c3d4');
+    expect(listed).toBe(true);
+    expect(await sweeping).toBe(0);
+    account.api.get = async () => {
+      throw new Error('Upstash is down');
+    };
+    await expect(provider.sweepStrays('a1b2c3d4', [])).rejects.toThrow('Upstash is down');
+    account.api.get = get;
+    account.boxes[0].status = 'paused';
+    account.calls.length = 0;
+    expect(await provider.sweepStrays('a1b2c3d4', [])).toBe(0);
+    expect(account.calls).toEqual([]); // nothing runs in a Box that sleeps, and a command would wake it
+  });
+
   it('does not say a Box is gone when Upstash cannot say whether there is one', async () => {
     const account = fakeAccount();
     account.api.list = async () => {
       throw new Error('Upstash is down');
     };
-    await expect(machines(account.api).remove('a1b2c3d4')).rejects.toThrow('Upstash is down');
+    expect(await machines(account.api).remove('a1b2c3d4')).toEqual({ removed: false, patches: [], problem: 'Upstash is down' });
   });
 
   // It has no session of the agent's: they are between two tasks.
@@ -490,7 +528,7 @@ describe('BoxMachines leftovers', () => {
   it('names the new files that are too big to be saved', async () => {
     const account = boxWith('From abc\n+work\n');
     answerTo(account.api, 'format-patch', { code: 0, output: 'LEFT_OUT my video.bin\r\nLEFT_OUT data/dump.sql\nNONE\n' });
-    expect(await machines(account.api).saveWork('a1b2c3d4')).toEqual({ patches: [], leftOut: ['acme/leftovers: my video.bin', 'acme/leftovers: data/dump.sql'], problem: null });
+    expect(await machines(account.api).saveWork('a1b2c3d4')).toEqual({ patches: [], leftOut: ['acme/leftovers: my video.bin (over 25 MB)', 'acme/leftovers: data/dump.sql (over 25 MB)'], problem: null });
   });
 
   it("prunes a patch aged 31 days when it saves a removed machine's work", async () => {

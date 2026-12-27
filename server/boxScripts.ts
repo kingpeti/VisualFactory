@@ -224,6 +224,9 @@ export function leftoversScript(fullName: string): string {
     'set -eo pipefail',
     'git rev-parse --git-dir >/dev/null', // git can't read the desk: that is not the same as nothing to save
     `T=; X=; trap 'rm -rf "$T" "$X"' EXIT`,
+    // git only warns of a new folder it can't look into, and goes on without it.
+    'W=$(LC_ALL=C git ls-files -o --exclude-standard 2>&1 >/dev/null)',
+    `case "$W" in *'could not open directory'*) printf '%s\\n' "$W" >&2; exit 1;; esac`,
     // The desk's own branch, as on this PC: the others are earlier tasks, and a squash-merged one looks as if it was never pushed.
     // Off any branch (a stopped rebase, a look at another commit) the work is on one of them. A new orphan branch has no commit yet.
     'BASE=HEAD; TIPS=HEAD',
@@ -244,7 +247,7 @@ export function leftoversScript(fullName: string): string {
     'export GIT_INDEX_FILE="$X"',
     '[ -f "$X" ] || git read-tree "$BASE"',
     'git add -u',
-    `git ls-files -z -o --exclude-standard | while IFS= read -r -d '' F; do if [ -L "$F" ] || { [ -f "$F" ] && [ "$(wc -c < "$F")" -le ${NEW_FILE_MAX_BYTES} ]; }; then printf '%s\\0' "$F"; elif [ -f "$F" ]; then printf 'LEFT_OUT %s\\n' "\${F//[[:cntrl:]]/?}" >&2; fi; done | git update-index -z --add --stdin`,
+    `git ls-files -z -o --exclude-standard | while IFS= read -r -d '' F; do if [ ! -L "$F" ]; then [ -f "$F" ] || continue; S=$(wc -c < "$F") || exit 1; if [ "$S" -gt ${NEW_FILE_MAX_BYTES} ]; then printf 'LEFT_OUT %s\\n' "\${F//[[:cntrl:]]/?}" >&2; continue; fi; fi; printf '%s\\0' "$F"; done | git update-index -z --add --stdin`,
     `git diff --cached "$BASE" ${format} > "$T/zz-uncommitted.patch"`,
     `cat $(ls "$T"/* | sort) > ${sq(BOX_LEFTOVERS)}`,
     `if [ -s ${sq(BOX_LEFTOVERS)} ]; then echo SAVED; else echo NONE; fi`,

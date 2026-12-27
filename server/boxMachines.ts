@@ -69,7 +69,7 @@ function failure(what: string, output: string, secrets: string[]) {
   return new Error(`${what}${tail ? `: ${tail.slice(0, 400)}` : ''}`);
 }
 
-/** What saving a Box's desks came to: the patches, and the new files too big for one (owner/repo: path). */
+/** What saving a Box's desks came to: the patches, and what is in none (owner/repo: what, and why). */
 interface SavedDesks {
   patches: string[];
   leftOut: string[];
@@ -248,14 +248,20 @@ export class BoxMachines implements MachineProvider {
     return r.output.split('\n').filter((l) => l.startsWith('SWEPT ')).length;
   }
 
-  remove(machine: string): Promise<{ removed: boolean; patches: string[]; problem?: string }> {
+  remove(machine: string): ReturnType<MachineProvider['remove']> {
     return this.hold(machine, () => this.saveAndRemove(machine));
   }
 
-  private async saveAndRemove(machine: string): Promise<{ removed: boolean; patches: string[]; problem?: string }> {
+  private async saveAndRemove(machine: string): ReturnType<MachineProvider['remove']> {
     const api = this.deps.api();
-    const id = api && (await this.boxId(machine)); // throws when Upstash can't say: that is not the same as no Box
-    if (!api || !id) return { removed: !!api, patches: [] }; // without the key it can't be deleted yet: the next sweep tries
+    if (!api) return { removed: false, patches: [] }; // without the key it can't be deleted yet: the next sweep tries
+    let id: string | null;
+    try {
+      id = await this.boxId(machine);
+    } catch (err) {
+      return { removed: false, patches: [], problem: (err as Error).message }; // that is not the same as no Box
+    }
+    if (!id) return { removed: true, patches: [] };
     const saved: SavedDesks = { patches: [], leftOut: [] };
     try {
       const info = await api.get(id);
@@ -268,11 +274,17 @@ export class BoxMachines implements MachineProvider {
       await this.sleep(machine).catch(() => undefined);
       return { removed: false, patches: await survivors(saved.patches), problem };
     }
-    await api.remove(id);
-    this.ids.delete(machine);
-    this.ready.delete(machine);
-    this.states.delete(machine);
-    return { removed: true, patches: await survivors(saved.patches) };
+    const removed = await api.remove(id).then(() => true, async (err) => {
+      this.deps.log(`could not delete cloud machine ${machine}: ${(err as Error).message}`);
+      await this.sleep(machine).catch(() => undefined); // the next sweep tries again
+      return false;
+    });
+    if (removed) {
+      this.ids.delete(machine);
+      this.ready.delete(machine);
+      this.states.delete(machine);
+    }
+    return { removed, patches: await survivors(saved.patches), leftOut: saved.leftOut };
   }
 
   /**
@@ -308,23 +320,26 @@ export class BoxMachines implements MachineProvider {
     const listed = await api.run(id, worktreesScript());
     if (listed.code !== 0) throw failure(`could not list its desks (exit code ${listed.code})`, listed.output, this.deps.secrets()); // -1: the connection dropped
     const repos = listed.output.split('\n').map((l) => l.trim()).filter((l) => /^[\w.-]+\/[\w.-]+$/.test(l));
+    const patches: [fullName: string, patch: string][] = []; // a later one may push out an earlier one
     for (const fullName of repos) {
       const { work, leftOut } = await this.unpushedWork(id, fullName);
-      saved.leftOut.push(...leftOut.map((file) => `${fullName}: ${file}`));
-      if (work) await this.saveOnce(fullName, machine, work, saved);
+      saved.leftOut.push(...leftOut.map((file) => `${fullName}: ${file} (over 25 MB)`));
+      if (work) patches.push([fullName, await this.saveOnce(fullName, machine, work, saved)]);
     }
-    if (saved.leftOut.length) this.deps.log(`left new files too big for a patch out of the leftovers of cloud machine ${machine}: ${saved.leftOut.join(', ')}`);
+    for (const [fullName, patch] of patches) if (!(await survivors([patch])).length) saved.leftOut.push(`${fullName}: its patch (the leftovers folder is full)`);
+    if (saved.leftOut.length) this.deps.log(`not saved from cloud machine ${machine}: ${saved.leftOut.join(', ')}`);
   }
 
   /** Not again when the same work was saved before, as another desk of the machine failed then, and its patch is still there. */
-  private async saveOnce(fullName: string, machine: string, work: Buffer, saved: SavedDesks): Promise<void> {
+  private async saveOnce(fullName: string, machine: string, work: Buffer, saved: SavedDesks): Promise<string> {
     const desk = `${machine} ${fullName}`;
     const digest = createHash('sha256').update(work).digest('hex');
     const last = this.savedWork.get(desk);
-    if (last?.digest === digest && (await survivors([last.patch])).length) return;
+    if (last?.digest === digest && (await survivors([last.patch])).length) return last.patch;
     const patch = await this.saveLeftovers(fullName, machine, work);
     saved.patches.push(patch);
     this.savedWork.set(desk, { digest, patch });
+    return patch;
   }
 
   /** One worktree's unpushed work as a patch (null when there is none), and the new files too big for it. */
@@ -393,9 +408,18 @@ export class BoxMachines implements MachineProvider {
     }
   }
 
-  /** Stop CLIs in a running Box that no record names (a paused Box has none: its tmux went with the pause). */
-  async sweepStrays(machine: string, keepTokens: string[]): Promise<number> {
-    const id = await Promise.race([this.running(machine), new Promise<null>((r) => setTimeout(() => r(null), 20_000))]);
+  /** Stop CLIs in a running Box that no record names (a paused Box has none: its tmux went with the pause). Throws when Upstash can't say what runs there. */
+  sweepStrays(machine: string, keepTokens: string[]): Promise<number> {
+    return this.hold(machine, () => this.stopStrays(machine, keepTokens));
+  }
+
+  private async stopStrays(machine: string, keepTokens: string[]): Promise<number> {
+    const look = async () => {
+      const id = await this.boxId(machine);
+      const info = id && (await this.api().get(id));
+      return info && LIVE.includes(info.status) ? id : null;
+    };
+    const id = await Promise.race([look(), new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Upstash did not answer in 20 seconds')), 20_000))]);
     return id ? sweepStrayClis(this.api(), id, keepTokens) : 0;
   }
 
@@ -426,7 +450,7 @@ export class BoxMachines implements MachineProvider {
   putAway(machine: string): Promise<void> {
     return this.hold(machine, async () => {
       try {
-        await this.sweepStrays(machine, []);
+        await this.stopStrays(machine, []);
       } finally {
         await this.sleep(machine); // what couldn't be stopped stands still at least
       }

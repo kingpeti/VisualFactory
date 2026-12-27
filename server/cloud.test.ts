@@ -105,18 +105,19 @@ describe('Cloud', () => {
   const setup = async (boxes: BoxInfo[] = [], ok = true) => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cubefarm-cloud-'));
     const views: unknown[] = [];
+    const live = new Set(['a1b2c3d4']); // agents' machines
     const cloud = new Cloud({
       secretsFile: path.join(dir, 'secrets.json'),
       env: { CUBEFARM_CLAUDE_TOKEN: 'sk-ant-oat01-from-env' },
       boxes: (key) => fakeApi(boxes, ok && key === 'good-key'),
       ghToken: async () => 'gho_login_token',
       office: () => 'k3f9qa',
-      machines: () => new Set(['a1b2c3d4']),
+      machines: () => new Set(live),
       changed: (v) => views.push(v),
       log: () => undefined,
     });
     await cloud.init();
-    return { cloud, dir, views };
+    return { cloud, dir, views, live };
   };
 
   it('checks a key before saving it, and keeps it out of the view', async () => {
@@ -139,8 +140,31 @@ describe('Cloud', () => {
     const { cloud } = await setup(boxes);
     await cloud.setKey('good-key');
     expect(cloud.view().boxes).toEqual({ total: 4, running: 1, paused: 1, orphans: 1 });
-    expect(await cloud.deleteOrphans()).toEqual({ deleted: 1 });
-    expect(boxes.map((b) => b.id)).toEqual(['1', '3', '4']);
+    // Through whoever saves their work first; one whose work can't be saved stays.
+    const asked: string[] = [];
+    const remove = (gone: boolean) => async (machine: string) => {
+      asked.push(machine);
+      if (gone) boxes.splice(boxes.findIndex((box) => box.id === '2'), 1);
+      return gone;
+    };
+    expect(await cloud.deleteOrphans(remove(false))).toEqual({ deleted: 0 });
+    expect(cloud.view().boxes?.orphans).toBe(1);
+    expect(await cloud.deleteOrphans(remove(true))).toEqual({ deleted: 1 });
+    expect(asked).toEqual(['deadbeef', 'deadbeef']);
+    expect(boxes.map((box) => box.id)).toEqual(['1', '3', '4']);
+  });
+
+  it('keeps an orphan whose agent came back while the ones before it were saved', async () => {
+    const boxes: BoxInfo[] = ['aaaaaaaa', 'bbbbbbbb'].map((machine) => ({ id: machine, name: machine, labels: boxLabels('k3f9qa', machine), status: 'running' }));
+    const { cloud, live } = await setup(boxes);
+    await cloud.setKey('good-key');
+    const asked: string[] = [];
+    await cloud.deleteOrphans(async (machine) => {
+      asked.push(machine);
+      live.add('bbbbbbbb');
+      return true;
+    });
+    expect(asked).toEqual(['aaaaaaaa']);
   });
 
   it('reads the subscription token from the environment and lists every secret to scrub', async () => {

@@ -33,10 +33,13 @@ interface Internals {
   beginTask(agent: { name: string }, job: { task: string; issueNumber?: number; prNumber?: number }): unknown;
   runCeoJob(agent: unknown, job: CeoJob): Promise<void>;
   readyIssues(repo: { id: string }): { issue: { number: number } }[];
-  removeMachine(machine: string, name: string | null, host: string): Promise<void>;
+  removeMachine(machine: string, name: string | null, host: string): Promise<boolean>;
+  cloud: { boxApi(): object | null; deleteOrphans(remove: (machine: string) => Promise<boolean>): Promise<{ deleted: number }> };
+  signIns: Map<string, object>;
+  backend: { cloud: { reconnect(...args: unknown[]): Promise<unknown[]> } };
   moveAgent(agent: SavedRow, to: string): void;
   reconcileRestart(...args: unknown[]): Promise<unknown>;
-  boxMachines: { remove(machine: string): Promise<{ removed: boolean; patches: string[]; problem?: string }>; list(): Promise<string[]>; sweepStrays(machine: string, keep: string[]): Promise<number>; saveWork(machine: string): Promise<{ patches: string[]; leftOut: string[]; problem: string | null }>; putAway(machine: string): Promise<void>; prepareDesk(machine: string): Promise<string>; installDeps(machine: string): Promise<string> };
+  boxMachines: { remove(machine: string): Promise<{ removed: boolean; patches: string[]; leftOut?: string[]; problem?: string }>; list(): Promise<string[]>; sweepStrays(machine: string, keep: string[]): Promise<number>; saveWork(machine: string): Promise<{ patches: string[]; leftOut: string[]; problem: string | null }>; putAway(machine: string): Promise<void>; prepareDesk(machine: string): Promise<string>; installDeps(machine: string): Promise<string> };
   prepare(agent: unknown, repo: unknown, base: object, branch: string): Promise<{ cwd: string } | null>;
 }
 
@@ -373,7 +376,7 @@ describe('the work in the copy', { timeout: 20_000 }, () => {
     expect(handsOut().ceo).toEqual(done);
   });
 
-  it('is stopped in every cloud machine but where it is followed or a sign-in may be open', async () => {
+  it('is stopped in every cloud machine but where it is followed, and after a sign-in that is open', async () => {
     const copy = office((state) => {
       Object.assign(state.agents[0], { ...BUILDING, host: 'box', boxCli: { token: 'hers' } });
       Object.assign(state.agents[1], { host: 'box', machine: null }); // no task yet when the copy was made
@@ -392,6 +395,7 @@ describe('the work in the copy', { timeout: 20_000 }, () => {
     const putAway = vi.spyOn(internals.boxMachines, 'putAway').mockImplementation(async (machine) => {
       if (machine === 'broken') throw failing('ETIMEDOUT');
     });
+    internals.signIns.set('a1a0'.padEnd(36, '0'), { run: {} });
     const ada = (): SavedRow => (swarm as unknown as { state: SavedOffice }).state.agents[0];
     vi.spyOn(internals, 'reconcileRestart').mockImplementation(async function (this: unknown, ...args) {
       Object.assign(ada(), { boxCli: { token: 'hers' } }); // init drops the record without a key
@@ -400,11 +404,31 @@ describe('the work in the copy', { timeout: 20_000 }, () => {
     await swarm.init();
     expect(sweep.mock.calls).toEqual([['0ada0000', ['hers']], ['11005000', []], ['c4a40000', []]]);
     expect(putAway.mock.calls).toEqual([['stranger'], ['broken']]);
+    for (const spy of [sweep, putAway]) spy.mockClear();
+    await vi.advanceTimersByTimeAsync(120_000);
+    await vi.waitFor(() => expect(putAway.mock.calls).toEqual([['broken'], ['broken']]));
+    expect(sweep).not.toHaveBeenCalled();
+    internals.signIns.clear(); // Alan is done with it
+    await vi.advanceTimersByTimeAsync(120_000);
+    await vi.waitFor(() => expect(sweep.mock.calls).toEqual([['a1a00000', []]]));
     expect(warnings.filter((line) => line.includes('cloud machine broken'))).toHaveLength(1);
   });
 
-  // Upstash was silent until the office opened: what runs in an agent's machine now may be theirs.
-  it('is stopped late only in machines nobody has, when Upstash answers after the office opened', async () => {
+  it('is stopped at an ordinary start with the key, all but the CLI the office goes on with', async () => {
+    const state = office((saved) => {
+      Object.assign(saved.agents[0], { ...BUILDING, host: 'box', boxCli: { token: 'hers' } });
+      Object.assign(saved.agents[1], { host: 'box', machine: '11005000', needsSignIn: true });
+    });
+    const { swarm, internals } = await prepare({ state, backend: { listPulls: async () => [] } });
+    vi.spyOn(internals.cloud, 'boxApi').mockReturnValue({});
+    vi.spyOn(internals.backend.cloud, 'reconnect').mockResolvedValue([]);
+    const sweep = vi.spyOn(internals.boxMachines, 'sweepStrays').mockResolvedValue(0);
+    await swarm.init();
+    expect(sweep.mock.calls).toEqual([['0ada0000', ['hers']], ['11005000', []]]);
+  });
+
+  // Upstash was silent until the office opened: what runs in the machine of an agent on a task is theirs.
+  it('is stopped late, but not under a new task, when Upstash answers after the office opened', async () => {
     const { swarm, internals } = await prepare({ state: DAMAGED, copy: office((state) => Object.assign(state.agents[1], { host: 'box', machine: null })) });
     let answer: (machines: string[]) => void = () => undefined;
     vi.spyOn(internals.boxMachines, 'list').mockImplementation(() => {
@@ -418,6 +442,7 @@ describe('the work in the copy', { timeout: 20_000 }, () => {
     await vi.advanceTimersByTimeAsync(30_000);
     await vi.waitFor(() => expect(open).toBe(true), { timeout: 5000 });
     const putAway = vi.spyOn(internals.boxMachines, 'putAway').mockResolvedValue(undefined);
+    (swarm as unknown as { state: SavedOffice }).state.agents[1].task = 'issue';
     answer(['11005000', 'stranger']);
     await vi.waitFor(() => expect(putAway.mock.calls).toEqual([['stranger']]));
     expect(sweep).not.toHaveBeenCalled();
@@ -436,7 +461,7 @@ describe('the work in the copy', { timeout: 20_000 }, () => {
   it.each<[string, number, (list: MockInstance<() => Promise<string[]>>) => void]>([
     ['Upstash can be reached again', 1, (list) => list.mockRejectedValue(failing('ETIMEDOUT'))],
     ['the manager adds the key', 0, (list) => list.mockResolvedValue([])],
-  ])('is stopped in machines nobody has once %s', async (_when, warned, away) => {
+  ])('is stopped in every cloud machine once %s', async (_when, warned, away) => {
     const { swarm, internals } = await prepare({ state: DAMAGED, copy: office((state) => Object.assign(state.agents[1], { host: 'box', machine: '11005000' })) });
     const list = vi.spyOn(internals.boxMachines, 'list');
     away(list);
@@ -449,11 +474,21 @@ describe('the work in the copy', { timeout: 20_000 }, () => {
     expect(putAway).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(60_000);
     await vi.waitFor(() => expect(putAway.mock.calls).toEqual([['stranger']]));
-    expect(sweep).not.toHaveBeenCalled();
+    expect(sweep.mock.calls).toEqual([['11005000', []]]);
     list.mockClear();
     await vi.advanceTimersByTimeAsync(300_000);
     expect(list).not.toHaveBeenCalled();
     expect(warnings.filter((line) => line.includes('could not look for cloud machines'))).toHaveLength(warned);
+  });
+
+  it('is saved before Settings deletes a machine nobody has', async () => {
+    const { swarm, internals } = await start({ state: savedOffice() });
+    vi.spyOn(internals.cloud, 'deleteOrphans').mockImplementation(async (remove) => ({ deleted: (await remove('stranger')) ? 1 : 0 }));
+    const remove = vi.spyOn(internals.boxMachines, 'remove').mockResolvedValue({ removed: false, patches: [], problem: 'fatal: bad object HEAD' });
+    expect(await swarm.deleteCloudOrphans()).toEqual({ deleted: 0 });
+    remove.mockResolvedValue({ removed: true, patches: [] });
+    expect(await swarm.deleteCloudOrphans()).toEqual({ deleted: 1 });
+    expect(remove.mock.calls).toEqual([['stranger'], ['stranger']]);
   });
 
   it('is not deleted with the machines the copy does not know', async () => {
@@ -472,9 +507,10 @@ describe('the work in the copy', { timeout: 20_000 }, () => {
     expect(told).toEqual([expect.stringContaining(`The office tries again ${again}.`)]);
 
     // Removed after all, and another one of that name stays.
-    vi.mocked(internals.boxMachines.remove).mockResolvedValueOnce({ removed: true, patches: [] });
+    vi.mocked(internals.boxMachines.remove).mockResolvedValueOnce({ removed: true, patches: [], leftOut: ['a: 1', 'a: 2', 'a: 3', 'a: 4'] });
     for (const _sweep of [1, 2]) await internals.removeMachine('stranger', null, 'box');
     expect(phone().filter((text) => text.includes('delete the Box stranger'))).toHaveLength(2);
+    expect(phone().filter((text) => text.includes('is not saved, and went with it: a: 1, a: 2, a: 3 and 1 more.'))).toHaveLength(1);
   });
 
   // Without the key, say, the Box stays and nothing is said about it.
@@ -518,7 +554,7 @@ describe('the work in the copy', { timeout: 20_000 }, () => {
     expect(steps).toEqual(['save 11005000']);
     expect(await nextTask()).toMatchObject({ cwd: '/desk' });
     expect(phone()).toContainEqual(`🧳 Work in Linus's cloud machine that was on no GitHub branch is saved in ${path.dirname(patch)}.`);
-    expect(phone()).toContainEqual(expect.stringContaining('their new desk removes them: demo-co/pixel-todo: video.bin.'));
+    expect(phone()).toContainEqual(expect.stringContaining('is not saved, and a new desk there removes it: demo-co/pixel-todo: video.bin.'));
     await nextTask();
     expect(steps).toEqual(['save 11005000', 'save 11005000', 'new desk', 'new desk']);
 

@@ -161,7 +161,7 @@ function Boxes({ cloud }: { cloud: CloudView }) {
             void confirmDialog({
               tone: 'danger',
               title: `Delete ${b.orphans} orphaned Box${b.orphans === 1 ? '' : 'es'}?`,
-              body: "Boxes of this office whose agent is gone. They're deleted for good in your Upstash account.",
+              body: "Boxes of this office whose agent is gone. Work in them that is on no GitHub branch is saved to leftovers first, and a Box whose work can't be saved stays. The others are deleted for good in your Upstash account.",
               confirm: 'Delete',
             }).then((ok) => ok && void api.deleteCloudOrphans())
           }

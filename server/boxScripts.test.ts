@@ -376,6 +376,27 @@ describe('leftoversScript', { timeout: 60_000 }, () => {
     for (const folder of ['broken', 'nowhere', 'file', 'lost']) expect(list(path.join(home, folder)).status).not.toBe(0);
   });
 
+  // As a file the agent may not read is: it is not too big, and a new desk would remove it.
+  it('says neither when a new file cannot be read', async () => {
+    await write('new.txt', 'new\n');
+    expect(save('wc() { return 1; }; ')).toMatchObject({ said: '', leftOut: [] });
+    expect(save('wc() { return 1; }; ').status).not.toBe(0);
+  });
+
+  it('says neither when git cannot look into a new folder, of which it only warns', async () => {
+    const warns = `git() { command git "$@" || return; [ "$1" != ls-files ] || echo "warning: could not open directory 'data/': Permission denied" >&2; }; `;
+    expect(save(warns)).toMatchObject({ status: 1, said: '' });
+  });
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('says neither when a new folder is closed to the agent', async () => {
+    await fs.mkdir(path.join(desk, 'data'), { mode: 0 });
+    try {
+      expect(save()).toMatchObject({ status: 1, said: '' });
+    } finally {
+      await fs.chmod(path.join(desk, 'data'), 0o700);
+    }
+  });
+
   it('says neither when the desk cannot be read or is not there, but a file in its place has nothing to save', async () => {
     expect(save('find() { return 1; }; ')).toMatchObject({ status: 1, said: '' });
     await fs.rm(desk, { recursive: true, maxRetries: 5, retryDelay: 200 });
