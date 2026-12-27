@@ -297,12 +297,14 @@ covers install and build only): the office stops with the message, and the state
     `orphanedQa` line below it, and awaits `writeState()` there (one that fails is a warning, as at any save). An office
     that stops before leaves the damaged file, so its next start takes the copy again, by the same rules.
   - Nobody resumes. `ReconcileAgent` gains `recovered: boolean`, and `reconcileRestart` passes `this.recovered`. With it
-    `reconcileStep` gives open work 'reattach' if its CLI is followed, else 'requeue', whatever the status and the desk;
-    today it says 'keep' for 'stopped' and 'error' with a desk and always for 'done'. So everyone with a task is cleared
-    and the work goes back in line, no strike: a desk may hold a later task's work, and a message would resume the old
-    conversation there. `prepareDesk` saves what is on a desk as leftovers before its next task, and an open pull request
-    keeps its QA record. A CLI the terminal keeper or a Box kept is followed only if its `resumeId` is known and is the
-    copy's `sessionId`.
+    `reconcileStep` gives open work 'reattach' if the copy has the agent at work and their CLI is followed, else
+    'requeue', whatever the desk; today it says 'keep' for 'stopped' and 'error' with a desk and always for 'done'. A
+    CLI that works for one the copy has as stopped (the manager wrote to them later) isn't followed: `reconcileRestart`
+    takes up only who was at work, and `init` closes the rest. So everyone else with a task is cleared and the work
+    goes back in line, no strike: a desk may hold a later task's work, and a message would resume the old conversation
+    there. `prepareDesk` saves what is on a desk as leftovers before its next task, and an open pull request keeps its
+    QA record. A CLI the terminal keeper or a Box kept is followed only if its `resumeId` is known and is the copy's
+    `sessionId`.
   - Every 'passed' QA record goes back to 'queued' before the first sync, which would merge it. What was decided about
     that same commit after the copy (requested changes, a later failed round) is lost, so QA looks at it once more.
   - Of `ceo.job` and `ceo.queue` only triage and onboard jobs stay. An old plan or chat would run first and can file its
@@ -332,9 +334,9 @@ covers install and build only): the office stops with the message, and the state
   in the first sync (`listPulls` never does) is `from: 'copy'` again, starts no CEO session and puts the issue back in
   line; the file of the first save has the issue in line and its agent without a task; with `user()` slower than 2 s of
   fake time the damaged bytes are still there after the phone message; a stopped, a failed and a done agent with a desk
-  are cleared (reconcile.test.ts: each status with and without `recovered`); a passed pull request with green checks
-  isn't merged before a new QA pass; an onboarding in the queue runs; the CLI in a Box nobody owns is stopped and the
-  Box stays; the overlapping saves test stays; a missing file starts the demo.
+  are cleared (reconcile.test.ts: each status with and without `recovered` and a live CLI); a passed pull request with
+  green checks isn't merged before a new QA pass; an onboarding in the queue runs; the CLI in a Box nobody owns is
+  stopped and the Box stays; the overlapping saves test stays; a missing file starts the demo.
   Logging: the two `console.warn`s above. Paths, dates and sizes only.
 
 Docs: docs/how-it-works.md "Where things live": two lines after state.json, for `state.json.last-good` (the state the
