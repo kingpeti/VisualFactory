@@ -136,6 +136,7 @@ describe('Cloud', () => {
       { id: '2', name: 'cubefarm-k3f9qa-deadbeef', labels: boxLabels('k3f9qa', 'deadbeef'), status: 'paused' },
       { id: '3', name: 'cf-other1-12345678', labels: boxLabels('other1', '12345678'), status: 'running' },
       { id: '4', name: 'someone-else', labels: [], status: 'idle' },
+      { id: '5', name: 'odd', labels: ['cf:k3f9qa'], status: 'deleted' },
     ];
     const { cloud } = await setup(boxes);
     await cloud.setKey('good-key');
@@ -151,7 +152,7 @@ describe('Cloud', () => {
     expect(cloud.view().boxes?.orphans).toBe(1);
     expect(await cloud.deleteOrphans(remove(true))).toEqual({ deleted: 1 });
     expect(asked).toEqual(['deadbeef 2', 'deadbeef 2']);
-    expect(boxes.map((box) => box.id)).toEqual(['1', '3', '4']);
+    expect(boxes.map((box) => box.id)).toEqual(['1', '3', '4', '5']);
   });
 
   it('deletes an orphan without a machine itself, as it has no desks, also when the key is taken out meanwhile', async () => {

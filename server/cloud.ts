@@ -252,12 +252,12 @@ export class Cloud {
       return [];
     }
     try {
-      const all = await this.api.list();
+      const all = (await this.api.list()).filter((b) => b.status !== 'deleted');
       const office = this.deps.office();
       const machines = this.deps.machines();
       const ours = all.filter((b) => b.labels.includes(`cf:${office}`));
       this.boxes = {
-        total: all.filter((b) => b.status !== 'deleted').length,
+        total: all.length,
         running: ours.filter((b) => b.status === 'running' || b.status === 'idle' || b.status === 'creating').length,
         paused: ours.filter((b) => b.status === 'paused').length,
         orphans: ours.filter((b) => !machines.has(machineOfBox(b, office) ?? '')).length,
