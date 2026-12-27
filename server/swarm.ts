@@ -631,6 +631,7 @@ export class Swarm {
   private messageSeq = 1;
   /** This run started from the copy of the state (startRecovery): what it doesn't know may be wanted again, and stays. */
   private stateLost = false;
+  private accountChanges = 0; // a save that was under way during one doesn't count
   /** Starting from the copy of the state (startRecovery), until its old work is dropped and saved. */
   private recovering = false;
   private agentRt = new Map<string, AgentRuntime>();
@@ -2705,6 +2706,7 @@ export class Swarm {
 
   /** The Boxes of an account that a key opens (again) weren't looked after meanwhile: not saved, and after a recovery not swept either. */
   private accountChanged() {
+    this.accountChanges++;
     for (const agent of this.state.agents) delete agent.savedOn;
     this.save();
     if (this.stateLost) void this.stopStrayBoxes();
@@ -3328,10 +3330,12 @@ export class Swarm {
 
   /** Saves what a cloud agent's Box on that account still has of work nobody goes on with. Throws while it can't: a new desk would wipe it, so their task waits. */
   private async saveOldWork(a: PersistedAgent, account: NonNullable<ReturnType<Cloud['account']>>) {
+    const changes = this.accountChanges;
     const { patches, leftOut, problem } = await this.boxMachines.saveWork(this.machineOf(a), account.api);
     if (patches.length) this.postMessage('office', `🧳 Work in ${a.name}'s cloud machine that was on no GitHub branch is saved in ${path.dirname(patches[0])}.`);
     if (problem) throw new CloudError(`Old work in ${a.name}'s cloud machine could not be saved, and a new desk would wipe it. The next task they get tries again. To go on without that machine, clear their desk and move them to this computer: it stays. (${oneLine(problem)})`, 'other');
     if (leftOut.length) this.postMessage('office', `⚠️ Some work in ${a.name}'s cloud machine is not saved, and a new desk there removes it: ${firstOf(leftOut)}.`);
+    if (changes !== this.accountChanges) return;
     a.savedOn = account.id;
     this.save();
   }

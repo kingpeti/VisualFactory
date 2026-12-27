@@ -628,7 +628,7 @@ describe('the work in the copy', { timeout: 20_000 }, () => {
       Object.assign(linus, { status: 'preparing', task: 'issue', issueNumber: 9 });
       return internals.prepare(linus, repos.find(({ id }) => id === linus.repoId), {}, 'swarm/issue-9-linus');
     };
-    return { linus, now, internals, phone, nextTask };
+    return { swarm, linus, now, internals, phone, nextTask };
   }
 
   it('is not said to be there when Upstash cannot tell: the reason is what the manager reads', async () => {
@@ -649,15 +649,32 @@ describe('the work in the copy', { timeout: 20_000 }, () => {
     expect(now.steps.join(', ')).toBe('save first, desk first, desk first, save second, desk second, desk second, save first, desk first');
   });
 
-  it('is saved again after the key was changed there and back, or taken out, with no desk in between', async () => {
-    const { swarm } = await start({ state: savedOffice() });
-    const linus = (swarm as unknown as { state: SavedOffice }).state.agents[1];
+  it.each([
+    ['not saved again when the same key is saved', ['key-a'], 1],
+    ['saved again after the key was changed there and back with no desk in between', ['key-b', 'key-a'], 2],
+    ['saved again after the key was taken out and put back', ['', 'key-a'], 2],
+  ])('is %s', async (_what, keys, saves) => {
+    const { swarm, internals, nextTask } = await cloudTasks();
+    vi.mocked(swarm.cloud.account).mockRestore();
     await swarm.setCloudKey('key-a');
-    for (const [keys, saved] of [[['key-a'], true], [['key-b', 'key-a'], false], [['', 'key-a'], false]] as const) {
-      linus.savedOn = swarm.cloud.account()?.id;
-      for (const key of keys) await swarm.setCloudKey(key);
-      expect([keys, linus.savedOn === swarm.cloud.account()?.id]).toEqual([keys, saved]);
-    }
+    await nextTask();
+    for (const key of keys) await swarm.setCloudKey(key);
+    await nextTask();
+    expect(internals.boxMachines.saveWork).toHaveBeenCalledTimes(saves);
+  });
+
+  it('is saved again when the key was changed there and back during the save', async () => {
+    const { swarm, linus, now, internals, nextTask } = await cloudTasks();
+    vi.mocked(swarm.cloud.account).mockRestore();
+    await swarm.setCloudKey('key-a');
+    vi.mocked(internals.boxMachines.saveWork).mockImplementationOnce(async () => {
+      now.steps.push('save during the change');
+      for (const key of ['key-b', 'key-a']) await swarm.setCloudKey(key);
+      return { patches: [], leftOut: [], problem: null };
+    });
+    await nextTask();
+    expect(now.steps.map((step) => step.split(' ')[0])).toEqual(['save', 'save', 'desk']);
+    expect(linus.savedOn).toBe(swarm.cloud.account()?.id);
   });
 
   it.each([

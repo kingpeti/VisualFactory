@@ -551,6 +551,15 @@ describe('BoxMachines leftovers', () => {
     await expect(provider.putAway('a1b2c3d4')).rejects.toThrow('no pause');
   });
 
+  it('names both failures when a Box can neither be looked for nor put to sleep', async () => {
+    const account = boxWith('');
+    const provider = machines(account.api);
+    await provider.list();
+    account.api.list = () => Promise.reject(new Error('no list'));
+    account.api.pause = () => Promise.reject(new Error('no pause'));
+    await expect(provider.putAway('a1b2c3d4')).rejects.toThrow('no list; no pause');
+  });
+
   it('puts the Box it knows to sleep when Upstash cannot list them', async () => {
     const account = boxWith('');
     const provider = machines(account.api);

@@ -481,7 +481,8 @@ export class BoxMachines implements MachineProvider {
       });
       const [stopped] = await Promise.allSettled([inEach]);
       const [asleep] = await Promise.allSettled([this.sleep(machine)]); // the one it knows, should Upstash not list it as awake
-      for (const step of [stopped, asleep]) if (step.status === 'rejected') throw step.reason;
+      const failures = [stopped, asleep].flatMap((step) => (step.status === 'rejected' ? [step.reason as Error] : []));
+      if (failures.length) throw new AggregateError(failures, [...new Set(failures.map(({ message }) => message))].join('; '));
     });
   }
 
