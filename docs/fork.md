@@ -79,11 +79,11 @@ carry upstream's change over by hand to where that code is now:
 
 | Upstream's function | Here |
 | --- | --- |
-| `startCliSession` (`server/cliRunner.ts`), its choice between a waiting CLI and a new one (`adopt`) | `picksUp`, then `CliSession.resume` or `CliStart` |
-| its state, `finish`, `send`, `exited`, screenshots | `CliSession` |
+| `startCliSession` (`server/cliRunner.ts`), its choice between a waiting CLI and a new one (`adopt`) | `picksUp`, then `CliSession.resume` (`server/cliSession.ts`) or `CliStart` (`server/cliStart.ts`) |
+| its state, `finish`, `send`, `exited`, screenshots | `CliSession` (`server/cliSession.ts`) |
 | its `hook`, a `case` for each event | `CliSession`: the `events` table, and a method for each event |
-| its `watchBoot` | `BootWatch` |
-| the rest: command, session files, environment, `begin`, `beginInBox` | `CliStart` |
+| its `watchBoot` | `BootWatch` (`server/cliStart.ts`) |
+| the rest: command, session files, environment, `begin`, `beginInBox` | `CliStart` (`server/cliStart.ts`) |
 | `wire`, `idleHook`, `reconnectClis` (`server/cliRunner.ts`) | the same, with `liveHook`, `idleToolCall`, `idlePrompt`, `takeBack` and `dropHeld` |
 | `launchArgs` (`server/clis.ts`) | `claudeLaunch`, `codexLaunch` and `openCodeLaunch` |
 | `describeTool` (`server/agentRunner.ts`) | the `TOOL_LINES` table |

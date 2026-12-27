@@ -59,6 +59,7 @@ server/  Node + Express + ws
   swarm.ts        orchestrator: floors, agents, scheduling, persistence, websocket fan-out
   agentRunner.ts  the older Agent SDK runtime (Settings → How agents run): Claude Code through the SDK, as a log
   cliRunner.ts    the default: one agent as the real CLI (Claude Code, Codex, OpenCode) in a pseudo-terminal: hooks, turn endings, the CEO's tools over MCP
+  cliSession.ts   the session in such a CLI: its state, hooks and endings (cliStart.ts: starting a new one)
   ptyHost.ts      the terminal keeper: its own process holding the CLIs' terminals and hooks through office restarts
   ptyClient.ts    the office's side of the keeper (ptyProtocol.ts: their messages)
   clis.ts         the CLIs agents can run (Claude Code, Codex, OpenCode): finding them, their command lines

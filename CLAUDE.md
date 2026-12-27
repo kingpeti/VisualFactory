@@ -86,6 +86,9 @@ Server (`server/`, Node + Express 5 + ws, run by tsx in development; esbuild bun
   `codexHookTrust` in `clis.ts` trusts just the office's own; a cloud agent's only report, once the manager trusts them); OpenCode the prompts it takes and how a turn ended, and asks about every tool call (the plugin in `clis.ts`, `OPENCODE_PLUGIN_FILES`; without it OpenCode may do nothing, since the office's agent comes with it). Codex/OpenCode screenshots are collected from the session's Playwright output folder. Esc in a
   terminal ends the session as `interrupted`. The CEO's office tools are served over MCP
   (`/api/mcp/:token`; Claude Code finds it in its `mcp.json`, Codex in `-c mcp_servers.office`, OpenCode in its config's `mcp.servers.cubefarm`).
+- `cliSession.ts` / `cliStart.ts`: the session in such a CLI, split from upstream's `startCliSession` (docs/fork.md):
+  `CliSession` has its state, a method for each hook event, and how turns and the session end; `CliStart` starts a new
+  CLI (command, files, environment, per CLI and in a Box) and `BootWatch` answers and reports what it asks meanwhile.
 - `ptyHost.ts`: the terminal keeper, a detached process of its own (`launch` re-spawns it outside the office's process
   tree) holding the CLIs' pseudo-terminals and relaying their hooks, so agents keep working through office restarts.
   `ptyClient.ts` is the office's side (start/connect, spawn, adopt after a restart, local fallback); `ptyProtocol.ts`

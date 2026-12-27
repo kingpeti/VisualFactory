@@ -52,6 +52,7 @@ docs/           # agents, cloud, fork, how-it-works, pocket, voice
 | `server/backend.ts` | `Backend` interface (GitHub, git, disk, sessions) and the real implementation |
 | `server/demo.ts` | Demo backend: fakes for every `Backend` method |
 | `server/cliRunner.ts` | Terminal runtime: an agent as the real CLI in a node-pty |
+| `server/cliSession.ts`, `server/cliStart.ts` | The office's session in that CLI, and the start of a new one |
 | `server/ceo.ts` | CEO office MCP tools, system and job prompts |
 | `shared/types.ts` | REST/websocket contract (`WorldSnapshot`, `ServerEvent`, views, settings) |
 | `client/src/store.ts` | zustand store; `apply(ServerEvent)` folds server events into UI state |
