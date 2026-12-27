@@ -790,21 +790,17 @@ function UnusedDefaultModel({ cli }: { cli: AgentCli }) {
   );
 }
 
-/** The two settings cards (agents, CEO, runtime, company, environment). tour: the 3D tutorial's "Replay the tour". */
-export function SettingsCards({ tour = false }: { tour?: boolean }) {
+/** One change of the office's settings. */
+const set = (p: Parameters<typeof api.updateSettings>[0]) => void attempt(() => api.updateSettings(p));
+
+/** The coding agent, model and effort of agents that name none of their own. */
+function DefaultAgentSettings() {
   const settings = useStore((s) => s.settings);
   const clis = useStore((s) => s.clis);
-  const user = useStore((s) => s.user);
-  const machinesRoot = useStore((s) => s.machinesRoot);
-  const demo = useStore((s) => s.demo);
-  const version = useStore((s) => s.version);
-  const commit = useStore((s) => s.officeCommit);
-  const set = (p: Parameters<typeof api.updateSettings>[0]) => void attempt(() => api.updateSettings(p));
   const terminal = settings.runtime === 'terminal';
   const defaultCli = terminal ? settings.defaultCli : 'claude';
   return (
     <>
-    <div className="card">
       <h3>🧠 Agents</h3>
       {terminal && (
         <label className="field">
@@ -846,6 +842,15 @@ export function SettingsCards({ tour = false }: { tour?: boolean }) {
           ? 'Each agent can use their own coding agent, model and effort (Team tab), and so can the CEO (CEO tab). On this computer the office checks every tool call of all three. Codex and OpenCode are experimental: of OpenCode the office shows the task rather than each step, and the effort is not passed on to it yet. They can also run a model on this computer: name it ollama/…, lmstudio/…, llamacpp/… or omlx/….'
           : 'The Agent SDK runs Claude Code. Each agent can use their own model and effort (Team tab).'}
       </p>
+    </>
+  );
+}
+
+/** How many sessions run at once, and how many agents fit on a floor. */
+function LimitSettings() {
+  const settings = useStore((s) => s.settings);
+  return (
+    <>
       <label className="field">
         <span>Session limit</span>
         <input type="number" min={0} placeholder="No limit" defaultValue={settings.sessionLimit || ''} onBlur={(e) => set({ sessionLimit: Number(e.target.value) || 0 })} />
@@ -881,6 +886,15 @@ export function SettingsCards({ tour = false }: { tour?: boolean }) {
         />
       </label>
       <p className="muted small">At most {FLOOR_SEATS}, one per desk. Adding agents past it is refused, by hand or by the CEO.</p>
+    </>
+  );
+}
+
+/** What the CEO may do by themselves. */
+function CeoPolicySettings() {
+  const settings = useStore((s) => s.settings);
+  return (
+    <>
       <h3>🧠 The CEO</h3>
       <div role="radiogroup" aria-label="Team changes from the CEO">
         <div className="small">
@@ -905,8 +919,15 @@ export function SettingsCards({ tour = false }: { tour?: boolean }) {
         <input type="number" min={0} max={1440} defaultValue={settings.ceoHeartbeatMin} onBlur={(e) => set({ ceoHeartbeatMin: Number(e.target.value) })} />
       </label>
       <p className="muted small">A review checks team sizes, stuck PRs and floor profiles, and is skipped when nothing changed since the last one. It never files issues: new work only comes from you. The CEO's own setup is on the CEO tab.</p>
-    </div>
-    <div className="card">
+    </>
+  );
+}
+
+/** Real terminals or the Agent SDK. */
+function RuntimeSettings() {
+  const settings = useStore((s) => s.settings);
+  return (
+    <>
       <h3>⌨️ How agents run</h3>
       <label className="toggle block">
         <input type="radio" checked={settings.runtime === 'terminal'} onChange={() => set({ runtime: 'terminal' })} />
@@ -924,6 +945,16 @@ export function SettingsCards({ tour = false }: { tour?: boolean }) {
         Agents work like your own coding agents in a terminal, with your skills, MCP servers and settings, and don't stop to ask. The office's workflow (branches, pull requests, QA reporting
         back) is in their instructions.
       </p>
+    </>
+  );
+}
+
+/** Names, folders and idle desks. */
+function CompanySettings({ tour }: { tour: boolean }) {
+  const settings = useStore((s) => s.settings);
+  const user = useStore((s) => s.user);
+  return (
+    <>
       <h3>🏢 Company</h3>
       <label className="field">
         <span>Your name</span>
@@ -960,6 +991,19 @@ export function SettingsCards({ tour = false }: { tour?: boolean }) {
           </button>
         </div>
       )}
+    </>
+  );
+}
+
+/** What this office is and runs on. */
+function EnvironmentInfo() {
+  const user = useStore((s) => s.user);
+  const machinesRoot = useStore((s) => s.machinesRoot);
+  const demo = useStore((s) => s.demo);
+  const version = useStore((s) => s.version);
+  const commit = useStore((s) => s.officeCommit);
+  return (
+    <>
       <h3>ℹ️ Environment</h3>
       <div className="small">
         cubefarm: <b>{version ?? 'unknown'}</b>
@@ -975,6 +1019,23 @@ export function SettingsCards({ tour = false }: { tour?: boolean }) {
         <br />
         Agents' machines: <code>{machinesRoot}</code>
       </div>
+    </>
+  );
+}
+
+/** The two settings cards (agents, CEO, runtime, company, environment). tour: the 3D tutorial's "Replay the tour". */
+export function SettingsCards({ tour = false }: { tour?: boolean }) {
+  return (
+    <>
+    <div className="card">
+      <DefaultAgentSettings />
+      <LimitSettings />
+      <CeoPolicySettings />
+    </div>
+    <div className="card">
+      <RuntimeSettings />
+      <CompanySettings tour={tour} />
+      <EnvironmentInfo />
     </div>
     </>
   );
