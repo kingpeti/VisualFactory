@@ -363,6 +363,21 @@ describe('BoxMachines leftovers', () => {
     expect(pause).toBeGreaterThan(kill);
   });
 
+  it.each<[string, { code: number; output: string }, { code: number; output: string }]>([
+    ['list', { code: -1, output: '' }, { code: 0, output: '' }],
+    ['stop', { code: 0, output: 'cf-stray\n' }, { code: -1, output: '' }],
+  ])('saves nothing while it cannot %s the CLIs there, but lets the Box sleep', async (_what, listed, killed) => {
+    const account = boxWith('From abc\n+work\n');
+    const { run } = account.api;
+    account.api.run = async (id, script, o) => (script === tmuxList() ? listed : script.includes('kill-server') ? killed : run(id, script, o));
+    const provider = machines(account.api);
+    expect(await provider.saveWork('a1b2c3d4')).toEqual({ patches: [], leftOut: [], problem: 'could not stop every CLI running in the cloud machine' });
+    expect(account.boxes[0].status).toBe('paused');
+    account.boxes[0].status = 'running';
+    await expect(provider.putAway('a1b2c3d4')).rejects.toThrow('could not stop every CLI');
+    expect(account.boxes[0].status).toBe('paused');
+  });
+
   it('is not held up by a Box that could not be paused', async () => {
     const account = fakeAccount([{ id: 'old', name: 'cubefarm-k3f9qa-a1b2c3d4', labels: boxLabels('k3f9qa', 'a1b2c3d4'), status: 'running' }]);
     const provider = machines(account.api);

@@ -349,15 +349,19 @@ export async function lookAtBoxCli(api: BoxApi, rec: BoxCliRecord): Promise<BoxC
   return { alive: false, events, offset: lines.offset, turnAt: lines.turnAt };
 }
 
-/** Stop the office's tmux servers in a Box that no record names (a CLI started just before a crash). */
+/** Stop the office's tmux servers in a Box that no record names (a CLI started just before a crash). Throws when one may still run. */
 export async function sweepStrayClis(api: BoxApi, boxId: string, keepTokens: string[]): Promise<number> {
   const keep = new Set(keepTokens.map(tmuxSocket));
-  const running = (await api.run(boxId, tmuxList(), { timeoutMs: 30_000 })).output.split('\n').map((l) => l.trim()).filter((l) => l.startsWith('cf-'));
+  const listed = await api.run(boxId, tmuxList(), { timeoutMs: 30_000 });
+  let failed = listed.code !== 0; // both scripts end with true: only a dropped connection fails them
+  const running = listed.output.split('\n').map((l) => l.trim()).filter((l) => l.startsWith('cf-'));
   let n = 0;
   for (const socket of running) {
     if (keep.has(socket)) continue;
-    await api.run(boxId, `tmux -L ${sq(socket)} kill-server >/dev/null 2>&1; true`, { timeoutMs: 30_000 }).catch(() => undefined);
-    n++;
+    const stopped = await api.run(boxId, `tmux -L ${sq(socket)} kill-server >/dev/null 2>&1; true`, { timeoutMs: 30_000 }).then(({ code }) => code === 0, () => false);
+    if (stopped) n++;
+    else failed = true;
   }
+  if (failed) throw new Error('could not stop every CLI running in the cloud machine');
   return n;
 }

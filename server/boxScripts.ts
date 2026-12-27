@@ -250,7 +250,7 @@ export function leftoversScript(fullName: string): string {
 /** The repos the Box has worktrees for (owner/repo); none without the folder. Fails when it can't be listed: its desks are saved by this list. */
 export function worktreesScript(): string {
   const work = sq(`${BOX_HOME}/work`);
-  return `cd ${sq(BOX_HOME)} || exit 1; [ -e ${work} ] || exit 0; set -o pipefail; ls -1 ${work} | sed 's#__#/#'`;
+  return `cd ${sq(BOX_HOME)} || exit 1; [ -e ${work} ] || exit 0; set -o pipefail; ls -1 ${work}/ | sed 's#__#/#'`;
 }
 
 /** Start a session's CLI in its own tmux server and attach to it (the launcher reads the command line from a file). */

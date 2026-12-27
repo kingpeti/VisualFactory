@@ -307,13 +307,15 @@ describe('leftoversScript', { timeout: 60_000 }, () => {
 
   it('lists the desks to save, none without the folder, and fails when it cannot', async () => {
     const list = (from: string) => {
-      const { status, stdout } = spawnSync(bash, ['-c', worktreesScript().replaceAll(BOX_HOME, sq(from.replaceAll('\\', '/')).slice(1, -1)).replace('ls -1', from === home ? 'ls -1' : 'ls --no-such-option')], { env, encoding: 'utf8' });
+      const { status, stdout } = spawnSync(bash, ['-c', worktreesScript().replaceAll(BOX_HOME, sq(from.replaceAll('\\', '/')).slice(1, -1)).replace('ls -1', path.basename(from) === 'broken' ? 'ls --no-such-option' : 'ls -1')], { env, encoding: 'utf8' });
       return { status, repos: stdout.trim() };
     };
     expect(list(home)).toEqual({ status: 0, repos: 'acme/web' });
     expect(list(path.join(home, '.cubefarm'))).toEqual({ status: 0, repos: '' });
     await fs.mkdir(path.join(home, 'broken', 'work'), { recursive: true });
-    for (const folder of ['broken', 'nowhere']) expect(list(path.join(home, folder)).status).not.toBe(0);
+    await fs.mkdir(path.join(home, 'file'));
+    await fs.writeFile(path.join(home, 'file', 'work'), '');
+    for (const folder of ['broken', 'nowhere', 'file']) expect(list(path.join(home, folder)).status).not.toBe(0);
   });
 
   it.each([

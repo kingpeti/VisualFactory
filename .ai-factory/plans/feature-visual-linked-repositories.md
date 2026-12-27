@@ -345,8 +345,9 @@ covers install and build only): the office stops with the message, and the state
     with the state; also local ones, who may have been in the cloud since): `prepare` first saves what their Box has on
     no GitHub branch to leftovers (`saveWork`), and sets up no desk there while it can't. The save is the one `remove`
     uses, and works like a local desk's now: merges, new files up to 25 MB, a branch without a commit, any git setting;
-    and only the desk's branch, as earlier, squash-merged tasks look unpushed. A step that fails is a failure, no longer
-    "nothing to save", so a machine whose work can't be saved stays, paused, and the phone says so once.
+    and only the branch the desk is on, as earlier, squash-merged tasks look unpushed (every branch when it is on none,
+    as in a stopped rebase). A step that fails is a failure, no longer "nothing to save", so a machine whose work can't be
+    saved stays, paused, and the phone says so once.
   `from: 'new'`: as today, with a clean default state (the clean-up may have had a damaged copy).
   writeStateFile: `writeAtomic(STATE_FILE, JSON.stringify(this.state, null, 2), true)` instead of its own temp and
   rename; the path is the same, and a locked file is now tried again.

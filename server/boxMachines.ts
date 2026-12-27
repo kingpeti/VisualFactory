@@ -417,8 +417,11 @@ export class BoxMachines implements MachineProvider {
   /** Stop whatever runs in a machine nobody has, and pause its Box. */
   putAway(machine: string): Promise<void> {
     return this.rest(machine, async () => {
-      await this.sweepStrays(machine, []);
-      await this.sleep(machine);
+      try {
+        await this.sweepStrays(machine, []);
+      } finally {
+        await this.sleep(machine); // what couldn't be stopped stands still at least
+      }
     });
   }
 
