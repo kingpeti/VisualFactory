@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { STATE_FILE } from './config.ts';
 import { createDemoBackend } from './demo.ts';
 import { ADA_ID, heldPull, LINUS_ID, PIXEL_TODO, RESTARTED_AT, savedOffice, type SavedOffice, type SavedRow } from './savedOffice.samples.ts';
+import { stateCopyFile } from './stateFile.ts';
 import { Swarm } from './swarm.ts';
 
 // What an office that uses none of the later features keeps in state.json: a start and a save leave the file as it was,
@@ -18,7 +19,7 @@ let running: Swarm | null = null;
 
 /** Starts an office on this state file (null: none yet, a first run) with the clock standing still. */
 async function startFrom(state: Record<string, unknown> | null): Promise<Swarm> {
-  await fs.rm(STATE_FILE, { force: true });
+  for (const file of [STATE_FILE, stateCopyFile(STATE_FILE)]) await fs.rm(file, { force: true }); // a first run has neither
   await fs.mkdir(path.dirname(STATE_FILE), { recursive: true });
   if (state) await fs.writeFile(STATE_FILE, JSON.stringify(state));
   const backend = createDemoBackend();

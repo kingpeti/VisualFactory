@@ -244,15 +244,7 @@ export class BoxMachines implements MachineProvider {
     try {
       const info = await api.get(id);
       if (info?.status === 'paused') await api.resume(id);
-      if (info) {
-        const repos = (await api.run(id, worktreesScript())).output.split('\n').map((l) => l.trim()).filter((l) => /^[\w.-]+\/[\w.-]+$/.test(l));
-        for (const fullName of repos) {
-          const r = await api.run(id, leftoversScript(fullName));
-          if (!r.output.includes('SAVED')) continue;
-          const data = await api.read(id, BOX_LEFTOVERS, { base64: true });
-          if (data) patches.push(await this.saveLeftovers(fullName, machine, Buffer.from(data, 'base64')));
-        }
-      }
+      if (info) await this.saveDesks(id, machine, patches);
     } catch (err) {
       // Its work couldn't be saved: keep the Box for the next sweep rather than lose it.
       this.deps.log(`could not save the leftovers of cloud machine ${machine}: ${(err as Error).message}`);
@@ -263,6 +255,26 @@ export class BoxMachines implements MachineProvider {
     this.ready.delete(machine);
     this.states.delete(machine);
     return { removed: true, patches: await survivors(patches) };
+  }
+
+  /** Save what a Box that is running has on no GitHub branch, as remove() does; the Box stays. Throws when it can't. */
+  async saveWork(machine: string): Promise<string[]> {
+    const id = await this.running(machine);
+    const patches: string[] = [];
+    if (id) await this.saveDesks(id, machine, patches);
+    return survivors(patches);
+  }
+
+  /** The unpushed work of every worktree in the Box, a patch each, added to `patches`. */
+  private async saveDesks(id: string, machine: string, patches: string[]): Promise<void> {
+    const api = this.api();
+    const repos = (await api.run(id, worktreesScript())).output.split('\n').map((l) => l.trim()).filter((l) => /^[\w.-]+\/[\w.-]+$/.test(l));
+    for (const fullName of repos) {
+      const r = await api.run(id, leftoversScript(fullName));
+      if (!r.output.includes('SAVED')) continue;
+      const data = await api.read(id, BOX_LEFTOVERS, { base64: true });
+      if (data) patches.push(await this.saveLeftovers(fullName, machine, Buffer.from(data, 'base64')));
+    }
   }
 
   async list(): Promise<string[]> {

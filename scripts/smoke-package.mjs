@@ -49,6 +49,9 @@ try {
   console.log(`demo office up: ${state.repos.length} floors, ${state.agents.length} agents, client served`);
 
   // A state file that can't be loaded stops the start: an office that went on would save an empty one over it.
+  const stopped = new Promise((resolve) => server.once('exit', resolve));
+  server.kill();
+  await stopped; // the command only opens an office that already runs on the port
   const damagedHome = path.join(tmp, 'damaged-home');
   const damaged = path.join(damagedHome, 'demo-state.json');
   fs.mkdirSync(damagedHome);

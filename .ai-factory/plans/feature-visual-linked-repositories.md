@@ -252,19 +252,22 @@ covers install and build only): the office stops with the message, and the state
   stateFile.ts:
   `export class StateFileError extends Error {}`: the office must not start; its message is for the manager.
   `export const stateCopyFile = (file: string) => file + '.last-good'` (demo-state.json gets its own the same way).
-  `export type StateLoad = { from: 'new'; earlier: string | null } | { from: 'state'; keep: () => Promise<void> } |`
-  `{ from: 'copy'; copyAt: number; aside: string; problem: string }`.
+  `export type StateLoad = { from: 'new' } | { from: 'state'; text: string } |`
+  `{ from: 'copy'; copyAt: number; damaged: { problem: string; aside: string } | null }` (null: the file was gone).
   `export async function loadStateFile(file: string, take: (loaded: Record<string, unknown>) => void):`
   `Promise<StateLoad>`. `take` is the caller's clean-up; it may throw and may be called twice.
-  1. Read the file. `ENOENT` only: `from: 'new'`. A copy that is left is renamed to `<file>.earlier-<time>`: the next
-     start would put the new office's state in its place, and the file may be gone by mistake.
+  1. Read the file. `ENOENT` without a copy: `from: 'new'`. With a whole copy the file is gone by mistake (or the
+     manager didn't know of the copy): `from: 'copy'`, as for a damaged one. An empty office would replace the copy at
+     its next start and remove everybody's machines. A damaged copy is set aside and a new office starts: the refusal in
+     6 tells the manager to move the state file away for that.
   2. `EBUSY`, `EPERM`, `EACCES`: try five times, 200 ms apart (virus scanners and backups on Windows). Still failing,
      or any other read error: `StateFileError`. The file may be whole, so it isn't set aside and the copy isn't used.
   3. Parse: a plain object whose `repos` and `agents` are arrays (every version since the first saved both). An empty
      file, `null`, `[]`, `{}`, cut-off JSON and NUL bytes are damaged. Then `take(loaded)`; a throw is damaged too.
-  4. Good: `keep()` writes the text just read to the copy with `writeAtomic(..., true)`. `init` calls it as its last
-     step: a later part of the start can still trip over the file, and then the last copy is the one that works. A
-     failed copy (full disk) is a `console.warn` and the office goes on.
+  4. Good: `keepStateCopy(file, text)` writes the text just read to the copy with `writeAtomic(..., true)`. `init` calls
+     it as its last step: a later part of the start can still trip over the file, and then the last copy is the one that
+     works. After a recovery it keeps the recovered state, without the old work. A failed copy (full disk) is a
+     `console.warn` and the office goes on.
   5. Damaged: read, parse and `take` the copy. Only if that works: write the damaged file's bytes to
      `<file>.damaged-<yyyymmdd-hhmmss>` (`wx`, flushed); a name that is taken gets `-2`, `-3` and so on. The state
      file itself stays damaged: the office's first save replaces it (Task 2.2), when old work is dropped. With the
@@ -285,15 +288,16 @@ covers install and build only): the office stops with the message, and the state
 
 - [x] Task 2.2: The office starts from it, or not at all. (depends on 2.1)
   Files: `server/swarm.ts` (`init`, `reconcileRestart`, `writeStateFile`, `sweepMachines`), `server/reconcile.ts`,
-  `server/restartRecovery.ts`, `server/index.ts`, `scripts/smoke-package.mjs` (edit); tests: `server/stateRecovery.test.ts`
-  (new), `server/reconcile.test.ts`, `server/restartRecovery.test.ts` (edit).
+  `server/restartRecovery.ts`, `server/index.ts`, `scripts/smoke-package.mjs` (edit); tests:
+  `server/stateRecovery.test.ts` (new), `server/reconcile.test.ts`, `server/restartRecovery.test.ts` (edit).
   init: the `try {` line becomes `const cleanUp = (loaded: Partial<Persisted>) => {` and `} catch { // first run }`
   becomes `};`. The clean-up between them keeps its text and indentation, so upstream merges stay clean. Then
   `const fresh = structuredClone(this.state)` and `loadStateFile(STATE_FILE, take)`, where `take` first puts back
   `structuredClone(fresh)` and `messageSeq = 1`, so a half-done first try leaves nothing behind, and calls `cleanUp`.
   `from: 'copy'`: `console.warn` and `postMessage('office', ...)`: "The office's saved state was damaged (<problem>), so
   it started from the copy made at its last start (<date>). People, floors, settings and results from after that are
-  missing. Open work starts over from the queue, and QA tests the open pull requests again. The CEO's chats, plans,
+  missing. Nothing merges by itself until you turn auto-merge on again for a floor: check its held paths and auto-assign
+  first. Open work starts over from the queue, and QA tests the open pull requests again. The CEO's chats, plans,
   reviews and team proposals from the copy are dropped: ask again for what you still need. The damaged file is kept as
   <aside>."
   The copy names who was at work and what the CEO was doing at the last start, so taking that up would do old work
@@ -318,9 +322,11 @@ covers install and build only): the office stops with the message, and the state
     is the copy's `sessionId` (`followKeptCli`).
   - Every QA record with a verdict ('passed', 'failed', 'fixing', 'needs-human') goes back to 'queued' before the first
     sync, which would merge a passed one. What became of the pull request after the copy (new commits, requested
-    changes, a later round) is lost, so an old pass merges nothing and old findings send nobody out. `passedSha` goes
-    from all of them, and `testedSha` takes its place, where the next review starts. Only what the manager asked for
-    (`fixReason: 'manager'`) stays as it is.
+    changes, a later round) is lost, so an old pass merges nothing and old findings send nobody out. `passedSha` stays,
+    as after any re-test: the review starts there, and the manager's Merge takes no later commit unseen. What the
+    manager decided stays as it is (`fixReason: 'manager'`, a QA they stopped).
+  - Auto-merge is turned off on every floor, and the message says so: it may have been off, or a path held, since the
+    copy.
   - The CEO's saved conversation goes, or the next chat goes on with an old plan, and open team proposals are rejected
     (with team changes on auto the first scheduler pass would carry them out).
   - Of `ceo.job` and `ceo.queue` only triage and onboard jobs stay. An old plan or chat would run first and can file its
@@ -330,10 +336,10 @@ covers install and build only): the office stops with the message, and the state
     manager repairs the file, and `pruneQaShots` waits too. The next start sweeps as usual; unpushed work is saved to
     leftovers as today. In a Box whose agent the copy doesn't know the CLI would work on, on an issue somebody else gets
     now: before the recovery ends, `init` stops the CLIs there (`sweepStrays(machine, [])` for each of
-    `boxMachines.list()` that no agent has) and pauses the Box. It waits at most 30 s for that: the office opens only
-    afterwards.
-  `from: 'new'` with an `earlier`: `console.warn` and a phone message that say where it is and how to go back to it, and
-  `stateLost`, so its machines stay for this run. No file at all: as today.
+    `boxMachines.list()` that no agent has) and pauses the Box. Unpushed work is saved to leftovers from every Box
+    nobody goes on in (`saveWork`), as the next desk there is reset without a look. It waits at most 30 s for that: the
+    office opens only afterwards.
+  `from: 'new'`: as today, with a clean default state (the clean-up may have had a damaged copy).
   writeStateFile: `writeAtomic(STATE_FILE, JSON.stringify(this.state, null, 2), true)` instead of its own temp and
   rename; the path is the same, and a locked file is now tried again.
   index.ts: `await swarm.init()` in a try: a `StateFileError` prints its message and `process.exit(1)`; anything else
@@ -360,8 +366,8 @@ covers install and build only): the office stops with the message, and the state
   Logging: the two `console.warn`s above. Paths, dates and sizes only.
 
 Docs: docs/how-it-works.md "Where things live": two lines after state.json, for `state.json.last-good` (the state the
-office last started from, renewed at every start), `state.json.damaged-<time>` (kept when a file couldn't be loaded)
-and `state.json.earlier-<time>` (both yours to delete), and two sentences: after a start from the copy open work starts
+office last started from, renewed at every start) and `state.json.damaged-<time>` (kept when a file couldn't be
+loaded; yours to delete), and two sentences: after a start from the copy open work starts
 over and the CEO's chats, plans and reviews are dropped;
 a state the office can't read and has no copy of stops the start. CLAUDE.md code map: one line for `stateFile.ts`.
 Gate: a demo with its own SWARM_HOME and port. Start, stop, look at `demo-state.json.last-good`; cut the state file in
@@ -372,8 +378,9 @@ both files unchanged. Delete both: a fresh demo. Through the launcher in a throw
 CI: `scripts/smoke-package.mjs` starts the packed office on a cut file and expects exit code 1 and the same bytes.
 Risks: the copy is as old as the last start, so an office that runs for weeks can lose weeks; the message says so.
 Risks: after a recovery work under way is done again from the issue; what lay on the desks is in leftovers.
-Risks: settings made after the copy (hold paths, later "I approve every merge") are off again after a recovery, and an
-issue that waited because the manager closed its pull request after the copy is handed out again.
+Risks: settings made after the copy (hold paths, later "I approve every merge") are off again after a recovery, which is
+why nothing merges by itself then, and an issue that waited because the manager closed its pull request after the copy
+is handed out again.
 Risks: a clean-up bug in a new version looks like a damaged file: the state is set aside, not lost, but the copy runs.
 
 ### Phase 3: Refuse agents' calls to the office's own address, and gh project writes (M2b, PR 3)

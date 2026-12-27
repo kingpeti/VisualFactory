@@ -257,6 +257,16 @@ describe('BoxMachines leftovers', () => {
     expect(account.boxes).toHaveLength(1);
   });
 
+  it('saves the work of a Box that stays, only while it runs', async () => {
+    const account = prunedBox();
+    const patches = await machines(account.api).saveWork('a1b2c3d4');
+    expect(patches.map((file) => path.dirname(file))).toEqual([folder]);
+    expect(account.boxes).toHaveLength(1);
+    account.boxes[0].status = 'paused';
+    expect(await machines(account.api).saveWork('a1b2c3d4')).toEqual([]);
+    expect(account.boxes[0].status).toBe('paused');
+  });
+
   it("prunes a patch aged 31 days when it saves a removed machine's work", async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date(2026, 5, 15, 12));

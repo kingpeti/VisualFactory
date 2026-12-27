@@ -4,7 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { STATE_FILE } from './config.ts';
 import { createDemoBackend } from './demo.ts';
-import { loadStateFile, stateCopyFile, StateFileError } from './stateFile.ts';
+import { keepStateCopy, loadStateFile, stateCopyFile, StateFileError } from './stateFile.ts';
 import { Swarm } from './swarm.ts';
 
 // The state file is written through one temp file: a save that starts while another is still writing (the debounced
@@ -98,47 +98,58 @@ describe('loadStateFile', () => {
 
   it('starts a new office when there is no file, and writes nothing', async () => {
     const { result, taken } = load();
-    expect(await result).toEqual({ from: 'new', earlier: null });
+    expect(await result).toEqual({ from: 'new' });
     expect(taken).toEqual([]);
     expect(await onDisk()).toEqual({});
   });
 
-  // The file may be gone by mistake, and the next start of the new office would write its own state over the copy.
-  it('does not use the copy of a file that is gone, and renames it so that no start renews it', async () => {
-    vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 0, 2, 3, 4, 5) });
+  it('loads the copy when the file is gone', async () => {
     await write(null, EARLIER);
+    await fs.utimes(stateCopyFile(file), new Date(5000), new Date(5000));
     const { result, taken } = load();
-    expect(await result).toEqual({ from: 'new', earlier: `${file}.earlier-20260102-030405` });
-    expect(taken).toEqual([]);
-    await write(GOOD); // the new office's own
-    const next = await load().result;
-    if (next.from === 'state') await next.keep();
-    expect(await onDisk()).toEqual({ 'state.json': GOOD, 'state.json.last-good': GOOD, 'state.json.earlier-20260102-030405': EARLIER });
+    expect(await result).toEqual({ from: 'copy', copyAt: 5000, damaged: null });
+    expect(taken).toEqual(['an earlier one']);
+    expect(await onDisk()).toEqual({ 'state.json.last-good': EARLIER });
   });
 
-  it('refuses to start a new office when that copy cannot be renamed', async () => {
+  // What the refusal below tells the manager to do for a new office: move the damaged file away.
+  it('starts a new office when the file is gone and the copy is damaged, which is kept under another name', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 0, 2, 3, 4, 5) });
+    await write(null, '{"repos":[');
+    expect(await load().result).toEqual({ from: 'new' });
+    const kept = 'state.json.last-good.damaged-20260102-030405';
+    expect(await onDisk()).toEqual({ 'state.json.last-good': '{"repos":[', [kept]: '{"repos":[' });
+    expect(warnings).toEqual([expect.stringContaining(path.join(folder, kept))]);
+  });
+
+  it('refuses to start a new office when that damaged copy cannot be kept', async () => {
+    await write(null, '{"repos":[');
+    vi.spyOn(fs, 'writeFile').mockRejectedValue(failing('EACCES'));
+    await refuses(stateCopyFile(file), 'EACCES', 'Move the copy away');
+  });
+
+  it('refuses when the file is gone and the copy cannot be read', async () => {
     await write(null, EARLIER);
-    const rename = vi.spyOn(fs, 'rename').mockRejectedValue(failing('EPERM'));
-    await refuses(stateCopyFile(file), 'EPERM', 'To go on with that office');
-    expect(rename).toHaveBeenCalledTimes(5);
+    lock(stateCopyFile(file), 1, 'EIO');
+    const error: Error = await load().result.then(() => Promise.reject(new Error('it started')), (refusal: Error) => refusal);
+    expect(error).toBeInstanceOf(StateFileError);
+    for (const text of ['is gone', 'could not be read (EIO)', 'The copy may be whole']) expect(error.message).toContain(text);
   });
 
-  it('makes a good file the copy only when it is told to, once the office runs', async () => {
+  it('gives the text of a good file, and makes it the copy only when it is told to, once the office runs', async () => {
     await write(GOOD, EARLIER);
     const { result, taken } = load();
-    const state = await result;
+    expect(await result).toEqual({ from: 'state', text: GOOD });
     expect(taken).toEqual(['the newest one']);
     expect(await onDisk()).toEqual({ 'state.json': GOOD, 'state.json.last-good': EARLIER });
-    await write('saved over meanwhile');
-    if (state.from === 'state') await state.keep();
-    expect(await onDisk()).toEqual({ 'state.json': 'saved over meanwhile', 'state.json.last-good': GOOD });
+    await keepStateCopy(file, GOOD);
+    expect(await onDisk()).toEqual({ 'state.json': GOOD, 'state.json.last-good': GOOD });
   });
 
   it("has the copy on the disk before it takes the old one's place", async () => {
     await write(GOOD);
     const written = vi.spyOn(fs, 'writeFile');
-    const state = await load().result;
-    if (state.from === 'state') await state.keep();
+    await keepStateCopy(file, GOOD);
     expect(written.mock.calls).toEqual([[`${stateCopyFile(file)}.tmp`, GOOD, { flush: true }]]);
   });
 
@@ -151,9 +162,8 @@ describe('loadStateFile', () => {
 
   it('goes on though the copy cannot be written', async () => {
     await write(GOOD, EARLIER);
-    const state = await load().result;
     vi.spyOn(fs, 'writeFile').mockRejectedValue(failing('ENOSPC'));
-    if (state.from === 'state') await state.keep();
+    await keepStateCopy(file, GOOD);
     expect(warnings).toEqual([expect.stringMatching(/copy of the saved state .*last-good \(ENOSPC\)/)]);
     expect(await onDisk()).toEqual({ 'state.json': GOOD, 'state.json.last-good': EARLIER });
   });
@@ -168,9 +178,9 @@ describe('loadStateFile', () => {
     await fs.utimes(stateCopyFile(file), new Date(5000), new Date(5000));
     const { result, taken } = load();
     const from = await result;
-    expect(from).toEqual({ from: 'copy', copyAt: 5000, aside: expect.stringMatching(/state\.json\.damaged-\d{8}-\d{6}$/), problem });
+    expect(from).toEqual({ from: 'copy', copyAt: 5000, damaged: { problem, aside: expect.stringMatching(/state\.json\.damaged-\d{8}-\d{6}$/) } });
     expect(taken).toEqual(['an earlier one']);
-    const aside = path.basename((from as { aside: string }).aside);
+    const aside = path.basename(from.from === 'copy' && from.damaged ? from.damaged.aside : 'none');
     expect(await onDisk()).toEqual({ 'state.json': text, 'state.json.last-good': EARLIER, [aside]: text });
   });
 
@@ -179,7 +189,7 @@ describe('loadStateFile', () => {
     const { result, taken } = load((loaded) => {
       if (loaded.chat === 'the newest one') throw new TypeError('no floor');
     });
-    expect(await result).toMatchObject({ from: 'copy', problem: 'loading it failed: TypeError: no floor' });
+    expect(await result).toMatchObject({ from: 'copy', damaged: { problem: 'loading it failed: TypeError: no floor' } });
     expect(taken).toEqual(['the newest one', 'an earlier one']);
   });
 
@@ -214,7 +224,7 @@ describe('loadStateFile', () => {
     await fs.writeFile(stateCopyFile(file), EARLIER);
     const written = vi.spyOn(fs, 'writeFile');
     const from = await load().result;
-    const aside = from.from === 'copy' ? from.aside : 'none';
+    const aside = from.from === 'copy' && from.damaged ? from.damaged.aside : 'none';
     expect(await fs.readFile(aside)).toEqual(bytes);
     expect(written.mock.calls).toEqual([[aside, bytes, { flag: 'wx', flush: true }]]);
   });

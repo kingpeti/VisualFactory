@@ -44,7 +44,7 @@ import { emptyHistory, loadHistory, opsView, recordChecks, recordCost, recordMer
 import { clampTrimIdleMin, DEFAULT_TRIM_IDLE_MIN, desksToTrim, formatBytes, freedMessage, idleSince, TRIM_SWEEP_MS } from './deskTrim.ts';
 import { boxVersions, ceoCliChoice, cliLabel, cliProblem, conversationCli, isCli, nextSession } from './clis.ts';
 import { machineName, type MachineProvider } from './machines.ts';
-import { loadStateFile, stateCopyFile, StateFileError, type StateLoad } from './stateFile.ts';
+import { keepStateCopy, loadStateFile, stateCopyFile, StateFileError, type StateLoad } from './stateFile.ts';
 import { MACHINES_DIR, type DeskTrim } from './workspace.ts';
 import { envSecrets, Journal, writeAtomic } from './journal.ts';
 import { officeReader } from './ceoFiles.ts';
@@ -624,7 +624,7 @@ export class Swarm {
   private ceoIssues = new IssueCap(MAX_ISSUES_PER_JOB); // issues filed during the current CEO job
   private ceoAsked = false; // the manager asked for work in the current CEO job (a plan, or a message): only then are issues filed
   private messageSeq = 1;
-  /** This run started without the last saved state (from its copy, or anew): what it doesn't know may be wanted again, and stays. */
+  /** This run started from the copy of the state (startRecovery): what it doesn't know may be wanted again, and stays. */
   private stateLost = false;
   /** Starting from the copy of the state (startRecovery), until its old work is dropped and saved. */
   private recovering = false;
@@ -855,17 +855,16 @@ export class Swarm {
       }
     };
     const fresh = structuredClone(this.state);
-    const load = await loadStateFile(STATE_FILE, (loaded) => {
-      this.state = structuredClone(fresh); // a file the clean-up tripped over leaves nothing behind for the copy
+    const startOver = () => {
+      this.state = structuredClone(fresh);
       this.messageSeq = 1;
+    };
+    const load = await loadStateFile(STATE_FILE, (loaded) => {
+      startOver(); // a file the clean-up tripped over leaves nothing behind for the copy
       cleanUp(loaded as Partial<Persisted>);
     });
     if (load.from === 'copy') this.startRecovery(load);
-    else if (load.from === 'new' && load.earlier) {
-      this.stateLost = true;
-      console.warn(`no saved state at ${STATE_FILE}: starting a new office. The state of an earlier one is kept as ${load.earlier}`);
-      this.postMessage('office', `⚠️ There was no saved state, so this is a new office. The state of an earlier office is kept as ${load.earlier}. To go back to it, stop the office and save that file as ${STATE_FILE}.`);
-    }
+    else if (load.from === 'new') startOver();
     await this.voice.init();
     await this.weather.init();
     await this.notifier.init();
@@ -1010,41 +1009,54 @@ export class Swarm {
       this.state.repos.map((r) => this.repoView(r)),
     );
     setTimeout(() => this.schedule(), 1000);
-    if (load.from === 'state') await load.keep();
+    // The start is through, so this state works. After a recovery it is the one without the old work.
+    if (load.from !== 'new') await keepStateCopy(STATE_FILE, load.from === 'state' ? load.text : JSON.stringify(this.state, null, 2));
   }
 
   /**
-   * The state file was damaged and the office starts from the copy of its last start. The copy says who was at work and
-   * what the CEO was doing then: taking that up would do old work again. So until the old work is dropped and saved
+   * The state file was damaged or gone, and the office starts from its copy. The copy says who was at work and what the
+   * CEO was doing when it was made: taking that up would do old work again. So until the old work is dropped and saved
    * (endRecovery) nothing else is saved or handed out, and an office that stops before that starts from the copy again.
    */
-  private startRecovery({ copyAt, aside, problem }: Extract<StateLoad, { from: 'copy' }>) {
+  private startRecovery({ copyAt, damaged }: Extract<StateLoad, { from: 'copy' }>) {
     this.stateLost = true;
     this.recovering = true;
     const copy = stateCopyFile(STATE_FILE);
-    console.warn(`the saved state ${STATE_FILE} is damaged (${problem}): starting from ${copy}, from ${new Date(copyAt).toLocaleString()}. The damaged file is kept as ${aside}`);
+    const madeAt = new Date(copyAt).toLocaleString();
+    const what = damaged ? `damaged (${damaged.problem})` : 'gone';
+    const kept = damaged
+      ? `The damaged file is kept as ${damaged.aside}.`
+      : `If you removed it to start a new, empty office, stop this one and move both ${STATE_FILE} and ${copy} away.`;
+    console.warn(`the saved state ${STATE_FILE} is ${what}: starting from ${copy}, made ${madeAt}. ${kept}`);
     this.postMessage(
       'office',
-      `⚠️ The office's saved state was damaged (${problem}), so it started from ${path.basename(copy)}, the copy made at its last start (${new Date(copyAt).toLocaleString()}). People, floors, settings and results from after that are missing. Open work starts over from the queue, and QA tests the open pull requests again. The CEO's chats, plans, reviews and team proposals from the copy are dropped: ask again for what you still need. The damaged file is kept as ${aside}.`,
+      [
+        `⚠️ The office's saved state was ${what}, so it started from its copy ${path.basename(copy)}, made ${madeAt}.`,
+        'People, floors, settings and results from after that are missing.',
+        'Nothing merges by itself until you turn auto-merge on again for a floor: check its held paths and auto-assign first.',
+        "Open work starts over from the queue, and QA tests the open pull requests again. The CEO's chats, plans, reviews and team proposals from the copy are dropped: ask again for what you still need.",
+        kept,
+      ].join(' '),
     );
   }
 
-  /** Recovery, before the floors sync: what the CEO was at goes, and QA looks at every open pull request again. */
+  /** Recovery, before the floors sync: what the CEO was at goes, merging waits for the manager, and QA looks at the pull requests again. */
   private dropOldPlans() {
     // An old chat or plan could file its issues twice. An onboarding files none, and only a triage tells the manager of a stuck PR.
     const stays = (job: CeoJob) => job.kind === 'onboard' || job.kind === 'triage';
-    const { agents, ceo, qa, requests } = this.state;
+    const { agents, ceo, qa, repos, requests } = this.state;
     if (ceo.job && !stays(ceo.job)) ceo.job = null;
     ceo.queue = ceo.queue.filter(stays);
     for (const agent of agents) if (agent.role === 'ceo') Object.assign(agent, { sessionId: null, sessionCli: null }); // the next chat would go on with the old plan
     for (const request of requests) if (request.status === 'pending') this.decide(request, { status: 'rejected', note: 'Dropped: the office started from an older copy of its state.', decidedBy: 'auto' });
-    // What became of a pull request since (new commits, a later round, requested changes) is lost with the damaged file, so
-    // an old pass merges nothing and old findings send nobody out.
+    // Auto-merge may have been turned off since, or a held path added.
+    for (const repo of repos) repo.autoMerge = false;
+    // What became of a pull request since (new commits, a later round, requested changes) is lost with the file, so an old
+    // verdict sends nobody out. What the manager decided still stands: changes they asked for, a QA they stopped.
     const decided = ['passed', 'failed', 'fixing', 'needs-human'];
     for (const rec of qa) {
-      if (rec.fixReason === 'manager') continue; // the manager's own request still stands, and nothing merges before a new pass
-      Object.assign(rec, { testedSha: rec.passedSha ?? rec.testedSha, passedSha: null }); // the review still starts from the commit QA vouched for
-      if (decided.includes(rec.status)) this.setQa(rec, { ...retestPatch(rec), sessionFailures: 0 });
+      if (rec.fixReason === 'manager' || rec.summary === QA_STOPPED || !decided.includes(rec.status)) continue;
+      this.setQa(rec, { ...retestPatch(rec), sessionFailures: 0 });
     }
   }
 
@@ -1052,7 +1064,7 @@ export class Swarm {
   private async endRecovery() {
     // Upstash may answer late or never, and the office opens only after this.
     const inTime = await Promise.race([this.stopStrayBoxes().then(() => true), new Promise<boolean>((resolve) => setTimeout(() => resolve(false), STRAY_BOXES_MS))]);
-    if (!inTime) console.warn('cloud machines this office does not know may still be at work: Upstash has not answered yet');
+    if (!inTime) console.warn('Upstash has not answered yet: cloud machines this office does not know may still be at work, and unpushed work in the others may be lost');
     try {
       await this.writeState(true);
     } catch (error) {
@@ -1063,21 +1075,28 @@ export class Swarm {
     this.recovering = false;
   }
 
-  /** Cloud machines the copy knows nothing about: a CLI at work there is on an issue somebody else gets now. The Box stays, paused. */
+  /**
+   * A CLI at work in a cloud machine the copy knows nothing about is on an issue somebody else gets now: it is stopped, and
+   * the Box stays, paused. Unpushed work is saved from every Box nobody goes on in, as the next task there resets the desk.
+   */
   private async stopStrayBoxes() {
+    const ownerOf = (machine: string) => this.state.agents.find((agent) => agent.role !== 'ceo' && agent.host === 'box' && (agent.machine ?? machineName(agent.id)) === machine);
+    const swept = new Set(this.state.agents.filter((agent) => agent.host === 'box').map((agent) => agent.machine)); // by init, before anybody gets work
     const machines = await this.boxMachines.list().catch((error) => {
       console.warn(`could not look for cloud machines at work: ${oneLine(error)}`);
       return [];
     });
     await Promise.all(
       machines.map(async (machine) => {
-        const owner = this.state.agents.find((agent) => agent.role !== 'ceo' && agent.host === 'box' && (agent.machine ?? machineName(agent.id)) === machine);
-        if (owner?.machine) return; // init swept theirs
+        const owner = ownerOf(machine);
         try {
-          await this.boxMachines.sweepStrays(machine, []);
+          if (!swept.has(machine)) await this.boxMachines.sweepStrays(machine, owner?.boxCli ? [owner.boxCli.token] : []);
+          if (owner && BUSY.includes(owner.status)) return; // their CLI is followed, or Upstash answered late and they have new work
+          const patches = await this.boxMachines.saveWork(machine);
+          if (patches.length) this.postMessage('office', `🧳 Work in ${owner ? `${owner.name}'s cloud machine` : 'a cloud machine nobody has'} that was on no GitHub branch is saved in ${path.dirname(patches[0])}.`);
           if (!owner) await this.boxMachines.pause(machine);
         } catch (error) {
-          console.warn(`could not stop what runs in cloud machine ${machine}: ${oneLine(error)}`);
+          console.warn(`could not stop what runs in cloud machine ${machine} and save its work: ${oneLine(error)}`);
         }
       }),
     );

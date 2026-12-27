@@ -9,8 +9,8 @@ import { ADA_ID, ADA_SESSION, heldPull, PIXEL_TODO, RESTARTED_AT, savedOffice, W
 import { stateCopyFile, StateFileError } from './stateFile.ts';
 import { Swarm } from './swarm.ts';
 
-// An office whose state file is damaged (#118): it starts from the copy of its last start, drops the work that copy
-// names, which may be done by now, and saves nothing before that. stateFile.test.ts has which file it starts from,
+// An office whose state file is damaged or gone (#118): it starts from the copy of its last start, drops the work that
+// copy names, which may be done by now, and saves nothing before that. stateFile.test.ts has which file it starts from,
 // reconcile.test.ts what becomes of one agent.
 
 const COPY = stateCopyFile(STATE_FILE);
@@ -33,7 +33,7 @@ interface Internals {
   beginTask(agent: { name: string }, job: { task: string; issueNumber?: number; prNumber?: number }): unknown;
   runCeoJob(agent: unknown, job: CeoJob): Promise<void>;
   readyIssues(repo: { id: string }): { issue: { number: number } }[];
-  boxMachines: { list(): Promise<string[]>; sweepStrays(machine: string, keep: string[]): Promise<number>; pause(machine: string): Promise<void> };
+  boxMachines: { list(): Promise<string[]>; sweepStrays(machine: string, keep: string[]): Promise<number>; saveWork(machine: string): Promise<string[]>; pause(machine: string): Promise<void> };
 }
 
 let offices: Swarm[] = [];
@@ -128,7 +128,7 @@ afterEach(async () => {
 });
 
 // The longer limit is for slow disks: a start makes dozens of disk calls, one after the other.
-describe('an office whose state file is damaged', { timeout: 20_000 }, () => {
+describe('an office whose state file is damaged or gone', { timeout: 20_000 }, () => {
   it('does not start without a copy, and never saves over the file', async () => {
     const { swarm, remove, sessions } = await prepare({ state: DAMAGED });
     await expect(swarm.init()).rejects.toThrow(StateFileError);
@@ -155,7 +155,7 @@ describe('an office whose state file is damaged', { timeout: 20_000 }, () => {
     const aside = (await files()).find((name) => name.includes('.damaged-')) ?? 'none';
     expect(await fs.readFile(path.join(HOME_DIR, aside), 'utf8')).toBe(damaged);
     expect(phone()).toHaveLength(1);
-    for (const text of ['was damaged', path.basename(COPY), path.join(HOME_DIR, aside)]) expect(phone()[0]).toContain(text);
+    for (const text of ['was damaged', path.basename(COPY), 'Nothing merges by itself', path.join(HOME_DIR, aside)]) expect(phone()[0]).toContain(text);
     expect(warnings.filter((line) => line.includes(aside) && line.includes(COPY))).toHaveLength(1);
 
     await internals.sweepMachines();
@@ -163,8 +163,29 @@ describe('an office whose state file is damaged', { timeout: 20_000 }, () => {
     expect(JSON.parse(await readState())).toMatchObject({ officeId: 'a1b2c3' });
   });
 
+  it('starts from the copy when the file is gone, and says how to get a new office instead', async () => {
+    const { swarm, internals, phone, remove } = await start({ state: null, copy: savedOffice() });
+    expect(swarm.snapshot().repos.map(({ id }) => id)).toEqual([PIXEL_TODO, WEATHER_API]);
+    expect(phone()).toHaveLength(1);
+    for (const text of ['was gone', 'Nothing merges by itself', `move both ${STATE_FILE} and ${COPY} away`]) expect(phone()[0]).toContain(text);
+    await internals.sweepMachines();
+    expect(remove).not.toHaveBeenCalled();
+    expect(await files()).toEqual([path.basename(STATE_FILE), path.basename(COPY)]);
+  });
+
+  // The clean-up had a part of the damaged copy already.
+  it('opens an empty office when the file is gone and the copy is damaged', async () => {
+    const { swarm } = await start({ state: null, copy: JSON.stringify({ ...savedOffice(), messages: [{ id: 500 }, null] }) });
+    const { repos, messages, settings } = swarm.snapshot();
+    expect(repos).toEqual([]);
+    expect(settings.companyName).not.toBe('Demo Co.');
+    expect(messages).toEqual([]);
+  });
+
   it('is an ordinary office at its next start, which keeps a new copy and removes machines nobody has', async () => {
-    const first = await start({ state: DAMAGED, copy: savedOffice() });
+    const first = await start({ state: DAMAGED, copy: withAda(BUILDING) });
+    // Its own state is the copy from now on: damaged once more, the office would not go back behind this recovery.
+    expect((JSON.parse(await fs.readFile(COPY, 'utf8')) as SavedOffice).agents[0]).toMatchObject(NOTHING_TO_DO);
     await first.swarm.shutdown();
     const saved = await readState();
     const { phone, internals, remove } = await prepare({}).then(async (next) => {
@@ -175,30 +196,17 @@ describe('an office whose state file is damaged', { timeout: 20_000 }, () => {
     });
     expect(warnings.filter((line) => line.includes('cloud machine'))).toEqual([]);
     expect(await fs.readFile(COPY, 'utf8')).toBe(saved);
-    expect(phone()).toHaveLength(1); // the first start's
+    expect(phone().filter((text) => text.includes('was damaged'))).toHaveLength(1); // the first start's
     await internals.sweepMachines();
     expect(remove).toHaveBeenCalledWith('stranger');
     expect(remove).not.toHaveBeenCalledWith('0ada0000');
-  });
-
-  it('opens a new office when the file is gone, and keeps the copy, its machines and a way back', async () => {
-    const { swarm, internals, remove } = await start({ state: null, copy: savedOffice() });
-    const earlier = path.join(HOME_DIR, (await files()).find((name) => name.includes('.earlier-')) ?? 'none');
-    expect(swarm.snapshot().repos).toEqual([]);
-    expect(swarm.snapshot().messages.map(({ text }) => text)).toEqual([expect.stringContaining(earlier)]);
-    expect(warnings.filter((line) => line.includes(earlier))).toHaveLength(1);
-    await internals.sweepMachines();
-    expect(remove).not.toHaveBeenCalled();
-    await swarm.shutdown();
-
-    await start({}); // which makes the new office's state the copy
-    expect(await fs.readFile(earlier, 'utf8')).toBe(JSON.stringify(savedOffice()));
   });
 
   it('says nothing of a copy at a first run', async () => {
     const { swarm } = await start({ state: null, copy: null });
     expect(swarm.snapshot().messages).toEqual([]);
     expect(warnings.filter((line) => line.includes('saved state'))).toEqual([]);
+    expect(await files()).toEqual([]);
   });
 
   // The clean-up takes such a file; it is a later step of the start that trips over it.
@@ -286,28 +294,40 @@ describe('the work in the copy', { timeout: 20_000 }, () => {
     const { swarm, mergePull, handsOut } = await start({ state: DAMAGED, copy: passed, backend });
     await swarm.syncRepo(PIXEL_TODO);
     expect(mergePull).not.toHaveBeenCalled();
-    expect((JSON.parse(await readState()) as SavedOffice).qa).toMatchObject([{ prNumber: 7, status: 'queued', round: 3, retests: 2, passedSha: null, heldFor: null, updatedAt: at }]);
+    expect((JSON.parse(await readState()) as SavedOffice).qa).toMatchObject([{ prNumber: 7, status: 'queued', round: 3, retests: 2, heldFor: null, updatedAt: at }]);
     expect(handsOut().team[0]).toBe('Ada: qa'); // the only one on the floor
   });
 
   // The fix may be pushed by now, or the pass withdrawn: neither old findings nor an old pass decide anything.
   it.each([
-    ['failed QA', { status: 'failed', fixReason: 'qa', passedSha: null, testedSha: 'the tested one' }, 'the tested one'],
-    ['had a red check after it passed', { status: 'failed', fixReason: 'checks', testedSha: 'a later one', passedSha: 'the passed one' }, 'the passed one'],
-    ['was being fixed', { status: 'fixing', fixReason: 'checks', passedSha: 'the passed one' }, 'the passed one'],
-    ['was stuck', { status: 'needs-human', escalated: true, sessionFailures: 3, passedSha: 'the passed one' }, 'the passed one'],
-    ['was in QA with nobody on it', { status: 'testing', qaAgentId: 'nobody', round: 3, passedSha: 'the passed one' }, 'the passed one'],
-  ])('goes to QA again when the pull request %s', async (_what, before, reviewedFrom) => {
+    ['failed QA', { status: 'failed', fixReason: 'qa' }],
+    ['had a red check after it passed', { status: 'failed', fixReason: 'checks' }],
+    ['was being fixed', { status: 'fixing', fixReason: 'checks' }],
+    ['was stuck', { status: 'needs-human', escalated: true, sessionFailures: 3 }],
+    ['was in QA with nobody on it', { status: 'testing', qaAgentId: 'nobody', round: 3 }],
+  ])('goes to QA again when the pull request %s', async (_what, before) => {
     const { handsOut } = await start({ state: DAMAGED, copy: office((state) => Object.assign(state.qa[0], before)) });
-    expect((JSON.parse(await readState()) as SavedOffice).qa).toMatchObject([{ status: 'queued', round: 3, sessionFailures: 0, escalated: false, passedSha: null, testedSha: reviewedFrom }]);
+    // The commit that passed stays noted: the review starts there, and the manager's Merge takes no later one unseen.
+    const { passedSha } = savedOffice().qa[0];
+    expect((JSON.parse(await readState()) as SavedOffice).qa).toMatchObject([{ status: 'queued', round: 3, sessionFailures: 0, escalated: false, passedSha }]);
     expect(handsOut().team[0]).toBe('Ada: qa');
   });
 
-  it('is still what the manager asked for, on a pull request they sent back', async () => {
-    const asked = { status: 'failed', fixReason: 'manager', fixInstructions: 'Use the brand colours.', passedSha: 'the passed one' };
-    const { handsOut } = await start({ state: DAMAGED, copy: office((state) => Object.assign(state.qa[0], asked)) });
-    expect((JSON.parse(await readState()) as SavedOffice).qa).toMatchObject([{ ...asked, round: 2 }]);
-    expect(handsOut().team[0]).toBe('Ada: fix');
+  it.each([
+    ['asked for changes on it', { status: 'failed', fixReason: 'manager', fixInstructions: 'Use the brand colours.' }, 'Ada: fix'],
+    ['stopped its QA', { status: 'needs-human', escalated: true, summary: 'QA was stopped by the manager.' }, 'Ada: issue'],
+  ])('stays as the manager left it when they %s', async (_what, left, next) => {
+    const { handsOut } = await start({ state: DAMAGED, copy: office((state) => Object.assign(state.qa[0], left)) });
+    expect((JSON.parse(await readState()) as SavedOffice).qa).toMatchObject([{ ...left, round: 2 }]);
+    expect(handsOut().team[0]).toBe(next);
+  });
+
+  // They may have turned auto-merge off since, or added a held path.
+  it('merges only by hand until the manager turns auto-merge on again', async () => {
+    const { swarm } = await start({ state: DAMAGED, copy: savedOffice() });
+    expect(savedOffice().repos.map((floor) => floor.autoMerge)).toEqual([true, true]);
+    expect(swarm.snapshot().repos.map((floor) => floor.autoMerge)).toEqual([false, false]);
+    expect((JSON.parse(await readState()) as SavedOffice).repos.map((floor) => floor.autoMerge)).toEqual([false, false]);
   });
 
   it('holds no team change the CEO proposed: with changes on auto it would be carried out at once', async () => {
@@ -341,27 +361,59 @@ describe('the work in the copy', { timeout: 20_000 }, () => {
     expect(handsOut().ceo).toEqual(done);
   });
 
-  it('is stopped in cloud machines nobody in the copy has, which stay, paused', async () => {
+  it('is stopped in cloud machines nobody in the copy has, and saved from every one nobody goes on in', async () => {
     const copy = office((state) => {
-      Object.assign(state.agents[0], { host: 'box' });
+      Object.assign(state.agents[0], { ...BUILDING, host: 'box' });
       Object.assign(state.agents[1], { host: 'box', machine: null }); // no task yet when the copy was made
+      state.agents.push({ ...state.agents[1], id: 'c4a4'.padEnd(36, '0'), name: 'Grace', machine: 'c4a40000', desk: 1 });
+      state.qa = [];
     });
-    const { swarm, internals } = await prepare({ state: DAMAGED, copy });
-    vi.spyOn(internals.boxMachines, 'list').mockResolvedValue(['0ada0000', '11005000', 'stranger', 'broken']);
-    const pause = vi.spyOn(internals.boxMachines, 'pause').mockResolvedValue(undefined);
+    const { swarm, internals, phone } = await prepare({
+      state: DAMAGED,
+      copy,
+      backend: { listPulls: async () => [], reconnectClis: async () => [{ agentId: ADA_ID, cli: 'claude', resumeId: ADA_SESSION, busy: true }] },
+    });
+    vi.spyOn(internals.boxMachines, 'list').mockResolvedValue(['0ada0000', '11005000', 'c4a40000', 'stranger', 'broken']);
     const sweep = vi.spyOn(internals.boxMachines, 'sweepStrays').mockImplementation(async (machine) => {
       if (machine === 'broken') throw failing('ETIMEDOUT');
       return 1;
     });
+    const save = vi.spyOn(internals.boxMachines, 'saveWork').mockImplementation(async (machine) => (machine === 'c4a40000' ? [path.join('leftovers', 'demo-co__weather-api', 'work.patch')] : []));
+    const pause = vi.spyOn(internals.boxMachines, 'pause').mockResolvedValue(undefined);
     await swarm.init();
-    expect(sweep.mock.calls).toEqual([['11005000', []], ['stranger', []], ['broken', []]]); // not Ada's: init sees to hers
+    // Ada's CLI is followed, and init sees to the CLIs of everyone who had a machine.
+    expect(sweep.mock.calls).toEqual([['11005000', []], ['stranger', []], ['broken', []]]);
+    expect(save.mock.calls.flat().sort()).toEqual(['11005000', 'c4a40000', 'stranger']);
     expect(pause.mock.calls).toEqual([['stranger']]);
+    expect(phone()).toContainEqual(`🧳 Work in Grace's cloud machine that was on no GitHub branch is saved in ${path.join('leftovers', 'demo-co__weather-api')}.`);
     expect(warnings.filter((line) => line.includes('cloud machine broken'))).toHaveLength(1);
+  });
+
+  // The agent was hired without a machine when the copy was made, and got new work while Upstash was silent.
+  it('is stopped late, but not saved over, when Upstash answers after the office opened', async () => {
+    const { swarm, internals } = await prepare({ state: DAMAGED, copy: office((state) => Object.assign(state.agents[1], { host: 'box', machine: null })) });
+    let answer: (machines: string[]) => void = () => undefined;
+    vi.spyOn(internals.boxMachines, 'list').mockImplementation(() => {
+      waitedFor++;
+      return new Promise((resolve) => { answer = resolve; });
+    });
+    const sweep = vi.spyOn(internals.boxMachines, 'sweepStrays').mockResolvedValue(1);
+    const save = vi.spyOn(internals.boxMachines, 'saveWork').mockResolvedValue([]);
+    let open = false;
+    void swarm.init().then(() => (open = true));
+    await vi.waitFor(() => expect(waitedFor).toBeGreaterThan(0), { timeout: 15_000 });
+    await vi.advanceTimersByTimeAsync(30_000);
+    await vi.waitFor(() => expect(open).toBe(true), { timeout: 5000 });
+    const linus = (swarm as unknown as { state: SavedOffice }).state.agents[1];
+    Object.assign(linus, { status: 'working', machine: '11005000', boxCli: { token: 'the new session' } });
+    answer(['11005000']);
+    await vi.waitFor(() => expect(sweep.mock.calls).toEqual([['11005000', ['the new session']]]));
+    expect(save).not.toHaveBeenCalled();
   });
 
   it.each<[string, () => Promise<string[]>, string]>([
     ['fails', () => Promise.reject(failing('ETIMEDOUT')), 'could not look for cloud machines at work'],
-    ['never answers', never, 'cloud machines this office does not know may still be at work'],
+    ['never answers', never, 'Upstash has not answered yet'],
   ])('does not keep the office shut when Upstash %s', async (_how, list, warning) => {
     const { swarm, internals } = await prepare({ state: DAMAGED, copy: savedOffice() });
     vi.spyOn(internals.boxMachines, 'list').mockImplementation(list);
