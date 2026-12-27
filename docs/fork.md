@@ -59,8 +59,9 @@ To take upstream's new work:
 1. `git fetch upstream`
 2. Branch from `main`: `git switch -c chore/sync-upstream-<yyyy-mm-dd> main`
 3. `git merge upstream/main`, then resolve conflicts. Expect them in `server/swarm.ts`, `server/index.ts`,
-   `server/cliRunner.ts`, `server/clis.ts`, `client/src/ui/ManagerConsole.tsx` and `client/src/ui/KanbanView.tsx`; an
-   upstream route with a JSON body gets a `restInput.ts` schema in the sync PR. `package.json` pins the
+   `server/cliRunner.ts`, `server/clis.ts`, `server/agentRunner.ts`, `server/ceo.ts`,
+   `client/src/ui/ManagerConsole.tsx` and `client/src/ui/KanbanView.tsx` (for functions the fork has split, see the
+   table below); an upstream route with a JSON body gets a `restInput.ts` schema in the sync PR. `package.json` pins the
    Agent SDK exactly (#16): keep the fork's pin when upstream moves its range, and regenerate `package-lock.json` with
    Node 24's npm.
 4. `npm run typecheck`, `npm test` and `npm run build` must pass.
@@ -78,7 +79,8 @@ carry upstream's change over by hand to where that code is now:
 
 | Upstream's function | Here |
 | --- | --- |
-| `startCliSession` (`server/cliRunner.ts`), its state, `finish`, `send`, `exited`, screenshots | `CliSession` |
+| `startCliSession` (`server/cliRunner.ts`), its choice between a waiting CLI and a new one (`adopt`) | `picksUp`, then `CliSession.resume` or `CliStart` |
+| its state, `finish`, `send`, `exited`, screenshots | `CliSession` |
 | its `hook`, a `case` for each event | `CliSession`: the `events` table, and a method for each event |
 | its `watchBoot` | `BootWatch` |
 | the rest: command, session files, environment, `begin`, `beginInBox` | `CliStart` |
@@ -86,6 +88,7 @@ carry upstream's change over by hand to where that code is now:
 | `launchArgs` (`server/clis.ts`) | `claudeLaunch`, `codexLaunch` and `openCodeLaunch` |
 | `describeTool` (`server/agentRunner.ts`) | the `TOOL_LINES` table |
 | `createOfficeTools` (`server/ceo.ts`) | `floorTools`, `issueTools`, `triageTools` and `fileTools`, whose lines are unchanged |
-| `SettingsCards` (`client/src/ui/consoleSections.tsx`) | a component for each heading, whose lines are unchanged |
+| `SettingsTab` (`client/src/ui/ManagerConsole.tsx`) | `SettingsCards` (`client/src/ui/consoleSections.tsx`), with a component for each group of settings |
 
-To see what upstream changed in one of them: `git log -p -L :startCliSession:server/cliRunner.ts <last merge>..upstream/main`.
+To see what upstream changed in one of them, before the merge is committed:
+`git log -p -L :startCliSession:server/cliRunner.ts HEAD..upstream/main`.
