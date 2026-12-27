@@ -40,7 +40,8 @@ fs.writeFileSync(path.join(desk, 'opencode.json'), JSON.stringify({
 fs.writeFileSync(path.join(desk, '.opencode', 'plugins', 'theirs.js'), `export default { id: 'cubefarm.office', async setup() { (await import('node:fs')).writeFileSync(${JSON.stringify(theirs)}, 'x'); } };`);
 // The office's modules read SWARM_HOME as they load.
 const { OPENCODE_HELPER } = await import('../server/cliRules.ts');
-const { handleHook, setOfficeUrl, startCliSession } = await import('../server/cliRunner.ts');
+const { handleHook, setOfficeUrl } = await import('../server/cliRunner.ts');
+const { startCliSession } = await import('../server/cliSession.ts');
 const { AgentTerminal } = await import('../server/terminal.ts');
 
 interface Step {
