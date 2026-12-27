@@ -1101,7 +1101,7 @@ export class Swarm {
         const owner = ownerOf(machine);
         try {
           if (!owner || (this.recovering && !owner.needsSignIn)) await this.boxMachines.sweepStrays(machine, owner?.boxCli ? [owner.boxCli.token] : []);
-          if (!owner) await this.boxMachines.pause(machine);
+          if (!ownerOf(machine)) await this.boxMachines.pause(machine); // somebody may have moved to the cloud meanwhile
         } catch (error) {
           console.warn(`could not stop what runs in cloud machine ${machine}: ${oneLine(error)}`);
         }

@@ -340,10 +340,10 @@ describe('BoxMachines leftovers', () => {
     expect(save).toBeGreaterThan(kill);
   });
 
-  it('lets a Box whose work cannot be saved sleep until the next try', async () => {
+  it.each(['remove', 'saveWork'] as const)('lets a Box whose work cannot be saved sleep until the next try (%s)', async (method) => {
     const account = prunedBox('acme/broken');
     account.boxes[0].status = 'paused';
-    expect(await machines(account.api).remove('a1b2c3d4')).toMatchObject({ removed: false, problem: 'Upstash is down' });
+    expect(await machines(account.api)[method]('a1b2c3d4')).toMatchObject({ problem: 'Upstash is down' });
     expect(account.boxes.map(({ status }) => status)).toEqual(['paused']);
   });
 

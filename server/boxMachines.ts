@@ -285,6 +285,7 @@ export class BoxMachines implements MachineProvider {
       }
     } catch (err) {
       problem = (err as Error).message;
+      await this.pause(machine).catch(() => undefined); // no new desk is set up there until it works
     }
     return { patches: await survivors(saved.patches), leftOut: saved.leftOut, problem };
   }

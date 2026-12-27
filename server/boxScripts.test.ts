@@ -187,6 +187,7 @@ describe('leftoversScript', { timeout: 60_000 }, () => {
   afterAll(() => remove(ready));
 
   beforeEach(async () => {
+    delete env.TMPDIR;
     at(await fs.mkdtemp(path.join(os.tmpdir(), "ada's box ")));
     await fs.cp(ready, home, { recursive: true });
   });
@@ -312,15 +313,27 @@ describe('leftoversScript', { timeout: 60_000 }, () => {
     expect(list(home)).toEqual({ status: 0, repos: 'acme/web' });
     expect(list(path.join(home, '.cubefarm'))).toEqual({ status: 0, repos: '' });
     await fs.mkdir(path.join(home, 'broken', 'work'), { recursive: true });
-    expect(list(path.join(home, 'broken')).status).not.toBe(0);
+    for (const folder of ['broken', 'nowhere']) expect(list(path.join(home, folder)).status).not.toBe(0);
   });
 
-  it('says neither when a step fails', async () => {
+  it.each([
+    ['a step fails', '.cubefarm'],
+    ['git cannot read the desk', path.join('work', 'acme__web', '.git', 'HEAD')],
+  ])('says neither when %s, and leaves no temporary file', async (_what, gone) => {
+    const temp = path.join(home, 'temp');
+    await fs.mkdir(temp);
+    env.TMPDIR = temp.replaceAll('\\', '/');
     await write('new.txt', 'new\n');
-    await fs.rm(path.join(home, '.cubefarm'), { recursive: true });
+    await fs.rm(path.join(home, gone), { recursive: true });
     const { status, said } = save();
     expect(status).not.toBe(0);
     expect(said).toBe('');
+    expect(await fs.readdir(temp)).toEqual([]);
+  });
+
+  it('has nothing to save in a folder without git', async () => {
+    await fs.rm(path.join(desk, '.git'), { recursive: true, maxRetries: 5, retryDelay: 200 });
+    expect(save()).toEqual({ status: 0, said: 'NONE', leftOut: [] });
   });
 });
 

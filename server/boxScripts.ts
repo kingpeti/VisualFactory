@@ -216,8 +216,10 @@ export function leftoversScript(fullName: string): string {
   const format = '--binary --no-ext-diff --no-textconv --no-color --src-prefix=a/ --dst-prefix=b/';
   return [
     `cd ${sq(boxDeskDir(fullName))} 2>/dev/null || { echo NONE; exit 0; }`,
-    'git rev-parse --git-dir >/dev/null 2>&1 || { echo NONE; exit 0; }',
+    'if [ ! -e .git ] && [ ! -L .git ]; then echo NONE; exit 0; fi',
     'set -eo pipefail',
+    'git rev-parse --git-dir >/dev/null', // git can't read the desk: that is not the same as nothing to save
+    `T=; X=; trap 'rm -rf "$T" "$X"' EXIT`,
     // The desk's own branch, as on this PC: the others are earlier tasks, and a squash-merged one looks as if it was never pushed.
     // Off any branch (a stopped rebase, a look at another commit) the work is on one of them. A new orphan branch has no commit yet.
     'BASE=HEAD; TIPS=HEAD',
@@ -241,7 +243,6 @@ export function leftoversScript(fullName: string): string {
     `git ls-files -z -o --exclude-standard | while IFS= read -r -d '' F; do if [ -L "$F" ] || { [ -f "$F" ] && [ "$(wc -c < "$F")" -le ${NEW_FILE_MAX_BYTES} ]; }; then printf '%s\\0' "$F"; elif [ -f "$F" ]; then printf 'LEFT_OUT %s\\n' "\${F//[[:cntrl:]]/?}" >&2; fi; done | git update-index -z --add --stdin`,
     `git diff --cached "$BASE" ${format} > "$T/zz-uncommitted.patch"`,
     `cat $(ls "$T"/* | sort) > ${sq(BOX_LEFTOVERS)}`,
-    'rm -rf "$T" "$X"',
     `if [ -s ${sq(BOX_LEFTOVERS)} ]; then echo SAVED; else echo NONE; fi`,
   ].join('\n');
 }
@@ -249,7 +250,7 @@ export function leftoversScript(fullName: string): string {
 /** The repos the Box has worktrees for (owner/repo); none without the folder. Fails when it can't be listed: its desks are saved by this list. */
 export function worktreesScript(): string {
   const work = sq(`${BOX_HOME}/work`);
-  return `[ -d ${work} ] || exit 0; set -o pipefail; ls -1 ${work} | sed 's#__#/#'`;
+  return `cd ${sq(BOX_HOME)} || exit 1; [ -e ${work} ] || exit 0; set -o pipefail; ls -1 ${work} | sed 's#__#/#'`;
 }
 
 /** Start a session's CLI in its own tmux server and attach to it (the launcher reads the command line from a file). */

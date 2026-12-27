@@ -417,8 +417,15 @@ describe('the work in the copy', { timeout: 20_000 }, () => {
     await vi.waitFor(() => expect(waitedFor).toBeGreaterThan(0), { timeout: 15_000 });
     await vi.advanceTimersByTimeAsync(30_000);
     await vi.waitFor(() => expect(open).toBe(true), { timeout: 5000 });
-    answer(['11005000', 'stranger']);
-    await vi.waitFor(() => expect(sweep.mock.calls).toEqual([['stranger', []]]));
+    const pause = vi.spyOn(internals.boxMachines, 'pause').mockResolvedValue(undefined);
+    const [ada] = (swarm as unknown as { state: SavedOffice }).state.agents;
+    sweep.mockImplementation(async (machine) => {
+      if (machine === ada.machine) ada.host = 'box'; // moved to the cloud just then, where they had one
+      return 1;
+    });
+    answer(['11005000', String(ada.machine), 'stranger']);
+    await vi.waitFor(() => expect(sweep.mock.calls).toEqual([[ada.machine, []], ['stranger', []]]));
+    await vi.waitFor(() => expect(pause.mock.calls).toEqual([['stranger']]));
   });
 
   it('hands out nothing while Upstash is asked', async () => {
