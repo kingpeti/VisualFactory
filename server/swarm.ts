@@ -155,7 +155,7 @@ interface PersistedAgent {
   host?: MachineHost; // 'box': their machine is an Upstash Box (docs/cloud.md); absent: a folder on this computer
   boxCli?: BoxCliRecord | null; // a cloud agent's live CLI in their Box, to pick up again after a restart
   needsSignIn?: boolean; // a cloud agent whose CLI waits for the manager to sign it in, in their terminal (docs/cloud.md)
-  saveFirst?: boolean; // since a recovery: their Box, if they have one or get theirs back, may have work nobody goes on with, saved before the next desk resets it
+  saveFirst?: boolean; // since a recovery, or a move whose save failed: their Box, if they have one or get theirs back, may have work nobody goes on with, saved before the next desk resets it
   status: AgentStatus;
   issueNumber: number | null;
   issueTitle: string | null;
@@ -1082,18 +1082,17 @@ export class Swarm {
   }
 
   /**
-   * A CLI at work in a cloud machine the copy knows nothing about is on an issue somebody else gets now: it is stopped, and
-   * the Box stays, paused. Upstash is asked until it has answered once.
+   * A CLI at work in a cloud machine that the copy doesn't know is on an issue somebody else gets now: it is stopped, and a
+   * Box nobody has stays, paused. Upstash is asked until it has answered once. Once work is handed out, only Boxes nobody
+   * has: a sign-in or a new session may be starting in the others, and those are swept before their next desk (saveWork).
    */
   private async stopStrayBoxes(again = false) {
     const ownerOf = (machine: string) => this.state.agents.find((agent) => agent.role !== 'ceo' && agent.host === 'box' && (agent.machine ?? machineName(agent.id)) === machine);
-    // By init, before anybody got work. While Upstash didn't answer it swept nothing.
-    const swept = new Set(again ? [] : this.state.agents.filter((agent) => agent.host === 'box').map((agent) => agent.machine));
     const machines = await this.boxMachines.list().catch((error) => {
       if (!again) console.warn(`could not look for cloud machines at work, trying again every minute: ${oneLine(error)}`);
       return null;
     });
-    if (!machines) {
+    if (!machines || (!machines.length && !this.cloud.boxApi())) { // without the key it's empty, and the manager may still add it
       setTimeout(() => void this.stopStrayBoxes(true), STRAY_BOXES_RETRY_MS);
       return;
     }
@@ -1101,7 +1100,7 @@ export class Swarm {
       machines.map(async (machine) => {
         const owner = ownerOf(machine);
         try {
-          if (!swept.has(machine)) await this.boxMachines.sweepStrays(machine, owner?.boxCli ? [owner.boxCli.token] : []);
+          if (!owner || (this.recovering && !owner.needsSignIn)) await this.boxMachines.sweepStrays(machine, owner?.boxCli ? [owner.boxCli.token] : []);
           if (!owner) await this.boxMachines.pause(machine);
         } catch (error) {
           console.warn(`could not stop what runs in cloud machine ${machine}: ${oneLine(error)}`);
@@ -1587,9 +1586,12 @@ export class Swarm {
   private async removeMachine(machine: string, name: string | null, host: MachineHost = 'local') {
     const r = await this.machinesFor({ host }).remove(machine).catch((): Awaited<ReturnType<MachineProvider['remove']>> => ({ removed: false, patches: [] }));
     if (r.patches.length) this.postMessage('office', `🧳 ${name ?? 'A former agent'} left work that was on no GitHub branch: saved in ${path.dirname(r.patches[0])}.`);
+    if (r.removed) this.machinesKept.delete(machine);
+    const owner = r.problem && this.state.agents.find((agent) => agent.machine === machine);
+    if (owner) owner.saveFirst = true; // they moved to this computer, and get the same machine when they move back
     if (r.problem && !this.machinesKept.has(machine)) {
       this.machinesKept.add(machine);
-      this.postMessage('office', `⚠️ The cloud machine ${name ?? 'a former agent'} left stays: its work could not be saved (${oneLine(r.problem)}). The office tries again every now and then. If you don't need that work, delete the Box ${machine} in your Upstash console.`);
+      this.postMessage('office', `⚠️ The cloud machine ${name ?? 'a former agent'} left stays: its work could not be saved (${oneLine(r.problem)}). The office tries again ${this.stateLost ? 'at its next start' : 'every now and then'}. If you don't need that work, delete the Box ${machine} in your Upstash console.`);
     }
     if (host === 'box' && r.removed) void this.cloud.count().catch(() => undefined);
   }
@@ -3294,11 +3296,12 @@ export class Swarm {
     this.setQa(rec, { status: 'needs-human', qaAgentId: null, sessionFailures: rec.sessionFailures + (this.limited() ? 0 : 1), summary: QA_STOPPED, escalated: true });
   }
 
-  /** Saves what a cloud agent's Box still has from before a recovery. Throws while it can't: a new desk would wipe it, so their task waits. */
+  /** Saves what a cloud agent's Box still has of work nobody goes on with (saveFirst). Throws while it can't: a new desk would wipe it, so their task waits. */
   private async saveOldWork(a: PersistedAgent) {
+    if (a.host !== 'box' || !a.saveFirst) return;
     const { patches, leftOut, problem } = await this.boxMachines.saveWork(this.machineOf(a));
     if (patches.length) this.postMessage('office', `🧳 Work in ${a.name}'s cloud machine that was on no GitHub branch is saved in ${path.dirname(patches[0])}.`);
-    if (problem) throw new CloudError(`Work in ${a.name}'s cloud machine from before the office's recovery could not be saved, and a new desk would wipe it: ${oneLine(problem)}. The office tries again. If it keeps failing, move ${a.name} to this computer: a cloud machine whose work can't be saved is kept.`, 'other');
+    if (problem) throw new CloudError(`Work in ${a.name}'s cloud machine that is on no GitHub branch could not be saved, and a new desk would wipe it: ${oneLine(problem)}. The office tries again. If it keeps failing, move ${a.name} to this computer: a cloud machine whose work can't be saved is kept.`, 'other');
     if (leftOut.length) this.postMessage('office', `⚠️ New files over 25 MB in ${a.name}'s cloud machine are not saved, and their new desk removes them: ${leftOut.slice(0, 3).join(', ')}${leftOut.length > 3 ? ` and ${leftOut.length - 3} more` : ''}.`);
     delete a.saveFirst;
     this.save();
@@ -3321,7 +3324,7 @@ export class Swarm {
         const cwd = await setUpDesk(rt?.terminal, {
           release: () => this.releaseDesk(a, repo),
           prepare: async () => {
-            if (a.host === 'box' && a.saveFirst && this.underWay(a, run)) await this.saveOldWork(a);
+            if (this.underWay(a, run)) await this.saveOldWork(a);
             if (!this.underWay(a, run)) throw new Error('let go'); // and maybe moved: their machine is another one by now
             return this.machinesFor(a).prepareDesk(this.machineOf(a), repo.fullName, { defaultBranch: repo.defaultBranch, pr: base.pr }, branch, note);
           },

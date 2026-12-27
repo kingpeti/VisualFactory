@@ -246,6 +246,16 @@ describe('leftoversScript', { timeout: 60_000 }, () => {
     expect(await restored()).toMatchObject({ 'second.txt': 'second\n' });
   });
 
+  // Their pull requests were squash-merged and the branches deleted on GitHub.
+  it('does not take the branches of earlier tasks for work that is left', async () => {
+    git(desk, 'checkout', '-q', '-b', 'swarm/issue-1-ada');
+    await write('merged.txt', 'merged\n');
+    git(desk, 'add', '.');
+    git(desk, 'commit', '-q', '-m', 'issue 1');
+    git(desk, 'checkout', '-q', '-b', 'swarm/issue-2-ada', 'origin/main');
+    expect(save()).toEqual({ status: 0, said: 'NONE', leftOut: [] });
+  });
+
   it('saves the files of a new branch without a commit', async () => {
     git(desk, 'checkout', '-q', '--orphan', 'pages');
     git(desk, 'rm', '-q', '-r', '-f', '.');

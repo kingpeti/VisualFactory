@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BoxMachines } from './boxMachines.ts';
+import { tmuxList } from './boxScripts.ts';
 import { boxLabels } from './cloud.ts';
 import { HOME_DIR } from './config.ts';
 import type { BoxApi, BoxInfo } from './box.ts';
@@ -322,6 +323,21 @@ describe('BoxMachines leftovers', () => {
     expect(first.problem).toBe('could not look for unpushed work in acme/broken (exit code 128): fatal: bad object HEAD');
     expect(await provider.saveWork('a1b2c3d4')).toEqual({ ...first, patches: [] });
     expect(await fs.readdir(folder)).toHaveLength(1);
+    // Pruned since, or deleted by the manager: then it is no copy of the work any more.
+    await fs.rm(first.patches[0]);
+    expect((await provider.saveWork('a1b2c3d4')).patches.map((file) => path.dirname(file))).toEqual([folder]);
+  });
+
+  // It has no session of the agent's: they are between two tasks.
+  it('stops every CLI in a Box that stays before it saves the work there', async () => {
+    const account = boxWith('From abc\n+work\n');
+    const { run } = account.api;
+    account.api.run = async (id, script, o) => (script === tmuxList() ? { code: 0, output: 'cf-stray\n' } : run(id, script, o));
+    await machines(account.api).saveWork('a1b2c3d4');
+    const scripts = account.calls.flatMap((call) => (call.op === 'run' ? [call.script ?? ''] : []));
+    const [kill, save] = ['kill-server', 'format-patch'].map((text) => scripts.findIndex((script) => script.includes(text)));
+    expect(scripts[kill]).toContain('cf-stray');
+    expect(save).toBeGreaterThan(kill);
   });
 
   it('lets a Box whose work cannot be saved sleep until the next try', async () => {

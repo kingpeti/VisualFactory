@@ -81,7 +81,7 @@ export class BoxMachines implements MachineProvider {
   private ids = new Map<string, string>(); // machine -> Box id
   private ready = new Map<string, Promise<string>>(); // machine -> its Box, set up (once per office run)
   private states = new Map<string, CloudMachineState>();
-  private savedWork = new Map<string, string>(); // machine and repo -> what was saved from there last, for a save that is tried again
+  private savedWork = new Map<string, { digest: string; patch: string }>(); // machine and repo -> what was saved from there last, for a save that is tried again
 
   constructor(private deps: BoxMachinesDeps) {}
 
@@ -260,7 +260,6 @@ export class BoxMachines implements MachineProvider {
       await this.pause(machine).catch(() => undefined);
       return { removed: false, patches: await survivors(saved.patches), problem };
     }
-    if (saved.leftOut.length) this.deps.log(`left new files too big for a patch out of the leftovers of cloud machine ${machine}: ${saved.leftOut.join(', ')}`);
     await api.remove(id);
     this.ids.delete(machine);
     this.ready.delete(machine);
@@ -268,7 +267,10 @@ export class BoxMachines implements MachineProvider {
     return { removed: true, patches: await survivors(saved.patches) };
   }
 
-  /** Save what a machine's Box has on no GitHub branch, as remove() does; the Box stays. problem: why not all of it is saved. */
+  /**
+   * Save what a machine's Box has on no GitHub branch, as remove() does, for an agent between two tasks; the Box stays.
+   * CLIs still at work there are stopped first: they would go on writing. problem: why not all of it is saved.
+   */
   async saveWork(machine: string): Promise<SavedDesks & { problem: string | null }> {
     const saved: SavedDesks = { patches: [], leftOut: [] };
     let problem: string | null = null;
@@ -278,6 +280,7 @@ export class BoxMachines implements MachineProvider {
       const info = id && (await api.get(id));
       if (id && info) {
         if (info.status === 'paused') await api.resume(id);
+        await sweepStrayClis(api, id, []);
         await this.saveDesks(id, machine, saved);
       }
     } catch (err) {
@@ -295,12 +298,20 @@ export class BoxMachines implements MachineProvider {
     for (const fullName of repos) {
       const { work, leftOut } = await this.unpushedWork(id, fullName);
       saved.leftOut.push(...leftOut.map((file) => `${fullName}: ${file}`));
-      const desk = `${machine} ${fullName}`;
-      const digest = work && createHash('sha256').update(work).digest('hex');
-      if (!work || !digest || this.savedWork.get(desk) === digest) continue; // or saved before, when another desk failed
-      saved.patches.push(await this.saveLeftovers(fullName, machine, work));
-      this.savedWork.set(desk, digest);
+      if (work) await this.saveOnce(fullName, machine, work, saved);
     }
+    if (saved.leftOut.length) this.deps.log(`left new files too big for a patch out of the leftovers of cloud machine ${machine}: ${saved.leftOut.join(', ')}`);
+  }
+
+  /** Not again when the same work was saved before, as another desk of the machine failed then, and its patch is still there. */
+  private async saveOnce(fullName: string, machine: string, work: Buffer, saved: SavedDesks): Promise<void> {
+    const desk = `${machine} ${fullName}`;
+    const digest = createHash('sha256').update(work).digest('hex');
+    const last = this.savedWork.get(desk);
+    if (last?.digest === digest && (await survivors([last.patch])).length) return;
+    const patch = await this.saveLeftovers(fullName, machine, work);
+    saved.patches.push(patch);
+    this.savedWork.set(desk, { digest, patch });
   }
 
   /** One worktree's unpushed work as a patch (null when there is none), and the new files too big for it. */

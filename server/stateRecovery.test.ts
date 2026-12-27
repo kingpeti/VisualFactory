@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import type { Backend } from './backend.ts';
 import type { CeoJob } from './ceo.ts';
 import { HOME_DIR, STATE_FILE } from './config.ts';
@@ -34,6 +34,7 @@ interface Internals {
   runCeoJob(agent: unknown, job: CeoJob): Promise<void>;
   readyIssues(repo: { id: string }): { issue: { number: number } }[];
   removeMachine(machine: string, name: string | null, host: string): Promise<void>;
+  reconcileRestart(...args: unknown[]): Promise<unknown>;
   boxMachines: { remove(machine: string): Promise<{ removed: boolean; patches: string[]; problem?: string }>; list(): Promise<string[]>; sweepStrays(machine: string, keep: string[]): Promise<number>; saveWork(machine: string): Promise<{ patches: string[]; leftOut: string[]; problem: string | null }>; pause(machine: string): Promise<void>; prepareDesk(machine: string): Promise<string>; installDeps(machine: string): Promise<string> };
   prepare(agent: unknown, repo: unknown, base: object, branch: string): Promise<{ cwd: string } | null>;
 }
@@ -371,33 +372,39 @@ describe('the work in the copy', { timeout: 20_000 }, () => {
     expect(handsOut().ceo).toEqual(done);
   });
 
-  it('is stopped in cloud machines nobody in the copy has', async () => {
+  it('is stopped in every cloud machine but where it is followed or a sign-in may be open', async () => {
     const copy = office((state) => {
-      Object.assign(state.agents[0], { ...BUILDING, host: 'box' });
+      Object.assign(state.agents[0], { ...BUILDING, host: 'box', boxCli: { token: 'hers' } });
       Object.assign(state.agents[1], { host: 'box', machine: null }); // no task yet when the copy was made
       state.agents.push({ ...state.agents[1], id: 'c4a4'.padEnd(36, '0'), name: 'Grace', machine: 'c4a40000', desk: 1 });
+      state.agents.push({ ...state.agents[1], id: 'a1a0'.padEnd(36, '0'), name: 'Alan', machine: 'a1a00000', desk: 2, needsSignIn: true });
       state.qa = [];
     });
+    const { reconcileRestart } = Swarm.prototype as unknown as Internals;
     const { swarm, internals } = await prepare({
       state: DAMAGED,
       copy,
       backend: { listPulls: async () => [], reconnectClis: async () => [{ agentId: ADA_ID, cli: 'claude', resumeId: ADA_SESSION, busy: true }] },
     });
-    vi.spyOn(internals.boxMachines, 'list').mockResolvedValue(['0ada0000', '11005000', 'c4a40000', 'stranger', 'broken']);
+    vi.spyOn(internals.boxMachines, 'list').mockResolvedValue(['0ada0000', '11005000', 'c4a40000', 'a1a00000', 'stranger', 'broken']);
     const sweep = vi.spyOn(internals.boxMachines, 'sweepStrays').mockImplementation(async (machine) => {
       if (machine === 'broken') throw failing('ETIMEDOUT');
       return 1;
     });
     const pause = vi.spyOn(internals.boxMachines, 'pause').mockResolvedValue(undefined);
+    const ada = (): SavedRow => (swarm as unknown as { state: SavedOffice }).state.agents[0];
+    vi.spyOn(internals, 'reconcileRestart').mockImplementation(async function (this: unknown, ...args) {
+      Object.assign(ada(), { boxCli: { token: 'hers' } }); // init drops the record without a key
+      return reconcileRestart.apply(swarm, args);
+    });
     await swarm.init();
-    // Ada's CLI is followed, and init sees to the CLIs of everyone who had a machine.
-    expect(sweep.mock.calls).toEqual([['11005000', []], ['stranger', []], ['broken', []]]);
+    expect(sweep.mock.calls).toEqual([['0ada0000', ['hers']], ['11005000', []], ['c4a40000', []], ['stranger', []], ['broken', []]]);
     expect(pause.mock.calls).toEqual([['stranger']]);
     expect(warnings.filter((line) => line.includes('cloud machine broken'))).toHaveLength(1);
   });
 
-  // The agent was hired without a machine when the copy was made, and got new work while Upstash was silent.
-  it('is stopped late, but not the new session, when Upstash answers after the office opened', async () => {
+  // Upstash was silent until the office opened: what runs in an agent's machine now may be theirs.
+  it('is stopped late only in machines nobody has, when Upstash answers after the office opened', async () => {
     const { swarm, internals } = await prepare({ state: DAMAGED, copy: office((state) => Object.assign(state.agents[1], { host: 'box', machine: null })) });
     let answer: (machines: string[]) => void = () => undefined;
     vi.spyOn(internals.boxMachines, 'list').mockImplementation(() => {
@@ -410,10 +417,8 @@ describe('the work in the copy', { timeout: 20_000 }, () => {
     await vi.waitFor(() => expect(waitedFor).toBeGreaterThan(0), { timeout: 15_000 });
     await vi.advanceTimersByTimeAsync(30_000);
     await vi.waitFor(() => expect(open).toBe(true), { timeout: 5000 });
-    const linus = (swarm as unknown as { state: SavedOffice }).state.agents[1];
-    Object.assign(linus, { status: 'working', machine: '11005000', boxCli: { token: 'the new session' } });
-    answer(['11005000']);
-    await vi.waitFor(() => expect(sweep.mock.calls).toEqual([['11005000', ['the new session']]]));
+    answer(['11005000', 'stranger']);
+    await vi.waitFor(() => expect(sweep.mock.calls).toEqual([['stranger', []]]));
   });
 
   it('hands out nothing while Upstash is asked', async () => {
@@ -426,10 +431,13 @@ describe('the work in the copy', { timeout: 20_000 }, () => {
     await vi.waitFor(() => expect(handsOut().team).toContain('Ada: issue'), { timeout: 5000 });
   });
 
-  // init swept nobody's machine either while Upstash was away.
-  it('is stopped in every cloud machine once Upstash can be reached again', async () => {
+  it.each<[string, number, (list: MockInstance<() => Promise<string[]>>) => void]>([
+    ['Upstash can be reached again', 1, (list) => list.mockRejectedValue(failing('ETIMEDOUT'))],
+    ['the manager adds the key', 0, (list) => list.mockResolvedValue([])],
+  ])('is stopped in machines nobody has once %s', async (_when, warned, away) => {
     const { swarm, internals } = await prepare({ state: DAMAGED, copy: office((state) => Object.assign(state.agents[1], { host: 'box', machine: '11005000' })) });
-    const list = vi.spyOn(internals.boxMachines, 'list').mockRejectedValue(failing('ETIMEDOUT'));
+    const list = vi.spyOn(internals.boxMachines, 'list');
+    away(list);
     const sweep = vi.spyOn(internals.boxMachines, 'sweepStrays').mockResolvedValue(1);
     const pause = vi.spyOn(internals.boxMachines, 'pause').mockResolvedValue(undefined);
     await swarm.init();
@@ -438,12 +446,12 @@ describe('the work in the copy', { timeout: 20_000 }, () => {
     expect(sweep).not.toHaveBeenCalled();
     list.mockResolvedValue(['11005000', 'stranger']);
     await vi.advanceTimersByTimeAsync(60_000);
-    await vi.waitFor(() => expect(sweep.mock.calls).toEqual([['11005000', []], ['stranger', []]]));
+    await vi.waitFor(() => expect(sweep.mock.calls).toEqual([['stranger', []]]));
     expect(pause.mock.calls).toEqual([['stranger']]);
     list.mockClear();
     await vi.advanceTimersByTimeAsync(300_000);
     expect(list).not.toHaveBeenCalled();
-    expect(warnings.filter((line) => line.includes('could not look for cloud machines'))).toHaveLength(1);
+    expect(warnings.filter((line) => line.includes('could not look for cloud machines'))).toHaveLength(warned);
   });
 
   it('is not deleted with the machines the copy does not know', async () => {
@@ -451,11 +459,28 @@ describe('the work in the copy', { timeout: 20_000 }, () => {
     expect(() => swarm.deleteCloudOrphans()).toThrow('Its next start saves that work');
   });
 
-  it('is said to stay in a cloud machine when it cannot be saved, once', async () => {
-    const { internals, phone } = await start({ state: savedOffice() });
+  it.each([
+    ['', 'every now and then', { state: savedOffice() }],
+    [' after a recovery, when nobody sweeps', 'at its next start', { state: DAMAGED, copy: savedOffice() }],
+  ])('is said to stay in a cloud machine when it cannot be saved, once%s', async (_when, again, files) => {
+    const { internals, phone } = await start(files);
     vi.spyOn(internals.boxMachines, 'remove').mockResolvedValue({ removed: false, patches: [], problem: 'fatal: bad object HEAD' });
     for (const _sweep of [1, 2]) await internals.removeMachine('stranger', null, 'box');
-    expect(phone().filter((text) => text.includes('delete the Box stranger in your Upstash console'))).toHaveLength(1);
+    const told = phone().filter((text) => text.includes('delete the Box stranger in your Upstash console'));
+    expect(told).toEqual([expect.stringContaining(`The office tries again ${again}.`)]);
+
+    // Removed after all, and another one of that name stays.
+    vi.mocked(internals.boxMachines.remove).mockResolvedValueOnce({ removed: true, patches: [] });
+    for (const _sweep of [1, 2]) await internals.removeMachine('stranger', null, 'box');
+    expect(phone().filter((text) => text.includes('delete the Box stranger'))).toHaveLength(2);
+  });
+
+  it('is saved before the next desk when its agent moved to this computer, where it could not be, and comes back', async () => {
+    const { swarm, internals } = await start({ state: office((state) => Object.assign(state.agents[1], { host: 'box', machine: '11005000' })) });
+    const [ada, linus] = (swarm as unknown as { state: SavedOffice }).state.agents;
+    vi.spyOn(internals.boxMachines, 'remove').mockResolvedValue({ removed: false, patches: [], problem: 'fatal: bad object HEAD' });
+    await internals.removeMachine('11005000', 'Linus', 'box');
+    expect([ada.saveFirst, linus.saveFirst]).toEqual([undefined, true]);
   });
 
   // The next desk is a hard reset. A restart before it changes nothing: what is to be saved is in the state.

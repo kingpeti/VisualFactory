@@ -118,7 +118,7 @@ Apart from those rules, agents can do anything your own coding agent in a termin
   - QA tests the open pull requests again, except those you asked changes on and those whose QA you stopped.
   - Nothing merges by itself on these floors until you turn auto-merge on again (a floor you have to connect again starts with it on).
   - The CEO's chats, plans, reviews and team proposals are dropped.
-  - Work in a cloud machine that is on no GitHub branch is saved to `leftovers/` before that agent's next desk, which waits until it is.
+  - Work on a cloud agent's desk that is on no GitHub branch is saved to `leftovers/` before their next desk, which waits until it is.
 
   With a damaged file and no copy it can use, or a file it can't read, the office doesn't start and changes nothing. With no file and no copy it can use it opens a new, empty office: to get one, move both files away.
 - `~/.cubefarm/state.json.damaged-<time>` and `state.json.last-good.damaged-<time>`: a state file, or its copy, that couldn't be loaded, kept in case you want to repair it; yours to delete

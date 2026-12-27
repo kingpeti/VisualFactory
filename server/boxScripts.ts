@@ -218,7 +218,8 @@ export function leftoversScript(fullName: string): string {
     `cd ${sq(boxDeskDir(fullName))} 2>/dev/null || { echo NONE; exit 0; }`,
     'git rev-parse --git-dir >/dev/null 2>&1 || { echo NONE; exit 0; }',
     'set -eo pipefail',
-    // A new orphan branch has no commit yet. Off any branch (a stopped rebase, a look at another commit) the branches have the work.
+    // The desk's own branch, as on this PC: the others are earlier tasks, and a squash-merged one looks as if it was never pushed.
+    // Off any branch (a stopped rebase, a look at another commit) the work is on one of them. A new orphan branch has no commit yet.
     'BASE=HEAD; TIPS=HEAD',
     'git symbolic-ref -q HEAD >/dev/null || TIPS="HEAD --branches"',
     'git rev-parse --verify -q HEAD >/dev/null || { BASE=$(git hash-object -t tree /dev/null); TIPS=--branches; }',
