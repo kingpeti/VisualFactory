@@ -227,7 +227,11 @@ describe("the office's OpenCode plugin", () => {
     });
     for (const command of ['git push origin topic', 'gh issue list', 'ls\nexport HOME=/tmp/x', undefined]) expect(await runs('builder', 'shell', { command }), command).toBe(false);
     for (const tool of ['write', 'edit', 'patch', 'generate_image', 'generate_video', 'my_github_create_issue', 'opencode_session_prompt', 'opencode_session_move', 'execute', 'subagent']) expect(await runs('builder', tool, { path: 'a.ts' }), tool).toBe(false);
-    for (const command of ['npm test', 'cat .gitignore', 'echo $env:PATH ${env:PATH}', 'NODE_ENV=test npm test']) expect(await runs('builder', 'shell', { command }), command).toBe(true);
+    const harmless = [
+      'npm test', 'cat .gitignore', 'echo $env:PATH ${env:PATH}', 'NODE_ENV=test npm test', 'cp .env.example .env', 'npx cross-env CI=1 vitest', 'node -p process.env.PORT',
+      'find . -name "*.ts" -exec wc -l {} +', 'export PATH="$PWD/bin:$PATH"; npm test', 'export CI=1 && npm test',
+    ];
+    for (const command of harmless) expect(await runs('builder', 'shell', { command }), command).toBe(true);
     expect(await runs('tester', 'read', { path: 'a.ts' })).toBe(true);
     for (const kind of ['read-only', 'ceo']) expect([await runs(kind, 'shell', { command: 'ls' }), await runs(kind, 'read', { path: 'a.ts' })]).toEqual([false, false]);
   });

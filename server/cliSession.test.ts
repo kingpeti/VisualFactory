@@ -630,6 +630,117 @@ const installOpenCode = (folder: string) => {
   fs.writeFileSync(path.join(folder, 'opencode.cmd'), '@"%_prog%"  "%dp0%\\opencode.js" %*\r\n'); // as npm's
 };
 
+// Before the OpenCode ones: hooksReady lets Boxes' events in for the rest of the file.
+describe("a cloud agent's CLI from before the git guard", () => {
+  const cloudCli = (patch: Partial<BoxCliRecord>, events = '') => {
+    const scripts: string[] = [];
+    const typed: string[] = [];
+    const record = vi.fn<(rec: BoxCliRecord | null) => void>();
+    const api = {
+      get: async () => ({ id: 'box-1', status: 'running' }),
+      run: async (_id: string, script: string) => {
+        scripts.push(script);
+        return { code: 0, output: 'ALIVE' };
+      },
+      read: async () => null,
+      write: async () => undefined,
+      session: async (_id: string, { cmd, onData }: BoxSessionOptions) => {
+        if (cmd.includes('tail -c +1 ')) onData(events); // its events file, from the start
+        return { write: (data: string) => void typed.push(data), resize: () => undefined, close: () => undefined, done: new Promise(() => undefined) };
+      },
+    } as unknown as BoxApi;
+    const rec: BoxCliRecord = { boxId: 'box-1', token: 'cloud', cli: 'claude', dir: '/tmp/session', offset: 0, resumeId: 'session-1', busy: false, ...patch };
+    const killed = () => scripts.some((script) => script.includes('kill-server'));
+    return { kept: { agentId: 'agent-1', rec, api, record }, record, killed, typed };
+  };
+
+  it('is stopped at the restart when it waits at its prompt, unless it has the guard', async () => {
+    const old = cloudCli({});
+    expect(await reconnectBoxClis([old.kept], () => new AgentTerminal())).toEqual([]);
+    expect(old.record).toHaveBeenLastCalledWith(null);
+    expect(old.killed()).toBe(true);
+
+    const guarded = cloudCli({ guard: gitGuardMark(rulesFor('issue')) });
+    const terminal = new AgentTerminal();
+    expect(await reconnectBoxClis([guarded.kept], () => terminal)).toMatchObject([{ agentId: 'agent-1', busy: false }]);
+    expect(guarded.killed()).toBe(false);
+    void terminal.releaseIdle?.();
+  });
+
+  it.each([
+    { name: 'without the guard is stopped', guard: undefined, stopped: true },
+    { name: 'with it waits at its prompt', guard: gitGuardMark(rulesFor('issue')), stopped: false },
+  ])('at work finishes its turn, and one $name before the next prompt', async ({ guard, stopped }) => {
+    const cloud = cloudCli({ busy: true, guard });
+    const terminal = new AgentTerminal();
+    expect(await reconnectBoxClis([cloud.kept], () => terminal)).toMatchObject([{ agentId: 'agent-1', busy: true }]);
+    expect(cloud.record).toHaveBeenLastCalledWith(expect.objectContaining({ busy: true }));
+    vi.useFakeTimers();
+    const cb = callbacks();
+    start(terminal, cb, { reattach: true, keepAlive: true, resumeSessionId: 'session-1' });
+    expect(cloud.killed()).toBe(false);
+    await vi.advanceTimersByTimeAsync(1000); // connected
+    typist(terminal)('x');
+    expect(cloud.typed).toEqual(stopped ? [] : ['x']);
+    handleHook('cloud', { hook_event_name: 'Stop', last_assistant_message: 'done' });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(cb.finished).toHaveBeenCalledWith(expect.objectContaining({ ok: true }));
+    expect(cloud.killed()).toBe(stopped);
+    void terminal.releaseIdle?.();
+  });
+
+  it("goes on when an earlier turn's end is read again, and takes no other prompt meanwhile", async () => {
+    const events = [{ hook_event_name: 'Stop', last_assistant_message: 'the turn before' }, { hook_event_name: 'UserPromptSubmit', prompt: 'QA sent this back' }].map((event) => `${JSON.stringify(event)}\n`).join('');
+    const cloud = cloudCli({ busy: true, offset: events.length, turnAt: 0 }, events); // both handled before the restart
+    const terminal = new AgentTerminal();
+    const type = typist(terminal);
+    await reconnectBoxClis([cloud.kept], () => terminal);
+    vi.useFakeTimers();
+    const cb = callbacks();
+    const handle = start(terminal, cb, { reattach: true, keepAlive: true, resumeSessionId: 'session-1' });
+    boxHooksReady();
+    await vi.advanceTimersByTimeAsync(60_000);
+    type('during the prompt it already had\r');
+    expect(() => handle.send('and another')).toThrow('takes no new message');
+    expect(cb.finished).not.toHaveBeenCalled();
+    expect(cloud.killed()).toBe(false);
+
+    handleHook('cloud', { hook_event_name: 'Stop', last_assistant_message: 'done' });
+    type('after its turn\r');
+    expect(() => handle.send('and another')).toThrow('takes no new message');
+    expect(cloud.typed).toEqual([]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(cb.finished).toHaveBeenCalledWith(expect.objectContaining({ ok: true, text: 'done' }));
+    expect(cloud.killed()).toBe(true);
+  });
+
+  it('says when a sign-in screen came before its prompt was taken', async () => {
+    const { kept: { api } } = cloudCli({});
+    const terminal = new AgentTerminal();
+    const cb = callbacks();
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] }); // xterm parses on setTimeout
+    const handle = start(terminal, cb, { resumeSessionId: 'session-1', box: { api, boxId: 'box-1', env: {}, apiKeyHelper: null, browser: false, record: () => undefined } });
+    await new Promise((resolve) => setTimeout(resolve, 50)); // it starts
+    terminal.write('Select login method:\r\n');
+    await terminal.flush();
+    vi.advanceTimersByTime(2_000);
+    expect(cb.finished).toHaveBeenCalledWith(expect.objectContaining({ signedOut: true, unheard: true }));
+    expect(cb.sessionId).not.toHaveBeenCalled();
+    handle.stop();
+  });
+
+  it('takes keys while it signs in: that CLI has no guard and needs none', async () => {
+    const cloud = cloudCli({});
+    const terminal = new AgentTerminal();
+    const signIn = startBoxSignIn({ api: cloud.kept.api, boxId: 'box-1', cli: 'claude', term: terminal, agentId: 'agent-1' }, () => undefined);
+    await vi.waitFor(() => {
+      typist(terminal)('the code');
+      expect(cloud.typed).toContain('the code');
+    });
+    signIn.stop();
+  });
+});
+
 describe('an OpenCode agent in a terminal', () => {
   let folder: string;
   beforeEach(() => {
@@ -869,6 +980,7 @@ describe('an OpenCode agent in a terminal', () => {
 
   it("ends too when the office was restarted while it had no plugin", async () => {
     const { hears, later } = await open();
+    hears('Ready');
     hears('UserPromptSubmit', { prompt: 'go' });
     hears('Gone');
     keeper.kept = [keptCli({ ...keeper.started[0].meta, token: 'kept' })];
@@ -880,7 +992,7 @@ describe('an OpenCode agent in a terminal', () => {
     await later(120_000); // cloud agents and desks come first, and no report comes in until then
     expect(cb.finished).not.toHaveBeenCalled();
     hooksReady();
-    await later(55_000);
+    await later(115_000); // as long as for one that starts
     expect(cb.finished).not.toHaveBeenCalled();
     await later(5500);
     expect(cb.finished).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ok: false, errors: [expect.stringContaining("left without the office's plugin")] }));
@@ -894,7 +1006,9 @@ describe('an OpenCode agent in a terminal', () => {
     const cb = callbacks();
     start(again, cb, { cli: 'opencode', prompt: '', reattach: true, keepAlive: true });
     hooksReady();
-    await later(60_500);
+    await later(115_000);
+    expect(cb.finished).not.toHaveBeenCalled();
+    await later(5500);
     expect(cb.finished).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ok: false, errors: [expect.stringContaining("left without the office's plugin")] }));
   });
 
@@ -991,115 +1105,5 @@ describe('an OpenCode agent in a terminal', () => {
     const written = vi.spyOn(fs, 'writeFileSync');
     await officeStarts();
     expect(written.mock.calls.map(([file]) => String(file)).filter((file) => file.includes('opencode-plugin'))).toEqual([]);
-  });
-});
-
-describe("a cloud agent's CLI from before the git guard", () => {
-  const cloudCli = (patch: Partial<BoxCliRecord>, events = '') => {
-    const scripts: string[] = [];
-    const typed: string[] = [];
-    const record = vi.fn<(rec: BoxCliRecord | null) => void>();
-    const api = {
-      get: async () => ({ id: 'box-1', status: 'running' }),
-      run: async (_id: string, script: string) => {
-        scripts.push(script);
-        return { code: 0, output: 'ALIVE' };
-      },
-      read: async () => null,
-      write: async () => undefined,
-      session: async (_id: string, { cmd, onData }: BoxSessionOptions) => {
-        if (cmd.includes('tail -c +1 ')) onData(events); // its events file, from the start
-        return { write: (data: string) => void typed.push(data), resize: () => undefined, close: () => undefined, done: new Promise(() => undefined) };
-      },
-    } as unknown as BoxApi;
-    const rec: BoxCliRecord = { boxId: 'box-1', token: 'cloud', cli: 'claude', dir: '/tmp/session', offset: 0, resumeId: 'session-1', busy: false, ...patch };
-    const killed = () => scripts.some((script) => script.includes('kill-server'));
-    return { kept: { agentId: 'agent-1', rec, api, record }, record, killed, typed };
-  };
-
-  it('is stopped at the restart when it waits at its prompt, unless it has the guard', async () => {
-    const old = cloudCli({});
-    expect(await reconnectBoxClis([old.kept], () => new AgentTerminal())).toEqual([]);
-    expect(old.record).toHaveBeenLastCalledWith(null);
-    expect(old.killed()).toBe(true);
-
-    const guarded = cloudCli({ guard: gitGuardMark(rulesFor('issue')) });
-    const terminal = new AgentTerminal();
-    expect(await reconnectBoxClis([guarded.kept], () => terminal)).toMatchObject([{ agentId: 'agent-1', busy: false }]);
-    expect(guarded.killed()).toBe(false);
-    void terminal.releaseIdle?.();
-  });
-
-  it.each([
-    { name: 'without the guard is stopped', guard: undefined, stopped: true },
-    { name: 'with it waits at its prompt', guard: gitGuardMark(rulesFor('issue')), stopped: false },
-  ])('at work finishes its turn, and one $name before the next prompt', async ({ guard, stopped }) => {
-    const cloud = cloudCli({ busy: true, guard });
-    const terminal = new AgentTerminal();
-    expect(await reconnectBoxClis([cloud.kept], () => terminal)).toMatchObject([{ agentId: 'agent-1', busy: true }]);
-    expect(cloud.record).toHaveBeenLastCalledWith(expect.objectContaining({ busy: true }));
-    vi.useFakeTimers();
-    const cb = callbacks();
-    start(terminal, cb, { reattach: true, keepAlive: true, resumeSessionId: 'session-1' });
-    expect(cloud.killed()).toBe(false);
-    await vi.advanceTimersByTimeAsync(1000); // connected
-    typist(terminal)('x');
-    expect(cloud.typed).toEqual(stopped ? [] : ['x']);
-    handleHook('cloud', { hook_event_name: 'Stop', last_assistant_message: 'done' });
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(cb.finished).toHaveBeenCalledWith(expect.objectContaining({ ok: true }));
-    expect(cloud.killed()).toBe(stopped);
-    void terminal.releaseIdle?.();
-  });
-
-  it("goes on when an earlier turn's end is read again, and takes no other prompt meanwhile", async () => {
-    const events = [{ hook_event_name: 'Stop', last_assistant_message: 'the turn before' }, { hook_event_name: 'UserPromptSubmit', prompt: 'QA sent this back' }].map((event) => `${JSON.stringify(event)}\n`).join('');
-    const cloud = cloudCli({ busy: true, offset: events.length, turnAt: 0 }, events); // both handled before the restart
-    const terminal = new AgentTerminal();
-    const type = typist(terminal);
-    await reconnectBoxClis([cloud.kept], () => terminal);
-    vi.useFakeTimers();
-    const cb = callbacks();
-    const handle = start(terminal, cb, { reattach: true, keepAlive: true, resumeSessionId: 'session-1' });
-    boxHooksReady();
-    await vi.advanceTimersByTimeAsync(60_000);
-    type('during the prompt it already had\r');
-    expect(() => handle.send('and another')).toThrow('takes no new message');
-    expect(cb.finished).not.toHaveBeenCalled();
-    expect(cloud.killed()).toBe(false);
-
-    handleHook('cloud', { hook_event_name: 'Stop', last_assistant_message: 'done' });
-    type('after its turn\r');
-    expect(() => handle.send('and another')).toThrow('takes no new message');
-    expect(cloud.typed).toEqual([]);
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(cb.finished).toHaveBeenCalledWith(expect.objectContaining({ ok: true, text: 'done' }));
-    expect(cloud.killed()).toBe(true);
-  });
-
-  it('says when a sign-in screen came before its prompt was taken', async () => {
-    const { kept: { api } } = cloudCli({});
-    const terminal = new AgentTerminal();
-    const cb = callbacks();
-    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] }); // xterm parses on setTimeout
-    const handle = start(terminal, cb, { resumeSessionId: 'session-1', box: { api, boxId: 'box-1', env: {}, apiKeyHelper: null, browser: false, record: () => undefined } });
-    await new Promise((resolve) => setTimeout(resolve, 50)); // it starts
-    terminal.write('Select login method:\r\n');
-    await terminal.flush();
-    vi.advanceTimersByTime(2_000);
-    expect(cb.finished).toHaveBeenCalledWith(expect.objectContaining({ signedOut: true, unheard: true }));
-    expect(cb.sessionId).not.toHaveBeenCalled();
-    handle.stop();
-  });
-
-  it('takes keys while it signs in: that CLI has no guard and needs none', async () => {
-    const cloud = cloudCli({});
-    const terminal = new AgentTerminal();
-    const signIn = startBoxSignIn({ api: cloud.kept.api, boxId: 'box-1', cli: 'claude', term: terminal, agentId: 'agent-1' }, () => undefined);
-    await vi.waitFor(() => {
-      typist(terminal)('the code');
-      expect(cloud.typed).toContain('the code');
-    });
-    signIn.stop();
   });
 });

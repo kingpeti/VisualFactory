@@ -779,15 +779,16 @@ if (event.type === 'agent-turn-complete') {
 }
 `;
 
-/** What the rules might refuse, where the office can't say: guarded commands, every git and gh, and what can clear the environment. */
-const MAYBE_REFUSED = JSON.stringify(String.raw`${GUARDED_COMMAND_SOURCE}|\b(?:git|gh|sudo|exec)\b|(?<!\$\{?)\benv\b|\bEnvironment::`);
+/** What the rules might refuse, where the office can't say: guarded commands, every git and gh, and what can clear the environment, by a computed name too. */
+const MAYBE_REFUSED = JSON.stringify(String.raw`${GUARDED_COMMAND_SOURCE}|\b(?:git|gh|sudo)\b|(?<![\w.-])exec\b|(?<![\w.-]|\$\{?)env\b|\bEnvironment::|\$\{env:[^}]*[*?[]`
+  + String.raw`|(?<![\w.-])(?:export|declare|typeset|local|readonly|unset)(?:\s+[\w-]+(?:=(?:"[^"]*"|'[^']*'|[^\s"';&|])*)?)*\s+["']?[^\s"'=;&|]*[$\x60]`);
 const NO_ANSWER = JSON.stringify("Office rule: the office didn't answer, so this call was refused. Try it again in a minute.");
 
 /**
  * Codex's hook program: passes what Codex tells a hook on to the office, and a refusal of a tool call or prompt back. Codex takes
  * {} for a yes and fails a hook that says "allow". Without an answer (the terminal keeper gives {} for a call it held too
- * long for an office that is away) only what the rules might refuse is refused: guarded commands, every gh and MCP call,
- * a patch in a shell line, and one that leaves the folder it runs in or goes through a link. Agents work on through a
+ * long for an office that is away) only what the rules might refuse is refused: guarded commands, every line with git, gh,
+ * env, exec or sudo in it, MCP calls, a patch in a shell line, and one that leaves the folder it runs in or goes through a link. Agents work on through a
  * restart with the rest.
  * It always exits with 0: Codex ignores a refusal that comes with another code. What it prints is ASCII, since Windows
  * PowerShell runs it and may read other characters wrong.
