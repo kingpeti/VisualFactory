@@ -454,7 +454,8 @@ describe("Codex's flags", () => {
 
 describe("OpenCode's tool calls", () => {
   const here = { cwd: '/work/app' };
-  const denied = (kind: RulesKind, tool: string, input: object, more: object = {}, platform: NodeJS.Platform = 'linux', rules: Partial<OfficeRules> = {}) =>
+  /** `more`: what else the call says. */
+  const denied = (kind: RulesKind, tool: string, input: object, { platform = 'linux', rules = {}, ...more }: { platform?: NodeJS.Platform; rules?: Partial<OfficeRules>; [more: string]: unknown } = {}) =>
     toolGuard('opencode', rulesOf(kind, rules), { ...preToolUse(tool, input), cwd: '/work/app', ...more }, platform).denied;
 
   it('are read as commands, files, server tools and the rest', () => {
@@ -474,8 +475,8 @@ describe("OpenCode's tool calls", () => {
     expect(shellOf(undefined, 'darwin')).toMatchObject({ shell: 'bash' });
     // Bash's own quoting, which would be unreadable as PowerShell's, and refused for its "commit".
     const commit = { command: "git commit -m \"$(cat <<'EOF'\nfix: it's \"done\"\nEOF\n)\"" };
-    expect(denied('builder', 'shell', commit, { shell: 'bash' }, 'win32')).toBeNull();
-    expect(denied('builder', 'shell', commit, {}, 'win32')).toMatchObject({ rule: 'R3' });
+    expect(denied('builder', 'shell', commit, { shell: 'bash', platform: 'win32' })).toBeNull();
+    expect(denied('builder', 'shell', commit, { platform: 'win32' })).toMatchObject({ rule: 'R3' });
   });
 
   it.each(['shell', 'write', 'edit', 'patch'])('%s without its command or file is refused', (tool) => {
@@ -485,7 +486,7 @@ describe("OpenCode's tool calls", () => {
 
   it('name their files as OpenCode finds them', () => {
     const windows = { workDir: 'C:\\work\\app', writable: [], readOnlyDirs: [] };
-    const verdict = (file: string, cwd = 'C:\\work\\app') => denied('builder', 'write', { path: file }, { cwd }, 'win32', windows)?.rule ?? null;
+    const verdict = (file: string, cwd = 'C:\\work\\app') => denied('builder', 'write', { path: file }, { cwd, platform: 'win32', rules: windows })?.rule ?? null;
     for (const file of ['src/a.ts', 'C:/work/app/a.ts', '/c/work/app/a.ts', 'c:a.ts']) expect(verdict(file), file).toBeNull();
     for (const file of ['../a.ts', 'C:/work/a.ts', '/c/work/a.ts', '~/a.ts', 'D:a.ts', '//server/share/a.ts']) expect(verdict(file), file).toBe('write');
     expect(verdict('a.ts', 'C:\\work\\other')).toBe('write'); // a session in another folder
@@ -510,7 +511,7 @@ describe("OpenCode's tool calls", () => {
     for (const file of ['.', '/work/app', '/work/app/', '../cat.png', '/etc/cat', '~/cat']) expect(denied('builder', tool, { prompt: 'a cat', path: file }), file).toMatchObject({ rule: 'write' });
     expect(denied('builder', tool, { prompt: 'a cat', path: ['/etc/cat'] })).toMatchObject({ rule: 'unreadable' });
     const windows = { workDir: 'C:\\work\\app', writable: [], readOnlyDirs: [] };
-    const verdict = (file: string) => denied('builder', tool, { path: file }, { cwd: windows.workDir }, 'win32', windows)?.rule ?? null;
+    const verdict = (file: string) => denied('builder', tool, { path: file }, { cwd: windows.workDir, platform: 'win32', rules: windows })?.rule ?? null;
     expect(['cat.png', '/c/work/app/art/cat', '.', 'C:/work/app/', '..\\cat'].map(verdict)).toEqual([null, null, 'write', 'write', 'write']);
   });
 
@@ -520,7 +521,7 @@ describe("OpenCode's tool calls", () => {
     for (const name of ['desk', 'outside']) fs.mkdirSync(path.join(base, name));
     fs.symlinkSync(path.join(base, 'outside'), path.join(base, 'desk', 'linked'), 'junction');
     const rules = { workDir: path.join(base, 'desk'), writable: [], readOnlyDirs: [] };
-    const verdict = (file: string) => denied('builder', 'write', { path: file }, { cwd: rules.workDir }, process.platform, rules)?.rule ?? null;
+    const verdict = (file: string) => denied('builder', 'write', { path: file }, { cwd: rules.workDir, platform: process.platform, rules })?.rule ?? null;
     expect([verdict('linked/a.ts'), verdict('a.ts')]).toEqual(['write', null]);
   });
 
@@ -551,7 +552,7 @@ describe("OpenCode's tool calls", () => {
 
   it('get the verdicts of the sample lines', () => {
     for (const { command, shell, kind, allow, rule } of OFFICE_RULE_SAMPLES) {
-      const refused = denied(kind, 'shell', { command }, { shell: shell === 'powershell' ? 'pwsh' : 'bash' }, shell === 'powershell' ? 'win32' : 'linux');
+      const refused = denied(kind, 'shell', { command }, shell === 'powershell' ? { shell: 'pwsh', platform: 'win32' } : { shell: 'bash' });
       expect(refused === null, `${kind}: ${command}`).toBe(allow);
       if (refused) expect(refused.rule, `${kind}: ${command}`).toBe(rule);
     }
