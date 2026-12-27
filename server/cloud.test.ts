@@ -142,15 +142,15 @@ describe('Cloud', () => {
     expect(cloud.view().boxes).toEqual({ total: 4, running: 1, paused: 1, orphans: 1 });
     // Through whoever saves their work first; one whose work can't be saved stays.
     const asked: string[] = [];
-    const remove = (gone: boolean) => async (machine: string) => {
-      asked.push(machine);
+    const remove = (gone: boolean) => async (machine: string, boxId: string) => {
+      asked.push(`${machine} ${boxId}`);
       if (gone) boxes.splice(boxes.findIndex((box) => box.id === '2'), 1);
       return gone;
     };
     expect(await cloud.deleteOrphans(remove(false))).toEqual({ deleted: 0 });
     expect(cloud.view().boxes?.orphans).toBe(1);
     expect(await cloud.deleteOrphans(remove(true))).toEqual({ deleted: 1 });
-    expect(asked).toEqual(['deadbeef', 'deadbeef']);
+    expect(asked).toEqual(['deadbeef 2', 'deadbeef 2']);
     expect(boxes.map((box) => box.id)).toEqual(['1', '3', '4']);
   });
 

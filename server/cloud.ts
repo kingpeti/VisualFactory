@@ -274,7 +274,7 @@ export class Cloud {
   }
 
   /** POST /api/cloud/orphans: delete this office's Boxes whose agent is gone. */
-  async deleteOrphans(remove: (machine: string) => Promise<boolean>): Promise<{ deleted: number }> {
+  async deleteOrphans(remove: (machine: string, boxId: string) => Promise<boolean>): Promise<{ deleted: number }> {
     const { api } = this; // the key may be taken out meanwhile
     if (!api) throw new HttpError(400, 'Save your Upstash Box API key first.');
     let deleted = 0;
@@ -284,12 +284,12 @@ export class Cloud {
   }
 
   /** Whether it's an orphan is asked as its turn comes: saving the others takes a while, and its agent may be back by then. */
-  private async deleteOrphan(api: BoxApi, box: BoxInfo, remove: (machine: string) => Promise<boolean>): Promise<boolean> {
+  private async deleteOrphan(api: BoxApi, box: BoxInfo, remove: (machine: string, boxId: string) => Promise<boolean>): Promise<boolean> {
     const office = this.deps.office();
     const machine = machineOfBox(box, office);
     if (!box.labels.includes(`cf:${office}`) || this.deps.machines().has(machine ?? '')) return false;
     try {
-      if (machine) return await remove(machine);
+      if (machine) return await remove(machine, box.id);
       await api.remove(box.id); // without a machine's label it has no desks of ours
       return true;
     } catch (err) {

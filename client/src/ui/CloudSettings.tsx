@@ -161,7 +161,7 @@ function Boxes({ cloud }: { cloud: CloudView }) {
             void confirmDialog({
               tone: 'danger',
               title: `Delete ${b.orphans} orphaned Box${b.orphans === 1 ? '' : 'es'}?`,
-              body: "Boxes of this office whose agent is gone. Work on their desks that isn't on GitHub is saved to leftovers first, but not new files over 25 MB, nor work on another branch than the desk's. A Box that can't be saved or deleted stays. The others are deleted for good in your Upstash account.",
+              body: "Boxes of this office whose agent is gone. Work on their desks that isn't on GitHub is saved to leftovers first (500 MB at most: the oldest goes when it's full). Not saved are files git ignores, new files over 25 MB, and work on another branch than the desk's. A Box that can't be saved or deleted stays. The others are deleted for good in your Upstash account.",
               confirm: 'Delete',
             }).then((ok) => ok && void api.deleteCloudOrphans())
           }

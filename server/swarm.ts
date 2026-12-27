@@ -9,7 +9,7 @@ import type { BoxCliRecord, BoxTarget } from './boxCli.ts';
 import type { BoxSignIn, ReconnectedCli } from './cliRunner.ts';
 import { boxLinkedDir } from './boxScripts.ts';
 import { CloudError } from './box.ts';
-import { Cloud, officeId, redact } from './cloud.ts';
+import { boxName, Cloud, officeId, redact } from './cloud.ts';
 import type { PrDetails } from './github.ts';
 import { CEO_DIR, defaultProjectsDir, DESK_SWEEP_INTERVAL_MS, HOME_DIR, LOG_BUFFER, SCHEDULER_INTERVAL_MS, STATE_FILE, SYNC_INTERVAL_MS, VERSION } from './config.ts';
 import { askedFor, ceoJobPrompt, ceoSystemPrompt, checkCloseIssue, createOfficeTools, floorCapacity, IssueCap, jobLabel, NOT_ASKED, planDependencies, plannedSize, scalePlan, type CeoJob, type OfficeTools, type TeamNow } from './ceo.ts';
@@ -632,6 +632,7 @@ export class Swarm {
   /** This run started from the copy of the state (startRecovery): what it doesn't know may be wanted again, and stays. */
   private stateLost = false;
   /** Starting from the copy of the state (startRecovery), until its old work is dropped and saved. */
+  private afterRecovery: (() => void)[] = []; // what an ended session asks for meanwhile: nothing new starts before the first save
   private recovering = false;
   private agentRt = new Map<string, AgentRuntime>();
   private seenActivity = new Map<string, SeenActivity>(); // agent id -> their latest action in the log
@@ -1082,6 +1083,7 @@ export class Swarm {
       );
     }
     this.recovering = false;
+    for (const next of this.afterRecovery.splice(0)) next();
   }
 
   /**
@@ -1095,12 +1097,11 @@ export class Swarm {
       if (!told.has(what)) console.warn(`could not ${what}, trying again every minute: ${oneLine(error)}`);
       told.add(what);
     };
-    const ownerOf = (machine: string) => this.state.agents.find((agent) => agent.role !== 'ceo' && agent.host === 'box' && (agent.machine ?? machineName(agent.id)) === machine);
     const machines = await this.boxMachines.list().catch((error) => failed('look for cloud machines at work', error));
     const left = (machines ?? []).filter((machine) => !done.has(machine));
     await Promise.all(
       left.map(async (machine) => {
-        const owner = ownerOf(machine);
+        const owner = this.ownerOf(machine, 'box');
         const signIn = owner && this.signIns.get(owner.id);
         if (signIn?.run || signIn?.starting) return;
         try {
@@ -1589,15 +1590,24 @@ export class Swarm {
     }
   }
 
-  /** Remove a machine, saying where its unpushed work went, or once that it stays; that one, and one still in use, is tried again by sweepMachines. */
-  private async removeMachine(machine: string, name: string | null, host: MachineHost = 'local') {
-    const r = await this.machinesFor({ host }).remove(machine).catch((): Awaited<ReturnType<MachineProvider['remove']>> => ({ removed: false, patches: [] }));
+  /** Whose machine it is on that host now. */
+  private ownerOf(machine: string, host: MachineHost) {
+    return this.state.agents.find((agent) => agent.role !== 'ceo' && (agent.host ?? 'local') === host && (agent.machine ?? machineName(agent.id)) === machine);
+  }
+
+  /**
+   * Remove a machine, saying where its unpushed work went, or once that it stays; that one, and one still in use, is tried again by sweepMachines.
+   * boxId: only this Box of it (the manager may have changed the Upstash account since it was listed).
+   */
+  private async removeMachine(machine: string, name: string | null, host: MachineHost = 'local', boxId?: string) {
+    const keep = (id: string | null) => !!this.ownerOf(machine, host) || (!!boxId && id !== boxId);
+    const r = await this.machinesFor({ host }).remove(machine, keep).catch((): Awaited<ReturnType<MachineProvider['remove']>> => ({ removed: false, patches: [] }));
     if (r.patches.length) this.postMessage('office', `🧳 ${name ?? 'A former agent'} left work that was on no GitHub branch: saved in ${path.dirname(r.patches[0])}.`);
     if (r.removed && r.leftOut?.length) this.postMessage('office', `⚠️ Some work ${name ?? 'a former agent'} left in their cloud machine is not saved, and went with it: ${firstOf(r.leftOut)}.`);
     if (r.removed) this.machinesKept.delete(machine);
     if (r.problem && !this.machinesKept.has(machine)) {
       this.machinesKept.add(machine);
-      this.postMessage('office', `⚠️ The cloud machine ${name ?? 'a former agent'} left stays: its work could not be saved (${oneLine(r.problem)}). The office tries again ${this.stateLost ? 'at its next start' : 'every now and then'}. If you don't need that work, delete the Box ${machine} in your Upstash console.`);
+      this.postMessage('office', `⚠️ The cloud machine ${name ?? 'a former agent'} left stays: its work could not be saved (${oneLine(r.problem)}). The office tries again ${this.stateLost ? 'at its next start' : 'every now and then'}. If you don't need that work, delete the Box ${boxName(this.state.officeId, machine)} in your Upstash console.`);
     }
     if (host === 'box' && r.removed) void this.cloud.count().catch(() => undefined);
     return r.removed;
@@ -1607,8 +1617,7 @@ export class Swarm {
   private async sweepMachines() {
     if (this.stateLost) return; // people the lost state knows still have theirs if the manager brings it back
     for (const host of ['local', 'box'] as const) {
-      const anyones = (m: string) => this.state.agents.some((a) => a.role !== 'ceo' && (a.host ?? 'local') === host && (a.machine ?? machineName(a.id)) === m);
-      for (const m of await this.machinesFor({ host }).list().catch(() => [])) if (!anyones(m)) await this.removeMachine(m, null, host);
+      for (const machine of await this.machinesFor({ host }).list().catch(() => [])) if (!this.ownerOf(machine, host)) await this.removeMachine(machine, null, host);
     }
   }
 
@@ -2930,7 +2939,7 @@ export class Swarm {
 
   deleteCloudOrphans() {
     if (this.stateLost) throw new HttpError(409, 'The office started from an older copy of its state, so these Boxes may have work of people it lost. Its next start saves that work and removes them.');
-    return this.cloud.deleteOrphans((machine) => this.removeMachine(machine, null, 'box'));
+    return this.cloud.deleteOrphans((machine, boxId) => this.removeMachine(machine, null, 'box', boxId));
   }
 
   /** Every floor has at least one agent. */
@@ -3307,10 +3316,11 @@ export class Swarm {
   /** Saves what a cloud agent's Box still has of work nobody goes on with (saveFirst). Throws while it can't: a new desk would wipe it, so their task waits. */
   private async saveOldWork(a: PersistedAgent) {
     if (a.host !== 'box' || !a.saveFirst) return;
-    const { patches, leftOut, problem } = await this.boxMachines.saveWork(this.machineOf(a));
+    const { patches, leftOut, found, problem } = await this.boxMachines.saveWork(this.machineOf(a));
     if (patches.length) this.postMessage('office', `🧳 Work in ${a.name}'s cloud machine that was on no GitHub branch is saved in ${path.dirname(patches[0])}.`);
-    if (problem) throw new CloudError(`Work in ${a.name}'s cloud machine that is on no GitHub branch could not be saved, and a new desk would wipe it: ${oneLine(problem)}. The office tries again. If it keeps failing, move ${a.name} to this computer: a cloud machine whose work can't be saved is kept.`, 'other');
+    if (problem) throw new CloudError(`Old work in ${a.name}'s cloud machine could not be saved, and a new desk would wipe it. The next task they get tries again. To go on without that machine, clear their desk and move them to this computer: it stays. (${oneLine(problem)})`, 'other');
     if (leftOut.length) this.postMessage('office', `⚠️ Some work in ${a.name}'s cloud machine is not saved, and a new desk there removes it: ${firstOf(leftOut)}.`);
+    if (!found) return; // it may be on another Upstash account, and theirs again when its key comes back
     delete a.saveFirst;
     this.save();
   }
@@ -3771,6 +3781,11 @@ export class Swarm {
    * who has the context and the worktree, is asked once to finish; after that the issue goes back on the board.
    */
   private noPullRequest(a: PersistedAgent, repo: PersistedRepo) {
+    if (this.recovering) {
+      const run = this.runOf(a);
+      const issue = a.issueNumber; // a sync may find it closed meanwhile, and take it off them
+      return void this.afterRecovery.push(() => this.runOf(a) === run && a.issueNumber === issue && this.noPullRequest(a, repo));
+    }
     const key = `${repo.id}#${a.issueNumber}`;
     if (this.nudged.has(key)) return this.releaseIssue(a, repo);
     this.nudged.add(key);

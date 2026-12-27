@@ -34,12 +34,14 @@ interface Internals {
   runCeoJob(agent: unknown, job: CeoJob): Promise<void>;
   readyIssues(repo: { id: string }): { issue: { number: number } }[];
   removeMachine(machine: string, name: string | null, host: string): Promise<boolean>;
-  cloud: { boxApi(): object | null; deleteOrphans(remove: (machine: string) => Promise<boolean>): Promise<{ deleted: number }> };
+  cloud: { boxApi(): object | null; deleteOrphans(remove: (machine: string, boxId: string) => Promise<boolean>): Promise<{ deleted: number }> };
   signIns: Map<string, object>;
   backend: { cloud: { reconnect(...args: unknown[]): Promise<unknown[]> } };
   moveAgent(agent: SavedRow, to: string): void;
   reconcileRestart(...args: unknown[]): Promise<unknown>;
-  boxMachines: { remove(machine: string): Promise<{ removed: boolean; patches: string[]; leftOut?: string[]; problem?: string }>; list(): Promise<string[]>; sweepStrays(machine: string, keep: string[]): Promise<number>; saveWork(machine: string): Promise<{ patches: string[]; leftOut: string[]; problem: string | null }>; putAway(machine: string): Promise<void>; prepareDesk(machine: string): Promise<string>; installDeps(machine: string): Promise<string> };
+  message(id: string, ...rest: unknown[]): Promise<void>;
+  onIssueFinished(agent: SavedRow, repo: SavedRow, result: { ok: boolean; text: string }): Promise<void>;
+  boxMachines: { remove(machine: string, keep?: (boxId: string | null) => boolean): Promise<{ removed: boolean; patches: string[]; leftOut?: string[]; problem?: string }>; list(): Promise<string[]>; sweepStrays(machine: string, keep: string[]): Promise<number>; saveWork(machine: string): Promise<{ patches: string[]; leftOut: string[]; problem: string | null }>; putAway(machine: string): Promise<void>; prepareDesk(machine: string): Promise<string>; installDeps(machine: string): Promise<string> };
   prepare(agent: unknown, repo: unknown, base: object, branch: string): Promise<{ cwd: string } | null>;
 }
 
@@ -205,7 +207,7 @@ describe('an office whose state file is damaged or gone', { timeout: 20_000 }, (
     expect(await fs.readFile(COPY, 'utf8')).toBe(saved);
     expect(phone().filter((text) => text.includes('was damaged'))).toHaveLength(1); // the first start's
     await internals.sweepMachines();
-    expect(remove).toHaveBeenCalledWith('stranger');
+    expect(remove).toHaveBeenCalledWith('stranger', expect.any(Function));
     expect(remove).not.toHaveBeenCalledWith('0ada0000');
   });
 
@@ -449,6 +451,40 @@ describe('the work in the copy', { timeout: 20_000 }, () => {
     expect(sweep).not.toHaveBeenCalled();
   });
 
+  it('is asked for its pull request only after the recovery is saved, when it ends without one before', async () => {
+    const { swarm, internals } = await prepare({
+      state: DAMAGED,
+      copy: withAda(BUILDING),
+      backend: { prForBranch: async () => null, reconnectClis: async () => [{ agentId: ADA_ID, cli: 'claude', resumeId: ADA_SESSION, busy: true }] },
+    });
+    vi.spyOn(internals.boxMachines, 'list').mockImplementation(never);
+    const message = vi.spyOn(internals, 'message').mockResolvedValue(undefined);
+    let open = false;
+    void swarm.init().then(() => (open = true));
+    await vi.waitFor(() => expect(waitedFor).toBeGreaterThan(0), { timeout: 15_000 });
+    const { agents, repos } = (swarm as unknown as { state: SavedOffice }).state;
+    await internals.onIssueFinished(agents[0], repos.find((repo) => repo.id === agents[0].repoId)!, { ok: true, text: '' });
+    expect(message).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(30_000);
+    await vi.waitFor(() => expect(open).toBe(true), { timeout: 5000 });
+    expect(message.mock.calls.map(([id]) => id)).toEqual([ADA_ID]);
+  });
+
+  it('is not asked for a pull request after the recovery when its issue was closed meanwhile', async () => {
+    const { swarm, internals } = await start({ state: savedOffice() });
+    const message = vi.spyOn(internals, 'message').mockResolvedValue(undefined);
+    const { agents, repos } = (swarm as unknown as { state: SavedOffice }).state;
+    const repo = repos.find(({ id }) => id === agents[0].repoId)!;
+    const waiting = swarm as unknown as { recovering: boolean; afterRecovery: (() => void)[]; noPullRequest(agent: SavedRow, repo: SavedRow): void };
+    waiting.recovering = true;
+    Object.assign(agents[0], { status: 'done', task: 'issue', issueNumber: 1, branch: 'swarm/issue-1-ada' });
+    waiting.noPullRequest(agents[0], repo);
+    Object.assign(agents[0], { status: 'idle', task: null, issueNumber: null, branch: null });
+    waiting.recovering = false;
+    for (const next of waiting.afterRecovery.splice(0)) next();
+    expect(message).not.toHaveBeenCalled();
+  });
+
   it('hands out nothing while Upstash is asked', async () => {
     const { swarm, internals, handsOut } = await prepare({ state: DAMAGED, copy: withAda(NOTHING_TO_DO) });
     vi.spyOn(internals.boxMachines, 'list').mockImplementation(never);
@@ -484,12 +520,17 @@ describe('the work in the copy', { timeout: 20_000 }, () => {
 
   it('is saved before Settings deletes a machine nobody has', async () => {
     const { swarm, internals } = await start({ state: savedOffice() });
-    vi.spyOn(internals.cloud, 'deleteOrphans').mockImplementation(async (remove) => ({ deleted: (await remove('stranger')) ? 1 : 0 }));
+    vi.spyOn(internals.cloud, 'deleteOrphans').mockImplementation(async (remove) => ({ deleted: (await remove('stranger', 'box-1')) ? 1 : 0 }));
     const remove = vi.spyOn(internals.boxMachines, 'remove').mockResolvedValue({ removed: false, patches: [], problem: 'fatal: bad object HEAD' });
     expect(await swarm.deleteCloudOrphans()).toEqual({ deleted: 0 });
     remove.mockResolvedValue({ removed: true, patches: [] });
     expect(await swarm.deleteCloudOrphans()).toEqual({ deleted: 1 });
-    expect(remove.mock.calls).toEqual([['stranger'], ['stranger']]);
+    expect(remove.mock.calls.map(([machine]) => machine)).toEqual(['stranger', 'stranger']);
+    // Not another Box of that name (in an account the manager changed to), nor one whose agent came back.
+    const keep = remove.mock.calls[0][1]!;
+    expect([keep('box-1'), keep('box-2'), keep(null)]).toEqual([false, true, true]);
+    Object.assign((swarm as unknown as { state: SavedOffice }).state.agents[1], { host: 'box', machine: 'stranger' });
+    expect(keep('box-1')).toBe(true);
   });
 
   it('is not deleted with the machines the copy does not know', async () => {
@@ -501,26 +542,27 @@ describe('the work in the copy', { timeout: 20_000 }, () => {
     ['', 'every now and then', { state: savedOffice() }],
     [' after a recovery, when nobody sweeps', 'at its next start', { state: DAMAGED, copy: savedOffice() }],
   ])('is said to stay in a cloud machine when it cannot be saved, once%s', async (_when, again, files) => {
-    const { internals, phone } = await start(files);
+    const { swarm, internals, phone } = await start(files);
     vi.spyOn(internals.boxMachines, 'remove').mockResolvedValue({ removed: false, patches: [], problem: 'fatal: bad object HEAD' });
     for (const _sweep of [1, 2]) await internals.removeMachine('stranger', null, 'box');
-    const told = phone().filter((text) => text.includes('delete the Box stranger in your Upstash console'));
+    const inConsole = `cubefarm-${(swarm as unknown as { state: { officeId: string } }).state.officeId}-stranger`;
+    const told = phone().filter((text) => text.includes(`delete the Box ${inConsole} in your Upstash console`));
     expect(told).toEqual([expect.stringContaining(`The office tries again ${again}.`)]);
 
     // Removed after all, and another one of that name stays.
     vi.mocked(internals.boxMachines.remove).mockResolvedValueOnce({ removed: true, patches: [], leftOut: ['a: 1', 'a: 2', 'a: 3', 'a: 4'] });
     for (const _sweep of [1, 2]) await internals.removeMachine('stranger', null, 'box');
-    expect(phone().filter((text) => text.includes('delete the Box stranger'))).toHaveLength(2);
+    expect(phone().filter((text) => text.includes(`delete the Box ${inConsole}`))).toHaveLength(2);
     expect(phone().filter((text) => text.includes('is not saved, and went with it: a: 1, a: 2, a: 3 and 1 more.'))).toHaveLength(1);
   });
 
-  // Without the key, say, the Box stays and nothing is said about it.
   it('is saved before the next desk when its agent moved to this computer and comes back', async () => {
     const { swarm, internals } = await start({ state: office((state) => Object.assign(state.agents[1], { host: 'box', machine: '11005000' })) });
     const [ada, linus] = (swarm as unknown as { state: SavedOffice }).state.agents;
     const remove = vi.spyOn(internals.boxMachines, 'remove').mockResolvedValue({ removed: false, patches: [] });
     internals.moveAgent(linus, 'local');
-    expect(remove.mock.calls).toEqual([['11005000']]);
+    expect(remove.mock.calls.map(([machine]) => machine)).toEqual(['11005000']);
+    expect(remove.mock.calls[0][1]!('box-1')).toBe(false); // it's on this computer that the machine is theirs now
     expect([ada.saveFirst, linus.saveFirst]).toEqual([undefined, true]);
   });
 
@@ -538,7 +580,9 @@ describe('the work in the copy', { timeout: 20_000 }, () => {
     vi.spyOn(internals.boxMachines, 'saveWork').mockImplementation(async (machine) => {
       steps.push(`save ${machine}`);
       if (stopped) linus.status = 'stopped';
-      return steps.length === 1 ? { patches: [], leftOut: [], problem: 'the connection dropped' } : { patches: [patch], leftOut: ['demo-co/pixel-todo: video.bin'], problem: null };
+      if (steps.length === 1) return { patches: [], leftOut: [], found: false, problem: 'the connection dropped' };
+      if (elsewhere) return { patches: [], leftOut: [], found: false, problem: null };
+      return { patches: [patch], leftOut: ['demo-co/pixel-todo: video.bin'], found: true, problem: null };
     });
     vi.spyOn(internals.boxMachines, 'prepareDesk').mockImplementation(async () => {
       steps.push('new desk');
@@ -546,13 +590,26 @@ describe('the work in the copy', { timeout: 20_000 }, () => {
     });
     vi.spyOn(internals.boxMachines, 'installDeps').mockResolvedValue('none');
     let stopped = false;
+    let elsewhere = true; // their Box is on another Upstash account than the one whose key is saved
     const nextTask = () => {
       Object.assign(linus, { status: 'preparing', task: 'issue', issueNumber: 9 });
       return internals.prepare(linus, repos.find(({ id }) => id === linus.repoId), {}, 'swarm/issue-9-linus');
     };
     expect(await nextTask()).toBeNull();
-    expect(linus).toMatchObject({ status: 'error', lastError: expect.stringMatching(/the connection dropped.*move Linus to this computer/) });
+    expect(linus).toMatchObject({ status: 'error', lastError: expect.stringMatching(/clear their desk and move them to this computer.*the connection dropped/) });
+    expect(phone().at(-1)).toContain('clear their desk and move them to this computer: it stays.');
     expect(steps).toEqual(['save 11005000']);
+    // The way out it names works.
+    expect(() => internals.moveAgent(linus, 'local')).toThrow('is on a task');
+    swarm.resetAgent(linus.id as string);
+    const stays = vi.spyOn(internals.boxMachines, 'remove').mockResolvedValue({ removed: false, patches: [], problem: 'the connection dropped' });
+    internals.moveAgent(linus, 'local');
+    expect(stays).toHaveBeenCalledTimes(1);
+    Object.assign(linus, { host: 'box' });
+
+    expect(await nextTask()).toMatchObject({ cwd: '/desk' });
+    expect([steps.splice(1), linus.saveFirst]).toEqual([['save 11005000', 'new desk'], true]);
+    elsewhere = false;
     expect(await nextTask()).toMatchObject({ cwd: '/desk' });
     expect(phone()).toContainEqual(`🧳 Work in Linus's cloud machine that was on no GitHub branch is saved in ${path.dirname(patch)}.`);
     expect(phone()).toContainEqual(expect.stringContaining('is not saved, and a new desk there removes it: demo-co/pixel-todo: video.bin.'));

@@ -287,10 +287,11 @@ describe('BoxMachines leftovers', () => {
     expect(patches.map((file) => path.dirname(file))).toEqual([folder]);
     expect(problem).toBe('Upstash is down');
     const { api } = prunedBox();
-    expect(await machines({ ...api, get: () => Promise.reject(new Error('no answer')) }).saveWork('a1b2c3d4')).toEqual({ patches: [], leftOut: [], problem: 'no answer' });
+    expect(await machines({ ...api, get: () => Promise.reject(new Error('no answer')) }).saveWork('a1b2c3d4')).toEqual({ patches: [], leftOut: [], found: false, problem: 'no answer' });
     // Without the key nobody can tell, which isn't the same as a machine that was never made.
     expect(await machines(null).saveWork('a1b2c3d4')).toMatchObject({ patches: [], problem: expect.stringContaining('Upstash Box API key') });
-    expect(await machines(api).saveWork('ffffffff')).toEqual({ patches: [], leftOut: [], problem: null });
+    expect(await machines(api).saveWork('ffffffff')).toEqual({ patches: [], leftOut: [], found: false, problem: null });
+    expect(await machines(null).remove('a1b2c3d4')).toEqual({ removed: false, patches: [], problem: expect.stringContaining('Upstash Box API key') });
   });
 
   // A dropped connection is no error of the call: the command ends with -1 and whatever it said until then.
@@ -311,7 +312,7 @@ describe('BoxMachines leftovers', () => {
   it('takes no word of git for the answer, which comes last', async () => {
     const account = boxWith('From abc\n+work\n');
     answerTo(account.api, 'format-patch', { code: 0, output: "warning: in the working copy of 'SAVED.md', LF will be replaced by CRLF\nSAVED\nNONE\n" });
-    expect(await machines(account.api).saveWork('a1b2c3d4')).toEqual({ patches: [], leftOut: [], problem: null });
+    expect(await machines(account.api).saveWork('a1b2c3d4')).toEqual({ patches: [], leftOut: [], found: true, problem: null });
   });
 
   it('says what git said when a save fails, and saves the other desks once, however often it is tried', async () => {
@@ -372,7 +373,7 @@ describe('BoxMachines leftovers', () => {
     const { run } = account.api;
     account.api.run = async (id, script, o) => (script === tmuxList() ? listed : script.includes('kill-server') ? killed : run(id, script, o));
     const provider = machines(account.api);
-    expect(await provider.saveWork('a1b2c3d4')).toEqual({ patches: [], leftOut: [], problem: 'could not stop every CLI running in the cloud machine' });
+    expect(await provider.saveWork('a1b2c3d4')).toEqual({ patches: [], leftOut: [], found: true, problem: 'could not stop every CLI running in the cloud machine' });
     expect(account.boxes[0].status).toBe('paused');
     account.boxes[0].status = 'running';
     await expect(provider.putAway('a1b2c3d4')).rejects.toThrow('could not stop every CLI');
@@ -390,6 +391,51 @@ describe('BoxMachines leftovers', () => {
     expect(removal.removed).toBe(!!patch);
     expect(account.calls.map((call) => call.op).filter((op) => op !== 'run')).toEqual(ops);
     expect(account.boxes).toMatchObject([{ id, status: 'running' }]);
+  });
+
+  it('stops what runs in a Box before its work is saved for the removal, and keeps the Box when it cannot', async () => {
+    const account = boxWith('From abc\n+work\n');
+    const { run } = account.api;
+    let stopped = -1;
+    account.api.run = async (id, script, o) => (script === tmuxList() ? { code: 0, output: 'cf-stray\n' } : script.includes('kill-server') ? { code: stopped, output: '' } : run(id, script, o));
+    expect(await machines(account.api).remove('a1b2c3d4')).toEqual({ removed: false, patches: [], problem: 'could not stop every CLI running in the cloud machine' });
+    expect(account.calls.some((call) => call.script?.includes('format-patch'))).toBe(false);
+    stopped = 0;
+    expect(await machines(account.api).remove('a1b2c3d4')).toMatchObject({ removed: true, patches: [expect.any(String)] });
+  });
+
+  it('keeps a Box whose agent came back while its work was saved, and saves nothing of one that is not meant', async () => {
+    const account = boxWith('From abc\n+work\n');
+    const answers = [false, true];
+    const asked: (string | null)[] = [];
+    const provider = machines(account.api);
+    const keep = (id: string | null) => {
+      asked.push(id);
+      return answers.shift()!;
+    };
+    expect(await provider.remove('a1b2c3d4', keep)).toEqual({ removed: false, patches: [expect.any(String)] });
+    expect(asked).toEqual([account.boxes[0].id, account.boxes[0].id]);
+    account.calls.length = 0;
+    expect(await provider.remove('a1b2c3d4', () => true)).toEqual({ removed: false, patches: [] });
+    expect(account.calls).toEqual([]);
+  });
+
+  it('looks on the account whose key is saved now, not for the Box it knew on another', async () => {
+    const first = boxWith('From abc\n+first\n');
+    const second = boxWith('From abc\n+second\n');
+    second.boxes.length = 0;
+    let current = first.api;
+    const provider = machines(new Proxy({} as BoxApi, { get: (_target, name) => current[name as keyof BoxApi] }));
+    expect(await provider.saveWork('a1b2c3d4')).toMatchObject({ found: true, problem: null });
+    current = second.api;
+    expect(await provider.saveWork('a1b2c3d4')).toEqual({ patches: [], leftOut: [], found: false, problem: null });
+    // The Box that is meant isn't there: it stays, wherever it is.
+    expect(await provider.remove('a1b2c3d4', (id) => id !== first.boxes[0].id)).toEqual({ removed: false, patches: [] });
+    second.boxes.push({ ...first.boxes[0], id: 'box-of-second' });
+    expect(await provider.saveWork('a1b2c3d4')).toMatchObject({ found: true });
+    current = first.api;
+    expect(await provider.remove('a1b2c3d4')).toMatchObject({ removed: true });
+    expect([first.boxes, second.boxes.map((left) => left.id)]).toEqual([[], ['box-of-second']]);
   });
 
   it('saves the work of a Box that is just being paused, before it is removed', async () => {
@@ -528,7 +574,7 @@ describe('BoxMachines leftovers', () => {
   it('names the new files that are too big to be saved', async () => {
     const account = boxWith('From abc\n+work\n');
     answerTo(account.api, 'format-patch', { code: 0, output: 'LEFT_OUT my video.bin\r\nLEFT_OUT data/dump.sql\nNONE\n' });
-    expect(await machines(account.api).saveWork('a1b2c3d4')).toEqual({ patches: [], leftOut: ['acme/leftovers: my video.bin (over 25 MB)', 'acme/leftovers: data/dump.sql (over 25 MB)'], problem: null });
+    expect(await machines(account.api).saveWork('a1b2c3d4')).toEqual({ patches: [], leftOut: ['acme/leftovers: my video.bin (over 25 MB)', 'acme/leftovers: data/dump.sql (over 25 MB)'], found: true, problem: null });
   });
 
   it("prunes a patch aged 31 days when it saves a removed machine's work", async () => {
