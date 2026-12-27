@@ -542,6 +542,15 @@ describe('BoxMachines leftovers', () => {
     expect([stopped(), account.boxes[1].status]).toEqual([['twin', 'twin'], 'paused']);
   });
 
+  it('puts the Box it knows to sleep when Upstash cannot list them', async () => {
+    const account = boxWith('');
+    const provider = machines(account.api);
+    await provider.list();
+    account.api.list = () => Promise.reject(new Error('no list'));
+    await expect(provider.putAway('a1b2c3d4')).rejects.toThrow('no list');
+    expect(account.boxes[0].status).toBe('paused');
+  });
+
   it('stops what runs in both of two Boxes with its label, and puts both to sleep when nobody has them', async () => {
     const account = boxWith('');
     account.boxes.push({ ...account.boxes[0], id: 'twin' });

@@ -157,13 +157,13 @@ export class Cloud {
     await this.refreshGh(true);
   }
 
-  /** The Box API, or null while no key is saved. */
   /** The account whose key is used now. `id` tells it from another one's and says nothing of the key, so it can be kept in the state. */
   account(): { id: string; api: BoxApi } | null {
     const { upstashBoxKey: key } = this.secrets;
     return this.api && key ? { id: createHash('sha256').update(key).digest('hex').slice(0, 12), api: this.api } : null;
   }
 
+  /** The Box API, or null while no key is saved. */
   boxApi(): BoxApi | null {
     return this.api;
   }

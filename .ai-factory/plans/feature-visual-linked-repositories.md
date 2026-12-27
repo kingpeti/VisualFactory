@@ -341,9 +341,9 @@ covers install and build only): the office stops with the message, and the state
     `boxMachines.list()` that no agent has) and pauses the Box. It waits at most 30 s for that: the office opens only
     afterwards. While Upstash can't be reached, or its key is missing, it asks again every minute. Orphaned Boxes can't
     be deleted in this run: they may be somebody's the copy doesn't know, and the next start saves their work first.
-  - The next desk in a cloud machine is a hard reset without a look. So every agent has `savedOn`, the
-    Upstash account where their Box was saved: a recovery and a move out of the cloud clear it. While it isn't the account
-    whose key is used, `prepare` first saves what their Box there has on no GitHub branch to leftovers (`saveWork`), and
+  - The next desk in a cloud machine is a hard reset without a look. So a cloud agent has `savedOn`, the
+    Upstash account where their Box was last saved, once it was: a recovery and a move out of the cloud clear it. While it
+    is missing or isn't the account whose key is used, `prepare` first saves what their Box there has on no GitHub branch to leftovers (`saveWork`), and
     sets up no desk there while it can't. The save is the one `remove`
     uses, and works like a local desk's now: merges, new files up to 25 MB, a branch without a commit, any git setting;
     and only the branch the desk is on, as earlier, squash-merged tasks look unpushed (every branch when it is on none,
