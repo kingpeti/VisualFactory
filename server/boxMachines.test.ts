@@ -419,6 +419,35 @@ describe('BoxMachines leftovers', () => {
     expect(account.calls.length).toBeGreaterThan(2);
   });
 
+  it.each<['ensure' | 'pause' | 'remove', string[]]>([
+    ['ensure', ['resume']],
+    ['pause', ['resume', 'pause']],
+    ['remove', ['resume', 'remove']],
+  ])('wakes a Box to the end before anything else happens to it (%s)', async (method, ops) => {
+    const account = fakeAccount();
+    const provider = machines(account.api);
+    await provider.ensure('a1b2c3d4');
+    account.boxes[0].status = 'paused';
+    account.calls.length = 0;
+    const { resume } = account.api;
+    account.api.resume = async (id) => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      await resume(id);
+    };
+    const awake = provider.ensure('a1b2c3d4');
+    await new Promise((resolve) => setTimeout(resolve, 5)); // Upstash is waking it
+    await Promise.all([awake, provider[method]('a1b2c3d4')]);
+    expect(account.calls.map((call) => call.op).filter((op) => op !== 'run')).toEqual(ops);
+  });
+
+  it('gets one new Box when theirs was deleted in the Upstash console, however many ask', async () => {
+    const account = fakeAccount();
+    const provider = machines(account.api);
+    await provider.ensure('a1b2c3d4');
+    account.boxes.length = 0;
+    expect(await Promise.all([1, 2, 3].map(() => provider.ensure('a1b2c3d4')))).toEqual(['box-2', 'box-2', 'box-2']);
+  });
+
   it('is not held up by a Box that could not be paused', async () => {
     const account = fakeAccount([{ id: 'old', name: 'cubefarm-k3f9qa-a1b2c3d4', labels: boxLabels('k3f9qa', 'a1b2c3d4'), status: 'running' }]);
     const provider = machines(account.api);

@@ -81,7 +81,7 @@ export class BoxMachines implements MachineProvider {
   private ids = new Map<string, string>(); // machine -> Box id
   private ready = new Map<string, Promise<string>>(); // machine -> its Box, set up (once per office run)
   private states = new Map<string, CloudMachineState>();
-  private held = new Map<string, Promise<void>>(); // machine -> its Box being saved, paused or removed, which whoever needs it awake waits for
+  private held = new Map<string, Promise<void>>(); // machine -> its Box being woken, saved, paused or removed, which whoever needs it awake waits for
   private savedWork = new Map<string, { digest: string; patch: string }>(); // machine and repo -> what was saved from there last, for a save that is tried again
 
   constructor(private deps: BoxMachinesDeps) {}
@@ -137,31 +137,32 @@ export class BoxMachines implements MachineProvider {
   ensure(machine: string, note?: (text: string) => void): Promise<string> {
     const held = this.held.get(machine);
     if (held) return held.then(() => this.ensure(machine, note)); // it would fall asleep under them, or go
-    let p = this.ready.get(machine);
-    if (!p) {
-      p = this.bringUp(machine, note).catch((err) => {
-        this.ready.delete(machine);
-        this.setState(machine, 'error');
-        throw err;
-      });
-      this.ready.set(machine, p);
-      return p;
-    }
-    // Set up earlier this run: just make sure it's awake.
-    return p.then(async (id) => {
-      const info = await this.api().get(id);
-      if (!info) {
-        this.ready.delete(machine);
-        this.ids.delete(machine);
-        return this.ensure(machine, note);
-      }
-      if (info.status === 'paused') {
-        note?.('Waking their cloud machine…');
-        await this.api().resume(id);
-      }
-      this.setState(machine, 'ready');
-      return id;
+    const ready = this.ready.get(machine);
+    // Set up earlier this run: just make sure it's awake. A pause or a removal that is asked for meanwhile comes after that.
+    if (ready) return this.hold(machine, async () => this.wake(machine, await ready, note)).then((id) => id ?? this.ensure(machine, note));
+    const setUp = this.bringUp(machine, note).catch((err) => {
+      this.ready.delete(machine);
+      this.setState(machine, 'error');
+      throw err;
     });
+    this.ready.set(machine, setUp);
+    return setUp;
+  }
+
+  /** Null when the Box is gone: the machine gets a new one. */
+  private async wake(machine: string, id: string, note?: (text: string) => void): Promise<string | null> {
+    const info = await this.api().get(id);
+    if (!info) {
+      this.ready.delete(machine);
+      this.ids.delete(machine);
+      return null;
+    }
+    if (info.status === 'paused') {
+      note?.('Waking their cloud machine…');
+      await this.api().resume(id);
+    }
+    this.setState(machine, 'ready');
+    return id;
   }
 
   private async bringUp(machine: string, note?: (text: string) => void): Promise<string> {
