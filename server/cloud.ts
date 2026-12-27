@@ -276,18 +276,25 @@ export class Cloud {
   /** POST /api/cloud/orphans: delete this office's Boxes whose agent is gone. */
   async deleteOrphans(remove: (machine: string) => Promise<boolean>): Promise<{ deleted: number }> {
     if (!this.api) throw new HttpError(400, 'Save your Upstash Box API key first.');
-    const office = this.deps.office();
-    const machines = this.deps.machines();
-    const doomed = (await this.count()).filter((b) => b.labels.includes(`cf:${office}`) && !machines.has(machineOfBox(b, office) ?? ''));
     let deleted = 0;
-    for (const box of doomed) {
-      const machine = machineOfBox(box, office);
-      if (machine && this.deps.machines().has(machine)) continue; // its agent came back to it: saving the others takes a while
-      const gone = machine ? remove(machine) : this.api.remove(box.id).then(() => true); // one without a machine's label has no desks of ours
-      if (await gone.catch((err) => this.deps.log(`could not delete the orphan Box ${box.name}: ${(err as Error).message}`))) deleted++;
-    }
+    for (const box of await this.count()) if (await this.deleteOrphan(box, remove)) deleted++;
     await this.count().catch(() => undefined);
     return { deleted };
+  }
+
+  /** Whether it's an orphan is asked as its turn comes: saving the others takes a while, and its agent may be back by then. */
+  private async deleteOrphan(box: BoxInfo, remove: (machine: string) => Promise<boolean>): Promise<boolean> {
+    const office = this.deps.office();
+    const machine = machineOfBox(box, office);
+    if (!box.labels.includes(`cf:${office}`) || this.deps.machines().has(machine ?? '')) return false;
+    try {
+      if (machine) return await remove(machine);
+      await this.api?.remove(box.id); // without a machine's label it has no desks of ours
+      return true;
+    } catch (err) {
+      this.deps.log(`could not delete the orphan Box ${box.name}: ${(err as Error).message}`);
+      return false;
+    }
   }
 
   private emit(): CloudView {
