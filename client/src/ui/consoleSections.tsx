@@ -843,7 +843,7 @@ export function SettingsCards({ tour = false }: { tour?: boolean }) {
       </label>
       <p className="muted small">
         {terminal
-          ? 'Each agent can use their own coding agent, model and effort (Team tab), and so can the CEO (CEO tab). On this computer the office sees and checks every step of Claude Code and Codex. Codex and OpenCode are experimental: of OpenCode the office sees the task rather than each step, and the effort is not passed on to it yet. They can also run a model on this computer: name it ollama/…, lmstudio/…, llamacpp/… or omlx/….'
+          ? 'Each agent can use their own coding agent, model and effort (Team tab), and so can the CEO (CEO tab). On this computer the office checks every tool call of all three. Codex and OpenCode are experimental: of OpenCode the office shows the task rather than each step, and the effort is not passed on to it yet. They can also run a model on this computer: name it ollama/…, lmstudio/…, llamacpp/… or omlx/….'
           : 'The Agent SDK runs Claude Code. Each agent can use their own model and effort (Team tab).'}
       </p>
       <label className="field">

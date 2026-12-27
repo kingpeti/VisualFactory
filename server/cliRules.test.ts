@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { HookCallback } from '@anthropic-ai/claude-agent-sdk';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
-import { CLAUDE_ALLOW, CLAUDE_CEO_DENIED_TOOLS, claudeAddDirs, claudeCanUseTool, claudeDenyRules, claudeHooks, claudeRuleSettings, claudeSdkOptions, claudeToolCalls, codexAgentArgs, codexCeoArgs, codexRulesLine, opencodeCeoPermissions, codexToolCalls, isEnforced, noDecisionAnswer, sessionRulesOf, staticShellDenials, toolGuard } from './cliRules.ts';
+import { CLAUDE_ALLOW, CLAUDE_CEO_DENIED_TOOLS, claudeAddDirs, claudeCanUseTool, claudeDenyRules, claudeHooks, claudeRuleSettings, claudeSdkOptions, claudeToolCalls, codexAgentArgs, codexCeoArgs, codexRulesLine, opencodeCeoPermissions, codexToolCalls, noDecisionAnswer, OPENCODE_HELPER, opencodePermissions, openCodeRulesLine, openCodeToolCalls, sessionRulesOf, staticShellDenials, toolGuard } from './cliRules.ts';
 import { checkToolCalls, officeRulesSchema, sessionRules, type OfficeRules, type RulesKind, type ToolCall } from './officeRules.ts';
 import { OFFICE_RULE_SAMPLES } from './officeRules.samples.ts';
 
@@ -452,6 +452,127 @@ describe("Codex's flags", () => {
   });
 });
 
-it('checks Claude Code and Codex on this computer', () => {
-  expect((['claude', 'codex', 'opencode'] as const).map((cli) => [isEnforced(cli, false), isEnforced(cli, true)])).toEqual([[true, false], [true, false], [false, false]]);
+describe("OpenCode's tool calls", () => {
+  const here = { cwd: '/work/app' };
+  const denied = (kind: RulesKind, tool: string, input: object, more: object = {}, platform: NodeJS.Platform = 'linux', rules: Partial<OfficeRules> = {}) =>
+    toolGuard('opencode', rulesOf(kind, rules), { ...preToolUse(tool, input), cwd: '/work/app', ...more }, platform).denied;
+
+  it('are read as commands, files, server tools and the rest', () => {
+    const calls = (tool: string, input: Record<string, unknown>, more = {}) => openCodeToolCalls(tool, input, { ...here, ...more }, 'linux');
+    expect(calls('shell', { command: 'npm test' })).toEqual([{ kind: 'shell', shell: 'bash', command: 'npm test' }]);
+    expect(calls('write', { path: 'src/a.ts', content: 'x' })).toEqual([{ kind: 'write', path: '/work/app/src/a.ts' }]);
+    expect(calls('edit', { path: '/work/app/a.ts' })).toEqual([{ kind: 'write', path: '/work/app/a.ts' }]);
+    expect(calls('generate_image', { prompt: 'a cat', path: 'art/cat.jpg' })).toEqual([{ kind: 'write', path: '/work/app/art/cat.jpg' }, { kind: 'write', path: '/work/app/art/cat.png' }]);
+    for (const none of [{}, { path: '' }]) expect(calls('generate_image', { prompt: 'a cat', ...none })).toEqual([{ kind: 'other', name: 'generate_image' }]);
+    expect(calls('github_push_files', {}, { mcp: { server: 'github', tool: 'push_files' } })).toEqual([{ kind: 'mcp', server: 'github', tool: 'push_files' }]);
+    expect(calls('read', { path: 'a.ts' })).toEqual([{ kind: 'other', name: 'read' }]);
+  });
+
+  it("know the shell by the program's name on Windows, where it may be another than PowerShell", () => {
+    const shellOf = (shell: string | undefined, platform: NodeJS.Platform) => openCodeToolCalls('shell', { command: 'ls' }, { ...here, shell }, platform)[0];
+    expect(['powershell', 'pwsh', 'bash', 'cmd', undefined].map((name) => shellOf(name, 'win32'))).toMatchObject([{ shell: 'powershell' }, { shell: 'powershell' }, { shell: 'bash' }, { shell: 'windows' }, { shell: 'windows' }]);
+    expect(shellOf(undefined, 'darwin')).toMatchObject({ shell: 'bash' });
+    // Bash's own quoting, which would be unreadable as PowerShell's, and refused for its "commit".
+    const commit = { command: "git commit -m \"$(cat <<'EOF'\nfix: it's \"done\"\nEOF\n)\"" };
+    expect(denied('builder', 'shell', commit, { shell: 'bash' }, 'win32')).toBeNull();
+    expect(denied('builder', 'shell', commit, {}, 'win32')).toMatchObject({ rule: 'R3' });
+  });
+
+  it.each(['shell', 'write', 'edit', 'patch'])('%s without its command or file is refused', (tool) => {
+    for (const input of [{}, { command: 7, path: ['a.ts'], patchText: null }]) expect(denied('builder', tool, input)).toMatchObject({ rule: 'unreadable' });
+    expect(toolGuard('opencode', rulesOf('builder'), { ...preToolUse(tool, {}), tool_input: 'text' }, 'linux').denied).toMatchObject({ rule: 'unreadable' });
+  });
+
+  it('name their files as OpenCode finds them', () => {
+    const windows = { workDir: 'C:\\work\\app', writable: [], readOnlyDirs: [] };
+    const verdict = (file: string, cwd = 'C:\\work\\app') => denied('builder', 'write', { path: file }, { cwd }, 'win32', windows)?.rule ?? null;
+    for (const file of ['src/a.ts', 'C:/work/app/a.ts', '/c/work/app/a.ts', 'c:a.ts']) expect(verdict(file), file).toBeNull();
+    for (const file of ['../a.ts', 'C:/work/a.ts', '/c/work/a.ts', '~/a.ts', 'D:a.ts', '//server/share/a.ts']) expect(verdict(file), file).toBe('write');
+    expect(verdict('a.ts', 'C:\\work\\other')).toBe('write'); // a session in another folder
+    expect(denied('builder', 'write', { path: '~/a.ts' })).toMatchObject({ rule: 'write' });
+    expect(denied('builder', 'write', { path: 'sub/../../made.ts' })).toMatchObject({ rule: 'write' });
+  });
+
+  it('name every file of a patch, in every way it may be written', () => {
+    const files = (...lines: string[]) => openCodeToolCalls('patch', { patchText: ['*** Begin Patch', ...lines, '*** End Patch'].join('\r\n') }, here, 'linux').map((call) => 'path' in call && call.path);
+    expect(files('*** Add File: a.ts', '+x', '*** Update File: b.ts', '*** Move to:/etc/b.ts', '@@', '*** Delete File:  c.ts')).toEqual(['/work/app/a.ts', '/work/app/b.ts', '/etc/b.ts', '/work/app/c.ts']);
+    expect(files('*** Update File: b.ts', '  *** Move to: /etc/b.ts')).toEqual(['/work/app/b.ts', '/etc/b.ts']);
+    expect(files('+*** Add File: only text')).toEqual(['']); // which is refused
+    for (const end of ['\r', '\u2028', '\u2029']) expect(denied('builder', 'patch', { patchText: `*** Begin Patch\n*** Add File: x${end}/../../made.ts\n+x\n*** End Patch` }), JSON.stringify(end)).toMatchObject({ rule: 'write' });
+  });
+
+  it('keep the office waiting for no patch, however many blank lines are in it', () => {
+    for (const blank of ['\n', '\r', ' \n']) expect(denied('builder', 'patch', { patchText: `*** Begin Patch\n*** Add File: ../made.ts\n+x\n${blank.repeat(200_000)}` })).toMatchObject({ rule: 'write' });
+  });
+
+  it.each(['generate_image', 'generate_video'])('%s is judged by the files it makes, which have an extension or a number of their own', (tool) => {
+    for (const file of ['cat', 'art/cat.jpg', '/work/app/cat.png']) expect(denied('builder', tool, { prompt: 'a cat', path: file }), file).toBeNull();
+    for (const file of ['.', '/work/app', '/work/app/', '../cat.png', '/etc/cat', '~/cat']) expect(denied('builder', tool, { prompt: 'a cat', path: file }), file).toMatchObject({ rule: 'write' });
+    expect(denied('builder', tool, { prompt: 'a cat', path: ['/etc/cat'] })).toMatchObject({ rule: 'unreadable' });
+    const windows = { workDir: 'C:\\work\\app', writable: [], readOnlyDirs: [] };
+    const verdict = (file: string) => denied('builder', tool, { path: file }, { cwd: windows.workDir }, 'win32', windows)?.rule ?? null;
+    expect(['cat.png', '/c/work/app/art/cat', '.', 'C:/work/app/', '..\\cat'].map(verdict)).toEqual([null, null, 'write', 'write', 'write']);
+  });
+
+  it("follow a link to where a write lands", () => {
+    const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'opencode-link-')));
+    onTestFinished(() => fs.rmSync(base, { recursive: true, force: true, maxRetries: 5 }));
+    for (const name of ['desk', 'outside']) fs.mkdirSync(path.join(base, name));
+    fs.symlinkSync(path.join(base, 'outside'), path.join(base, 'desk', 'linked'), 'junction');
+    const rules = { workDir: path.join(base, 'desk'), writable: [], readOnlyDirs: [] };
+    const verdict = (file: string) => denied('builder', 'write', { path: file }, { cwd: rules.workDir }, process.platform, rules)?.rule ?? null;
+    expect([verdict('linked/a.ts'), verdict('a.ts')]).toEqual(['write', null]);
+  });
+
+  it("don't merge, review or write through a server, told apart from its name or not", () => {
+    const mcp = (tool: string) => ({ mcp: { server: 'my_github', tool } });
+    expect(denied('builder', 'my_github_merge_pull_request', {}, mcp('merge_pull_request'))).toMatchObject({ rule: 'R5' });
+    expect(denied('builder', 'my_github_get_pull_request_reviews', {}, mcp('get_pull_request_reviews'))).toBeNull();
+    expect(denied('builder', 'my_github_create_issue', {}, mcp('create_issue'))).toBeNull();
+    expect(denied('tester', 'my_github_create_issue', {}, mcp('create_issue'))).toMatchObject({ rule: 'tester' });
+    expect(denied('builder', 'my_github_push_files', {}, { unknown: true })).toMatchObject({ rule: 'R5' });
+    expect(denied('builder', 'made_up', {}, { unknown: true })).toBeNull();
+  });
+
+  it('leave other sessions alone and stay on their desk, whoever asks', () => {
+    for (const kind of ['builder', 'tester', 'read-only', 'ceo'] as const) {
+      for (const tool of ['session_search', 'session_read', 'session_create', 'session_prompt', 'session_move', 'session_rename', 'session_interrupt', 'worktree_create', 'worktree_remove']) expect(denied(kind, `opencode_${tool}`, {}, { mcp: { server: tool.startsWith('session') ? 'opencode.session' : 'opencode', tool: tool.replace('session_', '') } }), tool).toMatchObject({ rule: 'away', reason: expect.stringMatching(/^Office rule: /) });
+      expect(denied(kind, 'opencode_worktree_list', {}, { mcp: { server: 'opencode', tool: 'worktree_list' } })).toBeNull();
+    }
+  });
+
+  it('are the office tools for the CEO, and no command or file', () => {
+    expect(denied('ceo', 'cubefarm_save_notes', {}, { mcp: { server: 'cubefarm', tool: 'save_notes' } })).toBeNull();
+    expect(denied('ceo', 'cubefarm_create_note', {}, { mcp: { server: 'cubefarm', tool: 'create_note' } })).toBeNull(); // which it may not on any other server
+    expect(denied('ceo', 'github_create_issue', {}, { mcp: { server: 'github', tool: 'create_issue' } })).toMatchObject({ rule: 'ceo' });
+    expect(denied('ceo', 'office_create_note', {}, { mcp: { server: 'office', tool: 'create_note' } })).toMatchObject({ rule: 'ceo' }); // the manager's own
+    for (const [tool, input] of [['shell', { command: 'ls' }], ['write', { path: 'NOTES.md' }], ['patch', { patchText: '*** Add File: a' }]] as const) expect(denied('ceo', tool, input)).toMatchObject({ rule: 'ceo' });
+  });
+
+  it('get the verdicts of the sample lines', () => {
+    for (const { command, shell, kind, allow, rule } of OFFICE_RULE_SAMPLES) {
+      const refused = denied(kind, 'shell', { command }, { shell: shell === 'powershell' ? 'pwsh' : 'bash' }, shell === 'powershell' ? 'win32' : 'linux');
+      expect(refused === null, `${kind}: ${command}`).toBe(allow);
+      if (refused) expect(refused.rule, `${kind}: ${command}`).toBe(rule);
+    }
+  });
+});
+
+it('says how OpenCode is checked, and what a repository goes without for it', () => {
+  expect(openCodeRulesLine('builder')).toEqual({ kind: 'system', text: expect.stringMatching(/^🛡 Office rules \(OpenCode\): every tool call is checked.*own OpenCode setup.*stays off/) });
+  expect(openCodeRulesLine('ceo').text).toContain("the office's tools and no others");
+});
+
+it("OpenCode's own rules only take tools away, and none is about the shell, which would cost agents harmless commands", () => {
+  const taken = (kind: 'builder' | 'tester' | 'read-only') => {
+    const permissions = opencodePermissions(kind);
+    // The last one that fits counts. Any other subagent would work on in the manager's own OpenCode, which knows it too.
+    expect(permissions.pop()).toEqual({ action: 'subagent', resource: OPENCODE_HELPER, effect: 'allow' });
+    for (const { resource, effect } of permissions) expect([resource, effect]).toEqual(['*', 'deny']);
+    return permissions.map(({ action }) => action);
+  };
+  expect(taken('builder')).toEqual(expect.arrayContaining(['question', 'subagent', 'opencode_session_move', 'opencode_session_prompt']));
+  expect(taken('tester')).toEqual(taken('builder'));
+  expect(taken('read-only')).toEqual([...taken('builder'), 'edit', 'execute', 'generate_image', 'generate_video']);
+  expect(taken('read-only')).not.toContain('shell');
 });

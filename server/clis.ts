@@ -9,14 +9,15 @@ import { run } from './exec.ts';
 import { ceoCliOf, localModel, openCodeModel, type LocalProvider } from '../shared/models.ts';
 import type { AgentCli, AgentRole, CliView, EffortLevel } from '../shared/types.ts';
 import type { BoxVersions } from './boxScripts.ts';
-import { CLAUDE_CEO_DENIED_TOOLS, claudeAddDirs, codexAgentArgs, codexCeoArgs, OPENCODE_OFFICE, opencodeCeoPermissions, opencodePermissions } from './cliRules.ts';
+import { CLAUDE_CEO_DENIED_TOOLS, claudeAddDirs, codexAgentArgs, codexCeoArgs, OPENCODE_HELPER, OPENCODE_OFFICE, opencodeCeoPermissions, opencodePermissions } from './cliRules.ts';
 import { GUARDED_COMMAND_SOURCE, type OfficeRules } from './officeRules.ts';
 import { parseVersion, versionAtLeast } from './versions.ts';
 
 // The coding-agent CLIs an agent can run in its terminal, how to find them on this machine, and how to start one on
 // a task. Claude Code and Codex ask the office about every tool call through their hooks (a cloud agent's Codex only
 // reports them, once the manager trusts its hooks); Codex tells the end of a turn through its notify program. OpenCode's
-// plugin reports its prompts and how each turn ends: the office shows its task instead of its tool calls.
+// plugin asks about every tool call too, and reports its prompts and how each turn ends: the office shows its task
+// instead of its tool calls.
 
 export interface CliDef {
   id: AgentCli;
@@ -455,21 +456,32 @@ function openCodeServers({ browser, office }: LaunchContext) {
   };
 }
 
+/**
+ * What OpenCode still reads of a repository whose setup is off: its instructions, and the folders with skills. Of two
+ * skills with one name the last counts.
+ */
+function openCodeProject(folder: string) {
+  const own = (...names: string[]) => names.map((name) => path.join(folder, name)).filter((file) => fs.existsSync(file));
+  return { instructions: own('AGENTS.md', 'CLAUDE.md').slice(0, 1), skills: own('.claude/skills', '.agents/skills', '.opencode/skill', '.opencode/skills') };
+}
+
 function openCodeLaunch(ctx: LaunchContext): Launch {
   const local = localModel(ctx.model);
   const name = local ? `${local.provider.id}/${local.model}` : ctx.model;
   const model = openCodeModel(name);
-  const named = model && { model: name }; // one it can't read would cost the whole agent
-  const { office } = ctx;
-  const permissions = ctx.role === 'ceo' ? opencodeCeoPermissions(office?.tools ?? []) : opencodePermissions();
+  const { office, rules } = ctx;
+  const permissions = ctx.role === 'ceo' ? opencodeCeoPermissions(office?.tools ?? []) : opencodePermissions(rules.kind);
+  const project = openCodeProject(rules.workDir);
   const config = {
-    plugins: [{ package: ctx.plugin, options: { sessionID: ctx.sessionId, notifyUrl: ctx.notify.url, agent: OPENCODE_AGENT, ...(model && { model }), ...(ctx.resumeId && { prompt: ctx.prompt }) } }],
-    instructions: [ctx.files.system],
+    plugins: [{ package: ctx.plugin, options: { sessionID: ctx.sessionId, notifyUrl: ctx.notify.url, agent: OPENCODE_AGENT, helper: OPENCODE_HELPER, kind: rules.kind, permissions, flags: process.env.OPENCODE_FLAGS, ...(model && { model }), ...(ctx.resumeId && { prompt: ctx.prompt }) } }],
+    instructions: [ctx.files.system, ...project.instructions],
+    skills: project.skills,
     automations: false, // a prompt on a timer would come to a session nobody follows any more
-    ...named, // the terminal UI's first pick, before it knows the agent
+    ...(model && { model: name }), // the terminal UI's first pick, before it knows the agent; one it can't read would cost the whole config
     permissions, // for the subagents too
-    default_agent: OPENCODE_AGENT,
-    agents: { [OPENCODE_AGENT]: { description: "The office's sessions", mode: 'primary', hidden: false, ...named, permissions } },
+    default_agent: OPENCODE_AGENT, // the plugin's: without the plugin OpenCode takes `build`, which may do nothing here
+    // If the manager hides it in their own setup, OpenCode would take another.
+    agents: { build: { mode: 'primary', hidden: false, permissions: [{ action: '*', resource: '*', effect: 'deny' }] } },
     ...(local && model && opencodeLocal(local.provider, model.id)),
     mcp: { servers: openCodeServers(ctx) },
     ...(office && { tool_output: { max_lines: 100_000, max_bytes: 100_000 } }), // the rest of a longer answer goes to a file they can't read
@@ -485,6 +497,11 @@ function openCodeLaunch(ctx: LaunchContext): Launch {
       // Else what the manager has open or selected in their editor goes along with a prompt.
       OPENCODE_CLI_CONFIG_CONTENT: JSON.stringify({ prompt: { editor: false } }),
       OPENCODE_DISABLE_AUTOUPDATE: '1', // several agents at once must not each reinstall it
+      // A repository's own setup could switch the office's plugin off, in the middle of a turn too: a `plugin.use` policy,
+      // or a plugin of the same name.
+      OPENCODE_CONFIG_PROJECT_DISABLE: '1',
+      // Code Mode's own files and agents, and tools on other computers: none of them asks the plugin.
+      OPENCODE_FLAGS: [process.env.OPENCODE_FLAGS, '-full_codemode', '-codemode_agents', '-machines'].filter(Boolean).join(),
       // With no model named, and nobody signed in, it would send the code to a free one that it hosts itself.
       ...(!model && { OPENCODE_DISABLE_FREE_MODELS: '1' }),
     },
@@ -762,17 +779,23 @@ if (event.type === 'agent-turn-complete') {
 }
 `;
 
+/** What the rules might refuse, where the office can't say: guarded commands, every git and gh, and what can clear the environment, by a computed name too. */
+const MAYBE_REFUSED = JSON.stringify(String.raw`${GUARDED_COMMAND_SOURCE}|\b(?:git|gh|sudo)\b|(?<![\w.-])exec\b|(?<![\w.-]|\$\{?)env\b|\bEnvironment::|\$\{env:[^}]*[*?[]`
+  + String.raw`|(?<![\w.-])(?:export|declare|typeset|local|readonly|unset)(?:\s+[\w-]+(?:=(?:"[^"]*"|'[^']*'|[^\s"';&|])*)?)*\s+["']?[^\s"'=;&|]*[$\x60]`);
+const NO_ANSWER = JSON.stringify("Office rule: the office didn't answer, so this call was refused. Try it again in a minute.");
+
 /**
  * Codex's hook program: passes what Codex tells a hook on to the office, and a refusal of a tool call or prompt back. Codex takes
  * {} for a yes and fails a hook that says "allow". Without an answer (the terminal keeper gives {} for a call it held too
- * long for an office that is away) only what the rules might refuse is refused: guarded commands, every gh and MCP call,
- * a patch in a shell line, and one that leaves the folder it runs in or goes through a link. Agents work on through a
+ * long for an office that is away) only what the rules might refuse is refused: guarded commands, every line that names
+ * git or gh or runs env, exec or sudo, MCP calls, a patch in a shell line, and one that leaves the folder it runs in or goes through a link. Agents work on through a
  * restart with the rest.
  * It always exits with 0: Codex ignores a refusal that comes with another code. What it prints is ASCII, since Windows
  * PowerShell runs it and may read other characters wrong.
  */
 export const CODEX_HOOK_SOURCE = `// cubefarm: Codex's hooks. Tells the office what Codex does, and Codex which tool calls the office refuses.
-const GUARDED = new RegExp(${JSON.stringify(String.raw`${GUARDED_COMMAND_SOURCE}|\bgh\b`)}, 'i');
+const GUARDED = new RegExp(${MAYBE_REFUSED}, 'i');
+const NO_ANSWER = ${NO_ANSWER};
 ${String.raw`const fs = require('node:fs');
 const path = require('node:path');
 const url = process.env.CUBEFARM_HOOK_URL;
@@ -818,7 +841,7 @@ process.stdin.on('end', async () => {
   let said = {};
   if (kind && !asks && answer?.decision === 'block' && answer.reason) said = { decision: 'block', reason: String(answer.reason) };
   else if (asks && verdict?.permissionDecision === 'deny' && verdict.permissionDecisionReason) said = refuse(String(verdict.permissionDecisionReason));
-  else if (asks && verdict?.permissionDecision !== 'allow' && risky(call ?? {})) said = refuse("Office rule: the office didn't answer, so this call was refused. Try it again in a minute.");
+  else if (asks && verdict?.permissionDecision !== 'allow' && risky(call ?? {})) said = refuse(NO_ANSWER);
   process.stdout.write(JSON.stringify(said).replace(/[\u0080-\uffff]/g, (character) => '\\u' + character.charCodeAt(0).toString(16).padStart(4, '0')));
 });
 `}`;
@@ -830,19 +853,25 @@ process.stdin.on('end', async () => {
  * It puts the first prompt on the office's agent and model: the terminal UI sends it with whatever it knows by then,
  * which is before the config's own agents, on a resumed session too, and may be a hosted model nobody chose. A resumed
  * session's prompt it sends itself: the UI wouldn't while the model the session had is gone.
+ *
+ * It asks the office about every tool call. Without an answer (the terminal keeper gives {} for a call it held too long)
+ * agents work on with what the rules can't refuse, as on Codex.
  */
-const OPENCODE_PLUGIN_SOURCE = String.raw`// cubefarm: tells the office what OpenCode's session does, and puts its prompts on the agent and model it was started for.
+const OPENCODE_PLUGIN_SOURCE = `// cubefarm: tells the office what OpenCode's session does, asks it about every tool call, and puts the session's prompts on the agent and model it was started for.
+const GUARDED = new RegExp(${MAYBE_REFUSED}, 'i');
+const NO_ANSWER = ${NO_ANSWER};
+${String.raw`const READS = ['read', 'glob', 'grep', 'skill', 'todowrite'];
 const EVENTS = ['session.text.ended', 'session.step.started', 'session.execution.started', 'session.execution.succeeded', 'session.execution.failed', 'session.execution.interrupted'];
 const MISSED = { hook_event_name: 'TurnError', error: 'the office missed how this turn ended' };
 // OpenCode sets a plugin up again whenever this file or another plugin changes: what its process has done is kept apart,
 // maybe by an older version of this file, which didn't know all of it.
 const kept = (globalThis[Symbol.for('cubefarm.office')] ??= {});
-const state = Object.assign(kept, { placed: false, prompted: false, waiting: false, overdue: new Set(), unfinished: false, late: undefined, first: false, stopped: false, turn: undefined, broke: undefined, interrupted: false, message: '', reply: '', line: Promise.resolve(), ...kept });
+const state = Object.assign(kept, { up: 0, reports: 0, reported: Promise.resolve(), placed: false, prompted: false, waiting: false, overdue: new Set(), unfinished: false, late: undefined, first: false, stopped: false, turn: undefined, broke: undefined, interrupted: false, message: '', reply: '', line: Promise.resolve(), ...kept });
 
 export default {
   id: 'cubefarm.office',
   async setup(ctx) {
-    const { sessionID, notifyUrl, agent, model, prompt } = ctx.options ?? {};
+    const { sessionID, notifyUrl, agent, helper, kind, permissions, flags, model, prompt } = ctx.options ?? {};
     if (!sessionID || !notifyUrl) return;
     const send = async (body) => {
       try {
@@ -852,8 +881,45 @@ export default {
         return {};
       }
     };
+    // Every session here is the office's: a subagent has one of its own. Calls ask at once, not in line with what is
+    // told: OpenCode runs those of a step side by side.
+    if (kind) {
+      await ctx.tool.hook('execute.before', async ({ tool: called, info: told, input, sessionID: caller }) => {
+        const tool = String(told?.id ?? called).replaceAll('.', '_');
+        // Nothing is told of a tool that is only offered to scripts, when the model calls it by name. It runs all the same.
+        const info = told ?? (await ctx.tool.list().catch(() => [])).find(({ id }) => id === tool);
+        const shell = /\bCommands run on Windows using (\S+)\.(?:\s|$)/.exec(info?.description)?.[1]; // it is said nowhere else
+        const server = info?.options?.namespace;
+        const answer = await send({
+          hook_event_name: 'PreToolUse', tool_name: tool, tool_input: input ?? {}, cwd: ctx.location.directory, shell,
+          ...(server && { mcp: { server, tool: info.name } }),
+          ...(!info && { unknown: true }),
+          ...(caller !== sessionID && { agent_id: caller }),
+        });
+        const verdict = answer.hookSpecificOutput;
+        if (verdict?.permissionDecision === 'allow') return;
+        if (verdict?.permissionDecisionReason) throw new Error(verdict.permissionDecisionReason);
+        const harmless = tool === 'shell' ? typeof input?.command === 'string' && !GUARDED.test(input.command) : READS.includes(tool);
+        if (kind === 'read-only' || kind === 'ceo' || !harmless) throw new Error(NO_ANSWER);
+      });
+      // Not in the config: whatever keeps this plugin from its work takes them along, and nobody else may do anything.
+      await ctx.agent.transform((agents) => {
+        agents.update(agent, (own) => Object.assign(own, { description: "The office's sessions", mode: 'primary', hidden: false, ...(model && { model }) }));
+        agents.update(helper, (own) => Object.assign(own, { description: 'Works on a part of the task by itself, beside you and others like it: answers a question that takes much reading, or carries out several steps.', mode: 'subagent', hidden: false }));
+      });
+    }
+
     // One after another: the office must not hear that a turn ended before it hears that it began.
     const tell = (body) => (state.line = state.line.then(() => send(body)));
+    // Whether this plugin is there, until the office has heard it: with no office for two minutes, the terminal keeper drops
+    // what it was told. Not again in line, where it would hold up a prompt, but after the report before it, which must
+    // not arrive last.
+    const report = (hook_event_name) => {
+      const mine = (state.reports += 1);
+      state.reported = state.reported.then(async () => {
+        for (let say = tell; state.reports === mine && !(await say({ hook_event_name })).heard; say = send) await new Promise((resolve) => setTimeout(resolve, 5000));
+      });
+    };
     const stop = new AbortController();
 
     // Not told at once: a message that waited may go on with the work, and when OpenCode is closing nobody stopped it.
@@ -874,6 +940,8 @@ export default {
       if (event.sessionID !== sessionID) return;
       if (!state.placed) {
         await ctx.session.switchAgent({ sessionID, agent });
+        // The session's own rules come after everybody's, a config that names this agent included. Its subagents get them too.
+        if (permissions) await ctx.session.update({ sessionID, permissions });
         if (model) await ctx.session.switchModel({ sessionID, model });
         state.placed = true;
       }
@@ -895,6 +963,10 @@ export default {
       // An opencode that the command runs would take the office's config, this plugin and its prompt for its own.
       delete event.env.OPENCODE_CONFIG_CONTENT;
       delete event.env.OPENCODE_CLI_CONFIG_CONTENT;
+      // And it has to read the repository's, which the agent may be working on.
+      delete event.env.OPENCODE_CONFIG_PROJECT_DISABLE;
+      delete event.env.OPENCODE_FLAGS;
+      if (flags) event.env.OPENCODE_FLAGS = flags;
     });
     // The result of one that still runs names its shell.
     await ctx.tool.hook('execute.after', (event) => {
@@ -990,13 +1062,18 @@ export default {
         tell({ hook_event_name: /^Session[. ]?not ?found/i.test(reason) ? 'SessionLost' : 'TurnError', error: reason });
       });
     }
+    state.up += 1;
+    report('Ready');
     return () => {
       stop.abort();
       clearTimeout(ending);
+      // One of several, maybe: each folder that OpenCode has open sets it up, and /reload does before it lets the old one go.
+      state.up -= 1;
+      if (!state.up) report('Gone');
     };
   },
 };
-`;
+`}`;
 
 /** The plugin as the folder OpenCode wants. A file that is written again, even the same, sets it up anew in every CLI at work. */
 export const OPENCODE_PLUGIN_FILES = {

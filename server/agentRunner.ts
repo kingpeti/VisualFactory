@@ -202,14 +202,19 @@ export function describeTool(cwd: string, name: string, input: Record<string, un
   switch (name) {
     case 'Bash':
     case 'PowerShell':
+    case 'shell': // OpenCode's, as are write and edit
       return `$ ${clip(tidyPaths(cwd, String(input.command ?? '')).split('\n')[0], 220)}`;
     case 'Read':
       return `Read ${rel(cwd, input.file_path)}`;
     case 'Write':
       return `Write ${rel(cwd, input.file_path)}`;
+    case 'write':
+      return `Write ${rel(cwd, input.path)}`;
     case 'Edit':
     case 'MultiEdit':
       return `Edit ${rel(cwd, input.file_path)}`;
+    case 'edit':
+      return `Edit ${rel(cwd, input.path)}`;
     case 'Glob':
       return `Glob ${input.pattern}`;
     case 'Grep':

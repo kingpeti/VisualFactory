@@ -9,10 +9,12 @@ import { checkToolCalls, contains, normalizePath, outsideShape, sessionRules, ty
 import { versionAtLeast } from './versions.ts';
 
 // The office rules (officeRules.ts) in a CLI's own terms: its tool calls as ToolCalls, the verdict as its hook's answer,
-// and static rules in its settings as a backstop. Claude Code and Codex so far: OpenCode still gets every call approved.
+// and static rules in its settings as a backstop.
 
 /** The office's MCP server in OpenCode, whose tools are `<server>_<tool>`: a name that none of the manager's own servers has. */
 export const OPENCODE_OFFICE = 'cubefarm';
+/** The one kind of subagent an OpenCode session has: the plugin's, as the agent of the session itself. */
+export const OPENCODE_HELPER = 'cubefarm-helper';
 
 /** What a CLI calls one of the CEO's office tools. */
 export const officeToolName = (cli: AgentCli, tool: string): string => (cli === 'opencode' ? `${OPENCODE_OFFICE}_${tool}` : `mcp__office__${tool}`);
@@ -25,10 +27,23 @@ interface OpenCodePermission {
 }
 
 /**
- * OpenCode's permission rules for the agents. `--auto` approves what isn't denied; a question would wait for somebody
- * to answer it. The office's own rules don't reach OpenCode yet.
+ * OpenCode's tools that read or act on other sessions (the manager's own are in the same list) or take one to another folder.
+ * They ask nobody.
  */
-export const opencodePermissions = (): OpenCodePermission[] => [{ action: 'question', resource: '*', effect: 'deny' }];
+const OPENCODE_AWAY = ['session_search', 'session_read', 'session_create', 'session_prompt', 'session_move', 'session_rename', 'session_interrupt', 'worktree_create', 'worktree_remove'].map((name) => `opencode_${name}`);
+
+/**
+ * OpenCode's permission rules for the agents: what is denied here isn't offered to the model. `--auto` approves the
+ * rest, a question would wait for somebody to answer it, and the plugin asks the office about every call (toolGuard).
+ * None for the shell: with one, OpenCode refuses each line its scanner can't read, in PowerShell every one with an em
+ * dash in it. Code Mode's scripts can send and write by themselves, which no hook sees; agents have a shell for that.
+ * No subagent that others have too: the manager's own OpenCode goes on with one it knows when it starts (its database is
+ * the same), and so does this one without the plugin. Neither asks the office.
+ */
+export const opencodePermissions = (kind: RulesKind): OpenCodePermission[] => [
+  ...['question', 'subagent', ...OPENCODE_AWAY, ...(kind === 'read-only' ? ['edit', 'execute', 'generate_image', 'generate_video'] : [])].map((action): OpenCodePermission => ({ action, resource: '*', effect: 'deny' })),
+  { action: 'subagent', resource: OPENCODE_HELPER, effect: 'allow' },
+];
 
 /**
  * And for the CEO: the office's tools. All else is denied unnamed, for OpenCode has many ways to act (edits,
@@ -67,9 +82,72 @@ export function claudeToolCalls(toolName: string, input: Record<string, unknown>
 
 /** An MCP server's tool, or one the rules don't know. A server's name can hold `__` itself: every reading of the name is checked. */
 function serverToolCalls(toolName: string): ToolCall[] {
-  const names = toolName.startsWith('mcp__') ? toolName.slice('mcp__'.length).split('__') : [];
-  if (names.length > 1) return names.slice(1).map((_name, index) => ({ kind: 'mcp', server: names.slice(0, index + 1).join('__'), tool: names.slice(index + 1).join('__') }));
-  return [{ kind: 'other', name: toolName }];
+  const calls = toolName.startsWith('mcp__') ? readings(toolName.slice('mcp__'.length), '__') : [];
+  return calls.length ? calls : [{ kind: 'other', name: toolName }];
+}
+
+function readings(name: string, separator: string): ToolCall[] {
+  const parts = name.split(separator);
+  return parts.slice(1).map((_part, index) => ({ kind: 'mcp', server: parts.slice(0, index + 1).join(separator), tool: parts.slice(index + 1).join(separator) }));
+}
+
+/**
+ * The files OpenCode's patch may name. It is less strict about blanks than Codex, so a line of a file that looks like one
+ * counts. A name goes on to the \n, over what else JavaScript takes for the end of a line.
+ */
+const OPENCODE_PATCH_FILE = /^[^\S\r\n\u2028\u2029]*\*\*\* (?:(?:Add|Update|Delete) File|Move to):([^\n]*)/gm;
+
+/** What OpenCode's plugin says about a call besides its name and input. */
+interface OpenCodeCall {
+  /** The folder a relative path is from. */
+  cwd: string;
+  /** The program that runs a command, where Windows leaves a choice. */
+  shell?: string;
+  /** An MCP server's tool: OpenCode's name for it, `<server>_<tool>`, doesn't say where one ends. */
+  mcp?: { server: string; tool: string };
+  /** OpenCode didn't say what this tool is. */
+  unknown?: boolean;
+}
+
+function openCodeShell(program: string | undefined, platform: NodeJS.Platform): 'bash' | 'powershell' | 'windows' {
+  if (platform !== 'win32' || /^(?:ba|z|da|k)?sh$/i.test(program ?? '')) return 'bash';
+  return /^(?:pwsh|powershell)$/i.test(program ?? '') ? 'powershell' : 'windows';
+}
+
+/** One OpenCode tool call for checkToolCalls. */
+export function openCodeToolCalls(tool: string, input: Record<string, unknown>, { cwd, shell, mcp, unknown }: OpenCodeCall, platform: NodeJS.Platform): ToolCall[] {
+  const text = (key: string): string => (typeof input[key] === 'string' ? input[key] : '');
+  // OpenCode reads `~` as the home folder, which the rules refuse as it is. Off Windows `..` stays, for `written` to judge.
+  const paths = platform === 'win32' ? path.win32 : path.posix;
+  const target = (file: string): string => {
+    if (!file || file.startsWith('~') || paths.isAbsolute(file)) return file;
+    return platform === 'win32' ? paths.resolve(cwd, file) : `${cwd}/${file}`;
+  };
+  const write = (file: string): ToolCall => ({ kind: 'write', path: target(file) });
+  if (OPENCODE_AWAY.includes(tool)) return [{ kind: 'away', name: tool }];
+  switch (tool) {
+    case 'shell':
+      return [{ kind: 'shell', shell: openCodeShell(shell, platform), command: text('command') }];
+    case 'edit':
+    case 'write':
+      return [write(text('path'))];
+    case 'generate_image':
+    case 'generate_video': {
+      if (input.path === undefined || input.path === '') return [{ kind: 'other', name: tool }]; // into its own temp folder
+      // The files get an extension or a number of their own: those of `.` land beside the folder.
+      const { dir, name } = paths.parse(normalizePath(target(text('path')), platform));
+      return [write(text('path')), write(paths.join(dir, `${name}.png`))];
+    }
+    case 'patch': {
+      const files = [...text('patchText').matchAll(OPENCODE_PATCH_FILE)].map(([, file]) => file.trim());
+      return (files.length ? files : ['']).map(write);
+    }
+  }
+  if (mcp) {
+    const server = mcp.server === 'office' ? 'your office' : mcp.server; // the manager's own, by the name the rules know the office's by
+    return [{ kind: 'mcp', server: server === OPENCODE_OFFICE ? 'office' : server, tool: mcp.tool }];
+  }
+  return [{ kind: 'other', name: tool }, ...(unknown ? readings(tool, '_') : [])];
 }
 
 /** A line of a Codex patch that names a file to add, change, delete or move to. */
@@ -307,6 +385,12 @@ export function codexRulesLine(kind: RulesKind, version: string | null): LogEntr
   return { kind: 'system', text: `🛡 Office rules (Codex ${version}): every tool call is checked, and refused when the check fails.${sandbox}` };
 }
 
+/** The line that says how the office checks an OpenCode session, and what that costs a repository with a setup of its own. */
+export function openCodeRulesLine(kind: RulesKind): LogEntry {
+  const rest = kind === 'ceo' ? "It has the office's tools and no others." : "The repository's own OpenCode setup (plugins, agents, commands, MCP servers, permission rules, `instructions`) stays off. Its AGENTS.md or CLAUDE.md and its skills are read.";
+  return { kind: 'system', text: `🛡 Office rules (OpenCode): every tool call is checked, and refused when the check fails. ${rest}` };
+}
+
 // ---------- settings and hooks ----------
 
 /**
@@ -341,12 +425,6 @@ export function claudeAddDirs(additionalDirectories: readonly string[], rules: O
 
 // ---------- answering a call ----------
 
-/**
- * Whether the office checks a session's every tool call: Claude Code and Codex on this computer so far. OpenCode doesn't
- * ask, and a Box's hook approves every call by itself.
- */
-export const isEnforced = (cli: AgentCli, inBox: boolean): boolean => cli !== 'opencode' && !inBox;
-
 /** PreToolUse's answer to a call the rules allow: nobody may be watching to answer a permission question. Codex's hook program makes it the {} Codex wants. */
 export const CLAUDE_ALLOW = Object.freeze({
   hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', permissionDecisionReason: 'Approved by cubefarm' },
@@ -363,7 +441,16 @@ const guardBody = z.object({
   tool_name: z.string().min(1),
   tool_input: z.record(z.string(), z.unknown()),
   cwd: z.string().min(1).optional(),
+  // OpenCode's plugin
+  shell: z.string().optional(),
+  mcp: z.object({ server: z.string(), tool: z.string() }).optional(),
+  unknown: z.boolean().optional(),
 });
+
+function toolCalls(cli: AgentCli, rules: OfficeRules, { tool_name: tool, tool_input: input, cwd = rules.workDir, ...said }: z.infer<typeof guardBody>, platform: NodeJS.Platform): ToolCall[] {
+  if (cli === 'claude') return claudeToolCalls(tool, input);
+  return cli === 'codex' ? codexToolCalls(tool, input, cwd, platform) : openCodeToolCalls(tool, input, { cwd, ...said }, platform);
+}
 
 /** The answer to a guard event's hook, and the denial to show when the rules refuse the call. */
 export function toolGuard(cli: AgentCli, rules: OfficeRules, body: unknown, platform: NodeJS.Platform = process.platform): { answer: GuardAnswer; denied: Denial | null } {
@@ -373,8 +460,7 @@ export function toolGuard(cli: AgentCli, rules: OfficeRules, body: unknown, plat
     const denied: Denial = { allow: false, rule: 'unreadable', reason: "Office rule: the office couldn't read this tool call. Try it again, or do the step another way." };
     return { answer: denyAnswer(event, denied.reason), denied };
   }
-  const { tool_name: tool, tool_input: input, cwd } = call.data;
-  const verdict = judge(rules, cli === 'codex' ? codexToolCalls(tool, input, cwd ?? rules.workDir, platform) : claudeToolCalls(tool, input), platform);
+  const verdict = judge(rules, toolCalls(cli, rules, call.data, platform), platform);
   if (!verdict.allow) return { answer: denyAnswer(event, verdict.reason), denied: verdict };
   return { answer: event === 'PreToolUse' ? CLAUDE_ALLOW : {}, denied: null };
 }

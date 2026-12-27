@@ -6,11 +6,10 @@ import type { Backend } from './backend.ts';
 import type { PreviewBackend } from './previewRunner.ts';
 import { describeOfficeTool, type LogEntry, type SessionCallbacks, type SessionHandle, type SessionOptions } from './agentRunner.ts';
 import { readsThroughOffice } from './ceo.ts';
-import { codexRulesLine, isEnforced, sessionRulesOf } from './cliRules.ts';
+import { codexRulesLine, openCodeRulesLine, sessionRulesOf } from './cliRules.ts';
 import { cliLabel, CLIS } from './clis.ts';
-import { guardMessage } from './gitGuard.ts';
 import { checkToolCalls, denialLine, type OfficeRules } from './officeRules.ts';
-import { type AgentCli, FLOOR_SEATS, type GhRepoSummary, type IssueInfo, type PullInfo } from '../shared/types.ts';
+import { FLOOR_SEATS, type GhRepoSummary, type IssueInfo, type PullInfo } from '../shared/types.ts';
 import type { LocalFolder } from './workspace.ts';
 import { HOME_DIR, type DemoScale } from './config.ts';
 import { DAY_MS, emptyHistory, HOUR_MS, prune, startOfDay, type OpsHistory } from './metrics.ts';
@@ -203,18 +202,17 @@ function screenshotSvg(title: string, url: string, hue: number) {
 type Step = LogEntry[] | (() => void);
 
 /**
- * On every third issue an agent on this computer first tries to push to the default branch. Where the office checks
- * the calls (isEnforced) its rules refuse it; for OpenCode the call runs and git's own guard refuses (gitGuard.ts).
+ * On every third issue an agent on this computer, where the office checks the calls, first tries to push to the default
+ * branch, and the rules refuse it.
  */
-export function demoDeniedPush(rules: OfficeRules, issueNumber: number, cli: AgentCli, inBox: boolean): LogEntry[][] {
+export function demoDeniedPush(rules: OfficeRules, issueNumber: number, inBox: boolean): LogEntry[][] {
   if (inBox || issueNumber % 3 !== 0) return [];
   const branch = rules.defaultBranch || 'main';
   const command = `git push origin ${branch}`;
   const verdict = checkToolCalls(rules, [{ kind: 'shell', shell: 'bash', command }]);
   if (verdict.allow) return [];
-  const refusal = isEnforced(cli, inBox) ? denialLine(verdict.reason) : `  ⎿ ${guardMessage('default-branch', { branch })}`;
   return [
-    [{ kind: 'tool', tool: 'Bash', text: `⏺ $ ${command}` }, { kind: 'error', text: refusal }],
+    [{ kind: 'tool', tool: 'Bash', text: `⏺ $ ${command}` }, { kind: 'error', text: denialLine(verdict.reason) }],
     [{ kind: 'text', text: '● Right: my own branch, then a pull request.' }],
   ];
 }
@@ -254,7 +252,7 @@ function issueScript(opts: SessionOptions, cb: SessionCallbacks, issueNumber: nu
     [{ kind: 'text', text: '● Looks right in the browser. A production build, then the PR.' }],
     [{ kind: 'tool', tool: 'Bash', text: '⏺ $ npm run build' }, { kind: 'result', text: '  ⎿ ✓ built in 1.62s' }],
     [{ kind: 'tool', tool: 'Bash', text: `⏺ $ git commit -am "feat: ${issueTitle.toLowerCase()}"` }, { kind: 'result', text: `  ⎿ [${branch} 3f2a91c] feat: ${issueTitle.toLowerCase()}` }],
-    ...demoDeniedPush(sessionRulesOf(opts), issueNumber, opts.cli ?? 'claude', !!opts.box),
+    ...demoDeniedPush(sessionRulesOf(opts), issueNumber, !!opts.box),
     [{ kind: 'tool', tool: 'Bash', text: '⏺ $ git push -u origin HEAD' }, { kind: 'result', text: '  ⎿ branch set up to track origin' }],
     [{ kind: 'tool', tool: 'Bash', text: `⏺ $ gh pr create --title "${issueTitle}" --body "Closes #${issueNumber}"` }],
   ];
@@ -534,7 +532,9 @@ function inTerminal(opts: SessionOptions, cb: SessionCallbacks, start: (cb: Sess
       '',
     ].join('\r\n'),
   );
-  if (opts.cli === 'codex' && isEnforced(opts.cli, !!opts.box)) cb.log([codexRulesLine(sessionRulesOf(opts).kind, 'demo')]);
+  const { kind } = sessionRulesOf(opts);
+  if (opts.cli === 'codex' && !opts.box) cb.log([codexRulesLine(kind, 'demo')]);
+  if (opts.cli === 'opencode') cb.log([openCodeRulesLine(kind)]);
   let handle: SessionHandle | null = null;
   let line = '';
   term.bind({

@@ -28,9 +28,11 @@ export type ToolCall =
   | { kind: 'shell'; shell: 'bash' | 'powershell' | 'windows'; command: string }
   | { kind: 'write'; path: string }
   | { kind: 'mcp'; server: string; tool: string }
+  /** Reaches another session, or takes this one off its desk. */
+  | { kind: 'away'; name: string }
   | { kind: 'other'; name: string };
 
-export type RuleId = 'R1' | 'R2' | 'R3' | 'R4' | 'R5' | 'R6' | 'tester' | 'read-only' | 'ceo' | 'write' | 'unreadable';
+export type RuleId = 'R1' | 'R2' | 'R3' | 'R4' | 'R5' | 'R6' | 'tester' | 'read-only' | 'ceo' | 'write' | 'away' | 'unreadable';
 
 export type Verdict = { allow: true } | { allow: false; reason: string; rule: RuleId };
 
@@ -310,6 +312,8 @@ function checkCall(rules: OfficeRules, call: ToolCall, platform: NodeJS.Platform
       return checkWrite(rules, call.path, platform);
     case 'mcp':
       return checkMcp(rules, call.server, call.tool);
+    case 'away':
+      return denial('away', `${call.name} reaches other sessions or leaves your desk. Go on in this session, in ${rules.workDir}, instead.`);
     case 'other':
       return ALLOW;
   }
@@ -483,7 +487,7 @@ function unreadableLine(kind: RulesKind, line: string): Verdict {
   }
   const match = GUARDED_COMMAND.exec(line);
   if (!match) return ALLOW;
-  return denial(rule, `this command line can't be read safely and it mentions "${match[0]}". Run that step as a plain command, without eval, nested substitutions, cmd's %VARIABLES% or a computed command name, instead.`);
+  return denial(rule, `this command line can't be read safely and it mentions "${match[0]}". Run that step as a plain command, without eval, nested substitutions, cmd's %VARIABLES%, a computed command name or, in PowerShell, typographic quotes (write ' and "), instead.`);
 }
 
 function checkCommand(rules: OfficeRules, command: ShellCommand): Verdict {

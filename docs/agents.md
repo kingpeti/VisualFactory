@@ -86,7 +86,7 @@ Other machines elsewhere (roadmap step 3) will get their own config folders (`CL
 
 ## Office rules
 
-What an agent may do follows from its task, not from who it is. Before each tool call of a Claude Code or Codex agent on this computer runs, the office checks it against the rules of the session's kind:
+What an agent may do follows from its task, not from who it is. Before each tool call of an agent on this computer runs, whichever coding agent it is, the office checks it against the rules of the session's kind:
 
 | Kind | Sessions | May not |
 |------|----------|---------|
@@ -95,7 +95,7 @@ What an agent may do follows from its task, not from who it is. Before each tool
 | read-only | none yet | run anything but reading commands, write files |
 | ceo | the CEO | use a shell, write files (its notes go through `save_notes`) |
 
-A refused call shows as `⛔ Office rule: ...` in the agent's log (in a real terminal, the coding agent shows the same reason in its own words), with what to do instead, and the agent carries on. The rules also hold for what the agent does when you type at its prompt, but not for a command you run there yourself with `!`. A CLI that was already running when the office got these rules can't take them all on, so the office closes it when it starts: work it was doing goes on in a fresh CLI, as after any cut-off (a PR under test goes back in line), and so does the conversation when you send a message. A Codex at work from before the office checked its calls finishes its turn first, unchecked. See the [safety model](how-it-works.md#safety-model) for what isn't covered.
+A refused call shows as `⛔ Office rule: ...` in the agent's log (in a real terminal, the coding agent shows the same reason in its own words), with what to do instead, and the agent carries on. The rules also hold for what the agent does when you type at its prompt, but not for a command you run there yourself with `!`. A CLI that was already running when the office got these rules can't take them all on, so the office closes it when it starts: work it was doing goes on in a fresh CLI, as after any cut-off (a PR under test goes back in line), and so does the conversation when you send a message. A Codex or OpenCode at work from before the office checked its calls finishes its turn first, unchecked. An older version of the office checks only what it knew then, so stop your agents before you go back to one: those still at work would go on by its rules. See the [safety model](how-it-works.md#safety-model) for what isn't covered.
 
 ## Roadmap
 

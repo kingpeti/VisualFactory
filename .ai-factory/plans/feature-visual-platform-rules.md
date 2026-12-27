@@ -2200,7 +2200,7 @@ PR: `feat(clis): enforce office rules on OpenCode 2 agents`. Closes #22. Branch 
 Depends on PR 16, 17.
 Manager gate: a real OpenCode check on Windows after `npm install -g @opencode/cli` (floor 2.4.4, D14), see Task 95.
 
-- [ ] Task 92: OpenCode rules from the shared policy (pure). (depends on PR 16, PR 17) (#22)
+- [x] Task 92 (built another way: see "As built" below): OpenCode rules from the shared policy (pure). (depends on PR 16, PR 17) (#22)
   Files: `server/cliRules.ts` (edit), `server/cliRules.test.ts` (edit).
   Reuse PR 11's `staticShellDenials(rules): string[]` (plain globs, e.g. `git push * <default>`). Replace PR 16/17's
   `opencodePermissions(role)` with `opencodeRuleConfig(rules, platform: NodeJS.Platform): OpenCodeRule[]`, ordered for
@@ -2230,7 +2230,7 @@ Manager gate: a real OpenCode check on Windows after `npm install -g @opencode/c
   row's allow and rule.
   Logging: none (pure).
 
-- [ ] Task 93: Rules in OpenCode's launch config and plugin. (depends on 92) (#22)
+- [x] Task 93 (built another way: see "As built" below): Rules in OpenCode's launch config and plugin. (depends on 92) (#22)
   Files: `server/clis.ts` (edit), `server/clis.test.ts` (edit), `server/opencodePlugin.test.ts` (edit).
   launchArgs 'opencode': `opencodeRuleConfig(ctx.rules, process.platform)` (OpenCode never runs in a Box, cliRunner.ts:808-811)
   goes into top-level `permissions` (pushed to every agent, subagents too) and `agents.cubefarm.permissions` (appended
@@ -2250,7 +2250,7 @@ Manager gate: a real OpenCode check on Windows after `npm install -g @opencode/c
   child's call is checked; session.update gets `{ sessionID, permissions }` and its rejection is swallowed.
   Logging: none (the plugin runs inside OpenCode).
 
-- [ ] Task 94: OpenCode decisions in cliRunner, demo parity and the probe. (depends on 93) (#22)
+- [x] Task 94: OpenCode decisions in cliRunner, demo parity and the probe. (depends on 93) (#22)
   Files: `server/cliRunner.ts`, `server/cliRunner.test.ts`, `server/demo.ts`, `server/demo.test.ts`,
   `scripts/rules-probe.ts`, `README.md`, `docs/how-it-works.md`, `CLAUDE.md`, `docs/agents.md` (edit).
   PreToolUse (:655-667) and idleHook (:444-447, live.rules): `cli === 'opencode'` goes through
@@ -2277,7 +2277,7 @@ Manager gate: a real OpenCode check on Windows after `npm install -g @opencode/c
   sees the reason and carries on, never `policies`, and that scanner-opaque commands now fail; CLAUDE.md cliRunner and
   cliRules.ts entries; docs/agents.md one OpenCode line.
 
-- [ ] Task 95: Verify and open the PR. (depends on 92-94)
+- [x] Task 95: Verify and open the PR. (depends on 92-94)
   Gates: `npm run typecheck`; `npx vitest run server/cliRules.test.ts server/clis.test.ts
   server/opencodePlugin.test.ts server/cliRunner.test.ts server/demo.test.ts`; full `npm test`; `npm run build` (no
   package change).
@@ -2300,3 +2300,33 @@ Manager gate: a real OpenCode check on Windows after `npm install -g @opencode/c
   "OpenCode: forward steps and cost, switch the model on resume" issue that OpenCode permission denials belong there too
   (any other follow-up uses `gh issue create -R kingpeti/VisualFactory --label swarm:skip`). No AI attribution (D37).
   Tick this phase's boxes.
+
+As built (2026-12-26), where it differs from the tasks above (measured on OpenCode 2.4.4 and 2.6.7, on Windows):
+- The check is the plugin's `ctx.tool.hook('execute.before')`, not `permission.hook('evaluate')`: it sees every tool call
+  with its whole input, by name, by a script (Code Mode) and by a subagent alike, and an error thrown there refuses just
+  that call with the office's words. A permission request carries only what OpenCode made of the call, and some tools ask
+  for none. So the office judges the same `ToolCall`s as for the other two CLIs (`openCodeToolCalls`, `toolGuard`).
+- No static shell denials: with any `shell` deny rule OpenCode refuses each line its scanner can't read, in PowerShell
+  every one with an em dash in it. No `edit` or MCP patterns either: the office's answer covers them. The rules left
+  (`opencodePermissions`) take away tools: questions, other sessions and worktrees, every subagent but the office's, and
+  for a read-only session edits, scripts, images and videos. They are the session's own (`session.update`), which come after everybody's,
+  and its subagents inherit them.
+- A repository's own OpenCode setup is off (`OPENCODE_CONFIG_PROJECT_DISABLE`). A `plugin.use` policy or a plugin with the
+  office's id in it drops the office's plugin without a word, in the middle of a turn too, and nothing the office sets
+  outranks that. The cost: a repository's plugins, agents, commands, MCP servers, permission rules and `instructions`
+  files don't count for OpenCode agents. Its
+  AGENTS.md (or CLAUDE.md) and its skills are passed on by the office. The switch also takes an `opencode.json` or
+  `.opencode` in a folder above the checkout, the home folder's included; `~/.config/opencode` still loads.
+- Fail closed: the plugin brings the agent the sessions run as and the one kind of subagent they may start
+  (`cubefarm-helper`), and OpenCode's `build` may do nothing. Without the plugin nothing runs, the office stops the
+  session and says why, also when the plugin goes in the middle of a turn (`Gone`). Subagents that others have too
+  (`general`, the manager's own) would go on without it: when the manager's OpenCode service starts, it takes over the
+  work of every agent it knows, in the same database, with none of the rules. When the office doesn't answer, reading and commands the rules
+  have nothing to say about go on for agents (as Codex's hook does), and nothing for a read-only session or the CEO.
+- A new rule, `away`, for OpenCode's tools that read or act on other sessions or take one out of its folder: refused for
+  every kind of session. On Claude Code and Codex, flags switch such tools off.
+- A kept OpenCode is recognised by the mark that Codex has (`CHECKED` in `launchMark`), not by `rulesAdapter`: one from
+  before this finishes its turn, takes no new message, and is closed.
+- The probe is `scripts/opencode-rules.ts`, next to `scripts/codex-rules.ts`, against a stand-in model: no login needed.
+- Open: a command that runs `opencode` itself reaches the manager's shared server; `!` lines and slash commands' own shell
+  lines aren't tool calls; OpenCode's screen loads a repository's plugin that has a `tui` entry. Steps are #112's.
