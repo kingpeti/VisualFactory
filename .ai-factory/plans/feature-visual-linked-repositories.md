@@ -282,7 +282,7 @@ covers install and build only): the office stops with the message, and the state
   init: the `try {` line becomes `const cleanUp = (loaded: Partial<Persisted>) => {` and `} catch { // first run }`
   becomes `};`. The clean-up between them keeps its text and indentation, so upstream merges stay clean. Then
   `const fresh = structuredClone(this.state)` and `loadStateFile(STATE_FILE, take)`, where `take` first puts back
-  `structuredClone(fresh)` and `messageSeq = 1`, so a half done first try leaves nothing behind, and calls `cleanUp`.
+  `structuredClone(fresh)` and `messageSeq = 1`, so a half-done first try leaves nothing behind, and calls `cleanUp`.
   `from: 'copy'`: `console.warn` and `postMessage('office', ...)`: "The office's saved state was damaged (<problem>), so
   it started from the copy made at its last start (<date>). People, floors, settings and results from after that are
   missing. Open work starts over from the queue. Pull requests that had passed QA are tested again. The CEO's chats,
@@ -293,9 +293,11 @@ covers install and build only): the office stops with the message, and the state
   the terminal keeper and the Boxes before it gets to `reconcileRestart`. In this run:
   - Nothing is saved and no work is handed out until the old work is dropped: `writeState` and `schedule` return at once
     while `this.recovering` is true. `reconcileRestart` only marks who was at work as stopped; `finishRestart` puts
-    their work back in line, after the floors' first sync. So `init` ends the recovery after `finishRestart` and the
-    `orphanedQa` line below it, and awaits `writeState()` there (one that fails is a warning, as at any save). An office
-    that stops before leaves the damaged file, so its next start takes the copy again, by the same rules.
+    their work back in line, after the floors' first sync. So after `finishRestart` and the `orphanedQa` line below it
+    `init` awaits the first save (`writeState(true)`, which writes during the recovery too), and only then turns
+    `recovering` off. A save that fails is a `StateFileError`: the office stops, as work handed out now would be done
+    again after the next start. An office that stops before that save leaves the damaged file, so its next start takes
+    the copy again, by the same rules.
   - Nobody resumes. `ReconcileAgent` gains `recovered: boolean`, and `reconcileRestart` passes `this.recovered`. With it
     `reconcileStep` gives open work 'reattach' if the copy has the agent at work and their CLI is followed, else
     'requeue', whatever the desk; today it says 'keep' for 'stopped' and 'error' with a desk and always for 'done'. A
@@ -326,17 +328,18 @@ covers install and build only): the office stops with the message, and the state
   Tests: with `savedOffice()` cut in half and no copy, `init()` rejects and the bytes are the same 2 s of fake time
   later (today: an empty office is saved); with a copy the snapshot has its floors, one phone message names both files,
   and `machines.remove` isn't called though `machines.list` has an unknown one; `agents: [null]` takes the same way; a
-  copy with a CEO chat job and a queued plan starts no CEO session; one with a stuck pull request whose triage is
-  queued runs that triage; a copy with a working agent (`demo: false`, saved
-  session, desk there) puts the issue back in line and resumes no session; a kept CLI on another or an unknown session
-  isn't followed, one on the copy's session is; from an undamaged file the same agent resumes and the job is taken up;
-  a second start is `from: 'state'` and sweeps; one after a stop in `reconcileRestart` (`issueState` never answers) or
-  in the first sync (`listPulls` never does) is `from: 'copy'` again, starts no CEO session and puts the issue back in
-  line; the file of the first save has the issue in line and its agent without a task; with `user()` slower than 2 s of
-  fake time the damaged bytes are still there after the phone message; a stopped, a failed and a done agent with a desk
-  are cleared (reconcile.test.ts: each status with and without `recovered` and a live CLI); a passed pull request with
-  green checks isn't merged before a new QA pass; an onboarding in the queue runs; the CLI in a Box nobody owns is
-  stopped and the Box stays; the overlapping saves test stays; a missing file starts the demo.
+  copy with a CEO chat job and a queued plan starts no CEO session; one with a stuck pull request whose triage is queued
+  runs that triage; a copy with a working agent (`demo: false`, saved session, desk there) puts the issue back in line
+  and resumes no session; a kept CLI on another or an unknown session isn't followed, one on the copy's session is; from
+  an undamaged file the same agent resumes and the job is taken up; a second start is `from: 'state'` and sweeps; one
+  after a stop in `reconcileRestart` (`issueState` never answers) or in the first sync (`listPulls` never does) is
+  `from: 'copy'` again, starts no CEO session and puts the issue back in line; the file of the first save has the issue
+  in line and its agent without a task; when that save fails, `init()` rejects, no session has started and the damaged
+  bytes are as they were; with `user()` slower than 2 s of fake time the damaged bytes are still there after the phone
+  message; a stopped, a failed and a done agent with a desk are cleared (reconcile.test.ts: each status with and without
+  `recovered` and a live CLI); a passed pull request with green checks isn't merged before a new QA pass; an onboarding
+  in the queue runs; the CLI in a Box nobody owns is stopped and the Box stays; the overlapping saves test stays; a
+  missing file starts the demo.
   Logging: the two `console.warn`s above. Paths, dates and sizes only.
 
 Docs: docs/how-it-works.md "Where things live": two lines after state.json, for `state.json.last-good` (the state the
@@ -763,26 +766,25 @@ something else than was shown).
 
 - [ ] Task 6b.1: The split: proposed by the CEO, filed after a tap. (depends on PR 6a) (#122)
   Files: `server/split.ts`, `split.test.ts`, `ceoSplit.test.ts` (new); `shared/types.ts`, `server/ceo.ts`, `swarm.ts`,
-  `agentRunner.ts` and their tests (edit). `IssueSplit { id: string; project: string; filingSince?: number; status:
-  'waiting' | 'filed' | 'declined' | 'replaced'; issues: { repoId; title; body; waitsFor: number[]; number?: number }[]
-  }` on `PhoneMessage.split?`, saved with the messages. Tool `propose_split`, offered only with projects
-  (`createOfficeTools(handlers, projects = false)`, `projectTools` beside #109's `issueTools`): `{ summary:
+  `agentRunner.ts` and their tests (edit). `IssueSplit { id: string; project: string; filingAfter?: Record<string,
+  number>; status: 'waiting' | 'filed' | 'declined' | 'replaced'; issues: { repoId; title; body; waitsFor: number[];
+  number?: number }[] }` on `PhoneMessage.split?`, saved with the messages. Tool `propose_split`, offered only with
+  projects (`createOfficeTools(handlers, projects = false)`, `projectTools` beside #109's `issueTools`): `{ summary:
   z.string().min(1).max(600), issues: z.array(z.object({ floor: z.number().int(), title: z.string().min(1).max(120),
   body: z.string().max(6000), waits_for: z.array(z.number().int().positive()).max(5).optional() })).min(1).max(12) }`;
   `waits_for` are places in the list, from 1. `ceoSystemPrompt({ projects?: boolean })` adds one rule when true: work on
   several floors of a project goes through propose_split and waits for the manager's File button, a yes in a message
   isn't one; one floor's work goes as usual.
-  `planSplit(input, floors, projects): IssueSplit` refuses floors outside one project, a place that isn't earlier (so
-  no cycle) and chains over two steps. `Swarm.proposeSplit` wants `ceoAsked` and posts the summary as the CEO's
-  message. An older waiting split on a floor of the same project becomes `replaced`. One that File has begun
-  (`filingSince` is set: being filed, or stopped halfway) refuses the new one, as part of it is on GitHub: the answer
-  tells the CEO that File on the phone goes on with it and Not now drops the rest. A floor that leaves the project
-  (taken out, disconnected, project removed) ends its waiting split as `replaced`, also while it is being filed.
-  `fileIssue` refuses a second repository of one project in the same request (noted before `createIssue`, for two calls
-  at once). The answer names propose_split and says that what this request has filed stays out of the split: an issue
-  that waits for it says `Depends on owner/repo#N` in its body. While a split waits it refuses every floor of it: `Your
-  split for Pixel Weather waits for the manager: only File on their phone files it.` So a "yes" in the chat can't file
-  it piece by piece.
+  `planSplit(input, floors, projects): IssueSplit` refuses floors outside one project, a place that isn't earlier (so no
+  cycle) and chains over two steps. `Swarm.proposeSplit` wants `ceoAsked` and posts the summary as the CEO's message. An
+  older waiting split on a floor of the same project becomes `replaced`. One that File has begun (`filingAfter` is set:
+  being filed, or stopped halfway) refuses the new one, as part of it is on GitHub: the answer tells the CEO that File
+  on the phone goes on with it and Not now drops the rest. A floor that leaves the project (taken out, disconnected,
+  project removed) ends its waiting split as `replaced`, also while it is being filed. `fileIssue` refuses a second
+  repository of one project in the same request (noted before `createIssue`, for two calls at once). The answer names
+  propose_split and says that what this request has filed stays out of the split: an issue that waits for it says
+  `Depends on owner/repo#N` in its body. While a split waits it refuses every floor of it: `Your split for Pixel Weather
+  waits for the manager: only File on their phone files it.` So a "yes" in the chat can't file it piece by piece.
   Tests: planSplit's refusals; a second repository in one request refused (today filed); with a waiting split the
   manager writes "yes, go ahead": `file_issue` is refused and `createIssue` never called; a new split replaces the old
   one, also after a rename, but not one that stopped halfway; a floor taken out ends it; without projects the tool list
@@ -798,19 +800,20 @@ something else than was shown).
   [...dependencyRefs(body), ...the numbers GitHub gave])`, each once: it replaces what a body says it waits for, so what
   the manager read there has to be passed on. `fileIssue`'s "Filed by" line follows, and a hidden `<!-- cubefarm split
   <id>/<place> -->` (`id` is made with randomUUID).
-  Before every `createIssue` the state is on disk: an awaited `writeState()`, first with `filingSince`, then with the
+  Before every `createIssue` the state is on disk: an awaited `writeState()`, first with `filingAfter`, then with the
   number just received, and once more after the last. A write that fails stops the filing like a failed `createIssue`
   (`save()` writes 1.5 s later and only warns), so at most one issue is on GitHub without its number. After every answer
   File looks at the status again: once the split isn't `waiting` (a floor left) it saves that number and files no more.
   Then its floors sync. A failure or a restart leaves it waiting with the numbers so far, and File goes on from there.
-  When File finds `filingSince` set, the next issue without a number may be on GitHub already, so
-  `Backend.findIssue(fullName, mark, since): Promise<number | null>` looks for its mark first: `gh api --paginate` over
-  `repos/<name>/issues?state=all&per_page=100&since=..`, with a `--jq` that leaves out pull requests (this list has them
-  too) and reads a null body as empty, open and closed (an agent may have finished it meanwhile), from an hour before
-  `filingSince` as this computer's clock may be fast, and no search, whose index lags. A failed look-up files nothing
-  and the split goes on waiting. Rejected: the same title and body, which can be somebody else's issue. 409 while
-  filing, once decided, or when a floor is gone. A decided split drops its bodies, and each change goes out as the same
-  `message` again.
+  `filingAfter` holds, for each repository of the split, the highest number of an issue or pull request its last sync
+  listed (0 without one): what File creates gets a higher one. When File finds it set, the next issue without a number
+  may be on GitHub already, so `Backend.findIssue(fullName, mark, after): Promise<number | null>` looks for its mark
+  first, open and closed (an agent may have finished it meanwhile): it reads
+  `repos/<name>/issues?state=all&sort=created&direction=desc&per_page=100` page by page until one reaches `after` or is
+  empty, leaves out pull requests (this list has them too) and reads a null body as empty. No time limit, as this
+  computer's clock may be wrong, and no search, whose index lags. A failed look-up files nothing and the split goes on
+  waiting. Rejected: the same title and body, which can be somebody else's issue. 409 while filing, once decided, or
+  when a floor is gone. A decided split drops its bodies, and each change goes out as the same `message` again.
   `latestMessages(messages, count): PhoneMessage[]` (shared/message.ts): the last `count`, and every older one whose
   split is `waiting`, by id. `postMessage` (200), `snapshot` (100) and the store's `message` case (200) use it: a
   waiting split is never trimmed and always in the snapshot. There is at most one per project, so the list stays small.
@@ -819,10 +822,11 @@ something else than was shown).
   number not saved, then found while open and once closed (the demo's `createIssue` notes each body for its `findIssue`,
   as closing an issue there deletes it): still two, and the second waits for it; the write before the second fails: one
   issue, and File goes on; a floor taken out while `createIssue` waits: its number is kept and nothing more is filed;
-  another issue with the same title and body isn't taken for it; `findIssue` rejects: nothing is filed; Not now files
-  nothing. 250 later messages, then a reload: the card is there and File works (today gone); once decided it is trimmed
-  like any other. A restart after File (a second Swarm in the same process on the saved file, where the fake GitHub
-  keeps its issues): the second issue still waits. Logging: as in 6b.1.
+  another issue with the same title and body isn't taken for it; `findIssue` rejects: nothing is filed; one found on the
+  second page, with a computer clock two hours fast; Not now files nothing. 250 later messages, then a reload: the card
+  is there and File works (today gone); once decided it is trimmed like any other. A restart after File (a second Swarm
+  in the same process on the saved file, where the fake GitHub keeps its issues): the second issue still waits. Logging:
+  as in 6b.1.
 
 - [ ] Task 6b.3: The split on the phone. (depends on 6b.2) (#122)
   Files: `client/src/ui/SplitCard.tsx` (new), `Phone.tsx`, `store.ts`, `store.test.ts`, `api.ts`, `styles.css` (edit).
