@@ -275,21 +275,22 @@ export class Cloud {
 
   /** POST /api/cloud/orphans: delete this office's Boxes whose agent is gone. */
   async deleteOrphans(remove: (machine: string) => Promise<boolean>): Promise<{ deleted: number }> {
-    if (!this.api) throw new HttpError(400, 'Save your Upstash Box API key first.');
+    const { api } = this; // the key may be taken out meanwhile
+    if (!api) throw new HttpError(400, 'Save your Upstash Box API key first.');
     let deleted = 0;
-    for (const box of await this.count()) if (await this.deleteOrphan(box, remove)) deleted++;
+    for (const box of await this.count()) if (await this.deleteOrphan(api, box, remove)) deleted++;
     await this.count().catch(() => undefined);
     return { deleted };
   }
 
   /** Whether it's an orphan is asked as its turn comes: saving the others takes a while, and its agent may be back by then. */
-  private async deleteOrphan(box: BoxInfo, remove: (machine: string) => Promise<boolean>): Promise<boolean> {
+  private async deleteOrphan(api: BoxApi, box: BoxInfo, remove: (machine: string) => Promise<boolean>): Promise<boolean> {
     const office = this.deps.office();
     const machine = machineOfBox(box, office);
     if (!box.labels.includes(`cf:${office}`) || this.deps.machines().has(machine ?? '')) return false;
     try {
       if (machine) return await remove(machine);
-      await this.api?.remove(box.id); // without a machine's label it has no desks of ours
+      await api.remove(box.id); // without a machine's label it has no desks of ours
       return true;
     } catch (err) {
       this.deps.log(`could not delete the orphan Box ${box.name}: ${(err as Error).message}`);

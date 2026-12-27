@@ -154,6 +154,18 @@ describe('Cloud', () => {
     expect(boxes.map((box) => box.id)).toEqual(['1', '3', '4']);
   });
 
+  it('deletes an orphan without a machine itself, as it has no desks, also when the key is taken out meanwhile', async () => {
+    const boxes: BoxInfo[] = [{ id: '1', name: 'odd', labels: ['cf:k3f9qa'], status: 'running' }];
+    const { cloud } = await setup(boxes);
+    await cloud.setKey('good-key');
+    const deleting = cloud.deleteOrphans(async () => {
+      throw new Error('it has no machine');
+    });
+    await cloud.setKey('');
+    expect(await deleting).toEqual({ deleted: 1 });
+    expect(boxes).toEqual([]);
+  });
+
   it('keeps an orphan whose agent came back while the ones before it were saved', async () => {
     const boxes: BoxInfo[] = ['aaaaaaaa', 'bbbbbbbb'].map((machine) => ({ id: machine, name: machine, labels: boxLabels('k3f9qa', machine), status: 'running' }));
     const { cloud, live } = await setup(boxes);
