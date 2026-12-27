@@ -21,6 +21,23 @@ with milestones M0-M7 and `Depends on #N` lines that a cubefarm office follows. 
 office should work on. The M0+M1 tasks are issues #1-#13, the M2 platform rules #14-#22, ADR-006 and ADR-008 #23 and
 #24, and the RFC backlog (`WF-001`..`WF-030`) plus the M5-M7 features #25-#61.
 
+## Baseline
+
+How an office behaves that uses none of the M2b features (projects, pauses per provider, approval of every merge).
+The tests came with #137 and describe the code of main at `79a9a43`, the commit before it. The functions are in
+`server/swarm.ts`, the tests in `server/`.
+
+| What | Functions | Tests |
+|------|-----------|-------|
+| Scheduling | `schedule`, `startPipelineWork`, `startIssueWork`, `readyIssues`, `issueTaken`, `slotsFull`, `pauseForLimit` | `schedule.test.ts`, `handOut.test.ts`, `officeLoop.test.ts` |
+| Building, QA, fixes and the CEO | `runTask`, `runQa`, `onQaFinished`, `onFixFinished`, `runCeoJob`, `companyStatus` | `officeLoop.test.ts`, `officeWords.test.ts`, `mergeRetest.test.ts`, `ceo.test.ts` |
+| Merging | `advanceMerges`, `advanceMerge`, `setHeld`, `sendBack`, `mergePull` | `mergeHolds.test.ts`, `mergeGate.test.ts`, `mergeRaces.test.ts`, `mergeRetest.test.ts` |
+| Restart | `init`, `recover`, `reconcileRestart` | `restartOffice.test.ts`, `restartRecovery.test.ts` |
+| Saved state | `init`, `writeState` | `savedState.test.ts` (its office is in `savedOffice.samples.ts`), `stateFile.test.ts` |
+
+A PR that changes pinned behaviour, an upstream sync included, edits the test in the same PR and says so in its
+description. "(until #n)" in a test's title names the issue whose PR is expected to change it.
+
 ## Import ledger
 
 One row per feature taken from another fork. Cherry-picks keep the source commit in their message (`-x`).
