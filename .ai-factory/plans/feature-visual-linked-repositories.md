@@ -44,7 +44,7 @@ M2b Linked repositories, limits and human merge of VisualFactory (GitHub milesto
 | PR | Issue | What the owner gets | Size (lines, estimate) |
 |---|---|---|---|
 | 1 | #25 | Nothing visible: today's behaviour is pinned | 560, tests only |
-| 2 | #118 | A damaged state file never empties the office | 420 (built: 1250, 820 of it tests) |
+| 2 | #118 | A damaged state file never empties the office | 420 (built: 1450, 980 of it tests) |
 | 3 | #119 | Agents can't merge or approve through the office's own address | 450 |
 | 4 | #120 | "I approve every merge", per floor or for all | 550 |
 | 5 | #121 | An issue waits for one in another repository | 480 |
@@ -258,8 +258,8 @@ covers install and build only): the office stops with the message, and the state
   `Promise<StateLoad>`. `take` is the caller's clean-up; it may throw and may be called twice.
   1. Read the file. `ENOENT` without a copy: `from: 'new'`. With a whole copy the file is gone by mistake (or the
      manager didn't know of the copy): `from: 'copy'`, as for a damaged one. An empty office would replace the copy at
-     its next start and remove everybody's machines. A damaged copy is set aside and a new office starts: the refusal in
-     6 tells the manager to move the state file away for that.
+     its next start and remove everybody's machines. File gone, copy damaged: the copy is set aside and a new office
+     starts, since the refusal in 6 (both damaged) tells the manager to move the state file away for that.
   2. `EBUSY`, `EPERM`, `EACCES`: try five times, 200 ms apart (virus scanners and backups on Windows). Still failing,
      or any other read error: `StateFileError`. The file may be whole, so it isn't set aside and the copy isn't used.
   3. Parse: a plain object whose `repos` and `agents` are arrays (every version since the first saved both). An empty
@@ -325,7 +325,8 @@ covers install and build only): the office stops with the message, and the state
     sync, which would merge a passed one. What became of the pull request after the copy (new commits, requested
     changes, a later round) is lost, so an old pass merges nothing and old findings send nobody out. `passedSha` stays,
     as after any re-test: the review starts there, and the manager's Merge takes no later commit unseen. What the
-    manager decided stays as it is (`fixReason: 'manager'`, a QA they stopped).
+    manager decided stays as it is (`fixReason: 'manager'`, a QA they stopped). `devSessionId` goes from
+    every record: the next fix starts a conversation of its own.
   - Auto-merge is turned off on every floor, and the message says so: it may have been off, or a path held, since the
     copy.
   - The CEO's saved conversation goes, or the next chat goes on with an old plan, and open team proposals are rejected
@@ -337,9 +338,11 @@ covers install and build only): the office stops with the message, and the state
     manager repairs the file, and `pruneQaShots` waits too. The next start sweeps as usual; unpushed work is saved to
     leftovers as today. In a Box whose agent the copy doesn't know the CLI would work on, on an issue somebody else gets
     now: before the recovery ends, `init` stops the CLIs there (`sweepStrays(machine, [])` for each of
-    `boxMachines.list()` that no agent has) and pauses the Box. Unpushed work is saved to leftovers (`saveWork`,
-    which wakes a paused Box) from the Boxes of people the copy knows, unless their CLI is followed: the next desk there
-    is reset without a look. It waits at most 30 s for that: the office opens only afterwards.
+    `boxMachines.list()` that no agent has) and pauses the Box. It waits at most 30 s for that: the office opens only
+    afterwards.
+  - The next desk in a cloud machine is a hard reset without a look. So every cloud agent of the copy gets `saveFirst`
+    (saved with the state): `prepare` first saves what their Box has on no GitHub branch to leftovers (`saveWork`), new
+    files up to 25 MB too, and sets up no desk while it can't.
   `from: 'new'`: as today, with a clean default state (the clean-up may have had a damaged copy).
   writeStateFile: `writeAtomic(STATE_FILE, JSON.stringify(this.state, null, 2), true)` instead of its own temp and
   rename; the path is the same, and a locked file is now tried again.
@@ -367,10 +370,9 @@ covers install and build only): the office stops with the message, and the state
   Logging: the two `console.warn`s above. Paths, dates and sizes only.
 
 Docs: docs/how-it-works.md "Where things live": two lines after state.json, for `state.json.last-good` (the state the
-office last started from, renewed at every start) and `state.json.damaged-<time>` (kept when a file couldn't be
-loaded; yours to delete), and two sentences: after a start from the copy open work starts
-over and the CEO's chats, plans and reviews are dropped;
-a state the office can't read and has no copy of stops the start. CLAUDE.md code map: one line for `stateFile.ts`.
+office last started from, renewed at the end of every start that had one to load) with a list of what starts over, and
+`state.json.damaged-<time>` / `state.json.last-good.damaged-<time>` (kept when it couldn't be loaded; yours to delete).
+A state the office can't read and has no copy of stops the start. CLAUDE.md code map: one line for `stateFile.ts`.
 Gate: a demo with its own SWARM_HOME and port. Start, stop, look at `demo-state.json.last-good`; cut the state file in
 half and start: same floors and team, the phone message, a `.damaged-` file, and the console line (issues and pull
 requests start afresh at every start: the demo's GitHub lives in memory). Cut both: the office refuses, exit code 1,

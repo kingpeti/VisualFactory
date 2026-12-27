@@ -33,7 +33,8 @@ interface Internals {
   beginTask(agent: { name: string }, job: { task: string; issueNumber?: number; prNumber?: number }): unknown;
   runCeoJob(agent: unknown, job: CeoJob): Promise<void>;
   readyIssues(repo: { id: string }): { issue: { number: number } }[];
-  boxMachines: { list(): Promise<string[]>; sweepStrays(machine: string, keep: string[]): Promise<number>; saveWork(machine: string): Promise<string[]>; pause(machine: string): Promise<void> };
+  boxMachines: { list(): Promise<string[]>; sweepStrays(machine: string, keep: string[]): Promise<number>; saveWork(machine: string): Promise<{ patches: string[]; problem: string | null }>; pause(machine: string): Promise<void>; prepareDesk(machine: string): Promise<string>; installDeps(machine: string): Promise<string> };
+  prepare(agent: unknown, repo: unknown, base: object, branch: string): Promise<{ cwd: string } | null>;
 }
 
 let offices: Swarm[] = [];
@@ -309,8 +310,9 @@ describe('the work in the copy', { timeout: 20_000 }, () => {
   ])('goes to QA again when the pull request %s', async (_what, before) => {
     const { handsOut } = await start({ state: DAMAGED, copy: office((state) => Object.assign(state.qa[0], before)) });
     // The commit that passed stays noted: the review starts there, and the manager's Merge takes no later one unseen.
-    const { passedSha } = savedOffice().qa[0];
-    expect((JSON.parse(await readState()) as SavedOffice).qa).toMatchObject([{ status: 'queued', round: 3, sessionFailures: 0, escalated: false, passedSha }]);
+    const { passedSha, devSessionId } = savedOffice().qa[0];
+    expect(devSessionId).toBeTruthy(); // the author's old conversation: a fix after this round starts one of its own
+    expect((JSON.parse(await readState()) as SavedOffice).qa).toMatchObject([{ status: 'queued', round: 3, sessionFailures: 0, escalated: false, passedSha, devSessionId: null }]);
     expect(handsOut().team[0]).toBe('Ada: qa');
   });
 
@@ -319,7 +321,7 @@ describe('the work in the copy', { timeout: 20_000 }, () => {
     ['stopped its QA', { status: 'needs-human', escalated: true, summary: 'QA was stopped by the manager.' }, 'Ada: issue'],
   ])('stays as the manager left it when they %s', async (_what, left, next) => {
     const { handsOut } = await start({ state: DAMAGED, copy: office((state) => Object.assign(state.qa[0], left)) });
-    expect((JSON.parse(await readState()) as SavedOffice).qa).toMatchObject([{ ...left, round: 2 }]);
+    expect((JSON.parse(await readState()) as SavedOffice).qa).toMatchObject([{ ...left, round: 2, devSessionId: null, devSessionCli: null }]);
     expect(handsOut().team[0]).toBe(next);
   });
 
@@ -368,14 +370,14 @@ describe('the work in the copy', { timeout: 20_000 }, () => {
     expect(handsOut().ceo).toEqual(done);
   });
 
-  it('is stopped in cloud machines nobody in the copy has, and saved where the next task would reset it', async () => {
+  it('is stopped in cloud machines nobody in the copy has', async () => {
     const copy = office((state) => {
       Object.assign(state.agents[0], { ...BUILDING, host: 'box' });
       Object.assign(state.agents[1], { host: 'box', machine: null }); // no task yet when the copy was made
       state.agents.push({ ...state.agents[1], id: 'c4a4'.padEnd(36, '0'), name: 'Grace', machine: 'c4a40000', desk: 1 });
       state.qa = [];
     });
-    const { swarm, internals, phone } = await prepare({
+    const { swarm, internals } = await prepare({
       state: DAMAGED,
       copy,
       backend: { listPulls: async () => [], reconnectClis: async () => [{ agentId: ADA_ID, cli: 'claude', resumeId: ADA_SESSION, busy: true }] },
@@ -385,19 +387,16 @@ describe('the work in the copy', { timeout: 20_000 }, () => {
       if (machine === 'broken') throw failing('ETIMEDOUT');
       return 1;
     });
-    const save = vi.spyOn(internals.boxMachines, 'saveWork').mockImplementation(async (machine) => (machine === 'c4a40000' ? [path.join('leftovers', 'demo-co__weather-api', 'work.patch')] : []));
     const pause = vi.spyOn(internals.boxMachines, 'pause').mockResolvedValue(undefined);
     await swarm.init();
     // Ada's CLI is followed, and init sees to the CLIs of everyone who had a machine.
     expect(sweep.mock.calls).toEqual([['11005000', []], ['stranger', []], ['broken', []]]);
-    expect(save.mock.calls.flat().sort()).toEqual(['11005000', 'c4a40000']); // nobody resets the stranger's: the next start saves it as it removes it
     expect(pause.mock.calls).toEqual([['stranger']]);
-    expect(phone()).toContainEqual(`🧳 Work in Grace's cloud machine that was on no GitHub branch is saved in ${path.join('leftovers', 'demo-co__weather-api')}.`);
     expect(warnings.filter((line) => line.includes('cloud machine broken'))).toHaveLength(1);
   });
 
   // The agent was hired without a machine when the copy was made, and got new work while Upstash was silent.
-  it('is stopped late, but not saved over, when Upstash answers after the office opened', async () => {
+  it('is stopped late, but not the new session, when Upstash answers after the office opened', async () => {
     const { swarm, internals } = await prepare({ state: DAMAGED, copy: office((state) => Object.assign(state.agents[1], { host: 'box', machine: null })) });
     let answer: (machines: string[]) => void = () => undefined;
     vi.spyOn(internals.boxMachines, 'list').mockImplementation(() => {
@@ -405,7 +404,6 @@ describe('the work in the copy', { timeout: 20_000 }, () => {
       return new Promise((resolve) => { answer = resolve; });
     });
     const sweep = vi.spyOn(internals.boxMachines, 'sweepStrays').mockResolvedValue(1);
-    const save = vi.spyOn(internals.boxMachines, 'saveWork').mockResolvedValue([]);
     let open = false;
     void swarm.init().then(() => (open = true));
     await vi.waitFor(() => expect(waitedFor).toBeGreaterThan(0), { timeout: 15_000 });
@@ -415,7 +413,36 @@ describe('the work in the copy', { timeout: 20_000 }, () => {
     Object.assign(linus, { status: 'working', machine: '11005000', boxCli: { token: 'the new session' } });
     answer(['11005000']);
     await vi.waitFor(() => expect(sweep.mock.calls).toEqual([['11005000', ['the new session']]]));
-    expect(save).not.toHaveBeenCalled();
+  });
+
+  // The next desk is a hard reset. A restart before it changes nothing: what is to be saved is in the state.
+  it('is saved from a cloud machine before its next desk, which waits until that works', async () => {
+    await start({ state: DAMAGED, copy: office((state) => Object.assign(state.agents[1], { host: 'box', machine: '11005000' })) });
+    const { swarm, internals, phone } = await start({});
+    const { agents, repos } = (swarm as unknown as { state: SavedOffice }).state;
+    const linus = agents[1];
+    const steps: string[] = [];
+    const patch = path.join('leftovers', 'demo-co__pixel-todo', 'work.patch');
+    vi.spyOn(internals.boxMachines, 'saveWork').mockImplementation(async (machine) => {
+      steps.push(`save ${machine}`);
+      return steps.length === 1 ? { patches: [], problem: 'the connection dropped' } : { patches: [patch], problem: null };
+    });
+    vi.spyOn(internals.boxMachines, 'prepareDesk').mockImplementation(async () => {
+      steps.push('new desk');
+      return '/desk';
+    });
+    vi.spyOn(internals.boxMachines, 'installDeps').mockResolvedValue('none');
+    const nextTask = () => {
+      Object.assign(linus, { status: 'preparing', task: 'issue', issueNumber: 9 });
+      return internals.prepare(linus, repos.find(({ id }) => id === linus.repoId), {}, 'swarm/issue-9-linus');
+    };
+    expect(await nextTask()).toBeNull();
+    expect(linus).toMatchObject({ status: 'error', lastError: expect.stringContaining('the connection dropped') });
+    expect(steps).toEqual(['save 11005000']);
+    expect(await nextTask()).toMatchObject({ cwd: '/desk' });
+    expect(phone()).toContainEqual(`🧳 Work in Linus's cloud machine that was on no GitHub branch is saved in ${path.dirname(patch)}.`);
+    await nextTask();
+    expect(steps).toEqual(['save 11005000', 'save 11005000', 'new desk', 'new desk']);
   });
 
   it.each<[string, () => Promise<string[]>, string]>([

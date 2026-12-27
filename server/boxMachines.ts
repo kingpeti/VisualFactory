@@ -257,30 +257,37 @@ export class BoxMachines implements MachineProvider {
     return { removed: true, patches: await survivors(patches) };
   }
 
-  /** Save what a machine's Box has on no GitHub branch, as remove() does; the Box stays, a paused one paused. Throws when it can't. */
-  async saveWork(machine: string): Promise<string[]> {
-    const id = await this.boxId(machine);
-    const info = id && (await this.api().get(id));
-    if (!id || !info) return [];
+  /** Save what a machine's Box has on no GitHub branch, as remove() does; the Box stays. problem: why not all of it is saved. */
+  async saveWork(machine: string): Promise<{ patches: string[]; problem: string | null }> {
     const patches: string[] = [];
-    if (info.status === 'paused') await this.api().resume(id);
+    let problem: string | null = null;
     try {
-      await this.saveDesks(id, machine, patches);
-    } finally {
-      if (info.status === 'paused') await this.api().pause(id).catch(() => undefined);
+      const id = await this.boxId(machine);
+      const info = id && (await this.api().get(id));
+      if (id && info) {
+        if (info.status === 'paused') await this.api().resume(id);
+        await this.saveDesks(id, machine, patches);
+      }
+    } catch (err) {
+      problem = (err as Error).message;
     }
-    return survivors(patches);
+    return { patches: await survivors(patches), problem };
   }
 
-  /** The unpushed work of every worktree in the Box, a patch each, added to `patches`. */
+  /** The unpushed work of every worktree in the Box, a patch each, added to `patches`. Throws when it can't tell or can't save. */
   private async saveDesks(id: string, machine: string, patches: string[]): Promise<void> {
     const api = this.api();
-    const repos = (await api.run(id, worktreesScript())).output.split('\n').map((l) => l.trim()).filter((l) => /^[\w.-]+\/[\w.-]+$/.test(l));
+    const listed = await api.run(id, worktreesScript());
+    if (listed.code !== 0) throw new Error(`could not list its desks (exit code ${listed.code})`); // -1: the connection dropped
+    const repos = listed.output.split('\n').map((l) => l.trim()).filter((l) => /^[\w.-]+\/[\w.-]+$/.test(l));
     for (const fullName of repos) {
       const r = await api.run(id, leftoversScript(fullName));
-      if (!r.output.includes('SAVED')) continue;
+      const answer = /^(SAVED|NONE)\s*$/m.exec(r.output)?.[1];
+      if (r.code !== 0 || !answer) throw new Error(`could not look for unpushed work in ${fullName} (exit code ${r.code})`);
+      if (answer === 'NONE') continue;
       const data = await api.read(id, BOX_LEFTOVERS, { base64: true });
-      if (data) patches.push(await this.saveLeftovers(fullName, machine, Buffer.from(data, 'base64')));
+      if (!data) throw new Error(`could not read the unpushed work of ${fullName}`);
+      patches.push(await this.saveLeftovers(fullName, machine, Buffer.from(data, 'base64')));
     }
   }
 

@@ -202,21 +202,34 @@ export function sweepScript(fullName: string, keep: string[]): string {
   ].join('\n');
 }
 
-/** Save the worktree's modified files and unpushed commits to BOX_LEFTOVERS. Prints SAVED or NONE. */
+/** A new file over this (25 MB) stays out of a cloud machine's leftovers: a build result or a download. */
+const NEW_FILE_MAX_BYTES = 25 * 1024 * 1024;
+
+/**
+ * Save the worktree's modified files, its new (untracked, non-ignored) files and its unpushed commits to BOX_LEFTOVERS.
+ * Prints SAVED or NONE; a step that fails ends it with that step's exit code and neither.
+ */
 export function leftoversScript(fullName: string): string {
   checkRepo(fullName);
   return [
     `cd ${sq(boxDeskDir(fullName))} 2>/dev/null || { echo NONE; exit 0; }`,
     'git rev-parse --verify -q HEAD >/dev/null || { echo NONE; exit 0; }',
-    'D=$(git status --porcelain --untracked-files=no)',
+    'set -eo pipefail',
+    'D=$(git status --porcelain)',
     'C=$(git rev-list --count HEAD --not --remotes)',
     'if [ -z "$D" ] && [ "$C" = 0 ]; then echo NONE; exit 0; fi',
     'T=$(mktemp -d)',
     'if [ "$C" != 0 ]; then git format-patch -q -o "$T" HEAD --not --remotes; fi',
-    'if [ -n "$D" ]; then git diff HEAD --binary --output="$T/zz-uncommitted.patch"; fi',
+    // The new files are added to a copy of the index: whoever looks at the desk finds it as the agent left it.
+    'X=$(mktemp)',
+    'cp "$(git rev-parse --git-path index)" "$X"',
+    'export GIT_INDEX_FILE="$X"',
+    'git add -u',
+    `git ls-files -z -o --exclude-standard | while IFS= read -r -d '' F; do if [ -L "$F" ] || { [ -f "$F" ] && [ "$(wc -c < "$F")" -le ${NEW_FILE_MAX_BYTES} ]; }; then printf '%s\\0' "$F"; fi; done | git update-index -z --add --stdin`,
+    'git diff --cached HEAD --binary --output="$T/zz-uncommitted.patch"',
     `cat $(ls "$T"/* | sort) > ${sq(BOX_LEFTOVERS)}`,
-    'rm -rf "$T"',
-    'echo SAVED',
+    'rm -rf "$T" "$X"',
+    `if [ -s ${sq(BOX_LEFTOVERS)} ]; then echo SAVED; else echo NONE; fi`,
   ].join('\n');
 }
 

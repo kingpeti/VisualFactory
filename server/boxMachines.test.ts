@@ -209,6 +209,12 @@ describe('BoxMachines leftovers', () => {
   const folder = path.join(HOME_DIR, 'leftovers', 'acme__leftovers');
   const pruned = path.join(HOME_DIR, 'leftovers', 'acme__pruned');
 
+  /** Makes the script with this text in it end like that. */
+  function answerTo(api: BoxApi, text: string, answer: { code: number; output: string }) {
+    const { run } = api;
+    api.run = (id, script, o) => (script.includes(text) ? Promise.resolve(answer) : run(id, script, o));
+  }
+
   /** A Box with one repo whose leftovers are `work`. */
   function boxWith(work: string) {
     const account = fakeAccount([{ ...box }], (script) => {
@@ -258,7 +264,7 @@ describe('BoxMachines leftovers', () => {
   });
 
   // Upstash pauses a Box nobody used for some hours, with what a stopped agent left in it.
-  it.each(['running', 'paused'])('saves the work of a %s Box, which stays as it is', async (status) => {
+  it.each(['running', 'paused'])('saves the work of a %s Box, which stays', async (status) => {
     const account = prunedBox();
     account.boxes[0].status = status as (typeof account.boxes)[number]['status'];
     const { run } = account.api;
@@ -267,16 +273,40 @@ describe('BoxMachines leftovers', () => {
       during.add(account.boxes[0].status);
       return run(...args);
     };
-    const patches = await machines(account.api).saveWork('a1b2c3d4');
+    const { patches, problem } = await machines(account.api).saveWork('a1b2c3d4');
     expect(patches.map((file) => path.dirname(file))).toEqual([folder]);
+    expect(problem).toBeNull();
     expect(during).not.toContain('paused'); // nothing runs in a Box that sleeps
-    expect(account.boxes.map((left) => left.status)).toEqual([status]);
+    expect(account.boxes).toHaveLength(1);
   });
 
-  it('throws when the work of a Box that stays cannot be saved', async () => {
-    await expect(machines(prunedBox('acme/broken').api).saveWork('a1b2c3d4')).rejects.toThrow('Upstash is down');
+  it('says what it saved and why the rest is not, when the work of a Box that stays cannot all be saved', async () => {
+    const { patches, problem } = await machines(prunedBox('acme/broken').api).saveWork('a1b2c3d4');
+    expect(patches.map((file) => path.dirname(file))).toEqual([folder]);
+    expect(problem).toBe('Upstash is down');
     const { api } = prunedBox();
-    await expect(machines({ ...api, get: () => Promise.reject(new Error('no answer')) }).saveWork('a1b2c3d4')).rejects.toThrow('no answer');
+    expect(await machines({ ...api, get: () => Promise.reject(new Error('no answer')) }).saveWork('a1b2c3d4')).toEqual({ patches: [], problem: 'no answer' });
+  });
+
+  // A dropped connection is no error of the call: the command ends with -1 and whatever it said until then.
+  it.each<[string, (account: ReturnType<typeof boxWith>) => void, string]>([
+    ['the list of desks is cut off', ({ api }) => answerTo(api, "ls -1 '/workspace/home/work'", { code: -1, output: '' }), 'could not list its desks'],
+    ['the save is cut off', ({ api }) => answerTo(api, 'format-patch', { code: -1, output: '' }), 'could not look for unpushed work in acme/leftovers'],
+    ['the connection drops as the save ends', ({ api }) => answerTo(api, 'format-patch', { code: -1, output: 'NONE\n' }), 'could not look for unpushed work in acme/leftovers'],
+    ['a step of the save fails', ({ api }) => answerTo(api, 'format-patch', { code: 128, output: 'fatal: bad object HEAD' }), 'could not look for unpushed work in acme/leftovers'],
+    ['the saved patch cannot be read', ({ api }) => void (api.read = async () => null), 'could not read the unpushed work of acme/leftovers'],
+  ])('keeps the Box and says so when %s', async (_what, breakIt, problem) => {
+    const account = boxWith('From abc\n+work\n');
+    breakIt(account);
+    expect(await machines(account.api).saveWork('a1b2c3d4')).toEqual({ patches: [], problem: expect.stringContaining(problem) });
+    expect(await machines(account.api).remove('a1b2c3d4')).toMatchObject({ removed: false, patches: [] });
+    expect(account.boxes).toHaveLength(1);
+  });
+
+  it('takes no word of git for the answer', async () => {
+    const account = boxWith('From abc\n+work\n');
+    answerTo(account.api, 'format-patch', { code: 0, output: "warning: in the working copy of 'SAVED.md', LF will be replaced by CRLF\nNONE\n" });
+    expect(await machines(account.api).saveWork('a1b2c3d4')).toEqual({ patches: [], problem: null });
   });
 
   it("prunes a patch aged 31 days when it saves a removed machine's work", async () => {

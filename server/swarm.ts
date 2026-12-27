@@ -28,7 +28,7 @@ import { catchUp, failedRunId, logTail, noChangeReason, PR_LIMITS_VERSION, QA_ST
 import { conflictFixInstructions, MAX_QA_ROUNDS, qaGate, qaOutcome, type PreQa, type QaNext } from './qaOutcome.ts';
 import { linkedIssuesText, qaInstructions } from './qaPrompt.ts';
 import { followKeptCli, resumeNote, resumesAfterRestart, sentAgain } from './restartRecovery.ts';
-import { reconcileStep, restartMessage, sessionStart, workState, type ReconcileStep, type RestartCounts, type WorkState } from './reconcile.ts';
+import { givesUp, reconcileStep, restartMessage, sessionStart, workState, type ReconcileStep, type RestartCounts, type WorkState } from './reconcile.ts';
 import { diagnose, finding, forget, NUDGE_WAIT_MS, nudgeText, QUIET_MS, triage, unclosedIssues, type Problem, type Remedy, type WatchAgent, type WatchMemory } from './watchdog.ts';
 import { sendBackPatch } from './sendBack.ts';
 import { checkQaRetry, checkTriageTarget, triageStep, type TriagePr } from './triage.ts';
@@ -155,6 +155,7 @@ interface PersistedAgent {
   host?: MachineHost; // 'box': their machine is an Upstash Box (docs/cloud.md); absent: a folder on this computer
   boxCli?: BoxCliRecord | null; // a cloud agent's live CLI in their Box, to pick up again after a restart
   needsSignIn?: boolean; // a cloud agent whose CLI waits for the manager to sign it in, in their terminal (docs/cloud.md)
+  saveFirst?: boolean; // a cloud agent since a recovery: their Box may have work nobody goes on with, saved before the next desk resets it
   status: AgentStatus;
   issueNumber: number | null;
   issueTitle: string | null;
@@ -1048,6 +1049,7 @@ export class Swarm {
     if (ceo.job && !stays(ceo.job)) ceo.job = null;
     ceo.queue = ceo.queue.filter(stays);
     for (const agent of agents) if (agent.role === 'ceo') Object.assign(agent, { sessionId: null, sessionCli: null }); // the next chat would go on with the old plan
+    for (const agent of agents) if (agent.host === 'box') agent.saveFirst = true;
     for (const request of requests) if (request.status === 'pending') this.decide(request, { status: 'rejected', note: 'Dropped: the office started from an older copy of its state.', decidedBy: 'auto' });
     // Auto-merge may have been turned off since, or a held path added.
     for (const repo of repos) repo.autoMerge = false;
@@ -1055,6 +1057,7 @@ export class Swarm {
     // verdict sends nobody out. What the manager decided still stands: changes they asked for, a QA they stopped.
     const decided = ['passed', 'failed', 'fixing', 'needs-human'];
     for (const rec of qa) {
+      Object.assign(rec, { devSessionId: null, devSessionCli: null }); // the next fix is told everything, in a conversation of its own
       const theirs = rec.fixReason === 'manager' || (rec.status === 'needs-human' && rec.summary === QA_STOPPED);
       if (theirs || !decided.includes(rec.status)) continue;
       this.setQa(rec, { ...retestPatch(rec), sessionFailures: 0, ...(rec.preQa && { fixReason: rec.preQa.fixReason, preQa: null }) }); // QA gets the test it was queued for
@@ -1065,7 +1068,7 @@ export class Swarm {
   private async endRecovery() {
     // Upstash may answer late or never, and the office opens only after this.
     const inTime = await Promise.race([this.stopStrayBoxes().then(() => true), new Promise<boolean>((resolve) => setTimeout(() => resolve(false), STRAY_BOXES_MS))]);
-    if (!inTime) console.warn('Upstash has not answered yet: cloud machines this office does not know may still be at work, and unpushed work in the others may be lost');
+    if (!inTime) console.warn('Upstash has not answered yet: cloud machines this office does not know may still be at work');
     try {
       await this.writeState(true);
     } catch (error) {
@@ -1078,8 +1081,7 @@ export class Swarm {
 
   /**
    * A CLI at work in a cloud machine the copy knows nothing about is on an issue somebody else gets now: it is stopped, and
-   * the Box stays, paused. In the Boxes of people the copy knows the next task resets the desk: unless their CLI is
-   * followed, unpushed work is saved from there.
+   * the Box stays, paused.
    */
   private async stopStrayBoxes() {
     const ownerOf = (machine: string) => this.state.agents.find((agent) => agent.role !== 'ceo' && agent.host === 'box' && (agent.machine ?? machineName(agent.id)) === machine);
@@ -1093,12 +1095,9 @@ export class Swarm {
         const owner = ownerOf(machine);
         try {
           if (!swept.has(machine)) await this.boxMachines.sweepStrays(machine, owner?.boxCli ? [owner.boxCli.token] : []);
-          if (!owner) return await this.boxMachines.pause(machine);
-          if (BUSY.includes(owner.status)) return; // their CLI is followed, or Upstash answered late and they have new work
-          const patches = await this.boxMachines.saveWork(machine);
-          if (patches.length) this.postMessage('office', `🧳 Work in ${owner.name}'s cloud machine that was on no GitHub branch is saved in ${path.dirname(patches[0])}.`);
+          if (!owner) await this.boxMachines.pause(machine);
         } catch (error) {
-          console.warn(`could not stop what runs in cloud machine ${machine}, or save its work: ${oneLine(error)}`);
+          console.warn(`could not stop what runs in cloud machine ${machine}: ${oneLine(error)}`);
         }
       }),
     );
@@ -1147,7 +1146,7 @@ export class Swarm {
     const out: Restart = { carryOn: [], interrupted: [], preparing: new Set(), requeue: new Set(), counts: { cleared: 0, reattached: 0, resumed: 0, requeued: 0 } };
     for (const a of this.state.agents) {
       const step = plan.get(a);
-      if (step === 'requeue' || (this.recovering && step === 'clear')) out.requeue.add(a); // a stopped tester's merged PR clears nobody
+      if (givesUp(step, this.recovering)) out.requeue.add(a);
       if (!BUSY.includes(a.status)) continue;
       if (step === 'reattach' || (step === undefined && alive(a))) {
         out.carryOn.push(a);
@@ -3283,6 +3282,15 @@ export class Swarm {
     this.setQa(rec, { status: 'needs-human', qaAgentId: null, sessionFailures: rec.sessionFailures + (this.limited() ? 0 : 1), summary: QA_STOPPED, escalated: true });
   }
 
+  /** Saves what a cloud agent's Box still has from before a recovery. Throws while it can't: a new desk would wipe it, so their task waits. */
+  private async saveOldWork(a: PersistedAgent) {
+    const { patches, problem } = await this.boxMachines.saveWork(this.machineOf(a));
+    if (patches.length) this.postMessage('office', `🧳 Work in ${a.name}'s cloud machine that was on no GitHub branch is saved in ${path.dirname(patches[0])}.`);
+    if (problem) throw new CloudError(`Work in ${a.name}'s cloud machine from before the office's recovery could not be saved, and a new desk would wipe it: ${oneLine(problem)}`, 'other');
+    delete a.saveFirst;
+    this.save();
+  }
+
   /**
    * job: the PR fix or QA run this desk is for; if the desk can't be set up, the PR pays for it, not the agent.
    * base.head: the commit the desk has to be on. The branch may have moved since the office looked (GitHub updates one in
@@ -3301,6 +3309,7 @@ export class Swarm {
           release: () => this.releaseDesk(a, repo),
           prepare: async () => {
             if (!this.underWay(a, run)) throw new Error('let go'); // and maybe moved: their machine is another one by now
+            if (a.host === 'box' && a.saveFirst) await this.saveOldWork(a);
             return this.machinesFor(a).prepareDesk(this.machineOf(a), repo.fullName, { defaultBranch: repo.defaultBranch, pr: base.pr }, branch, note);
           },
         });

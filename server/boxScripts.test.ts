@@ -1,5 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { execFileSync, spawnSync } from 'node:child_process';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
+  BOX_HOME,
   boxDeskDir,
   boxLinkedDir,
   boxRepoDir,
@@ -126,9 +131,81 @@ describe('the other desk scripts', () => {
     expect(s).toContain('git branch -D "$b"');
   });
 
-  it("saves unpushed work as a patch before a Box goes, and stops only the agent's leftovers", () => {
-    expect(leftoversScript('acme/web')).toContain('git format-patch -q -o "$T" HEAD --not --remotes');
+  it("stops only the agent's leftovers", () => {
     expect(releaseScript(4105.7, 'acme/web')).toBe(`node '/workspace/home/.cubefarm/bin/release.cjs' 4105 '/workspace/home/work/acme__web' || true`);
+  });
+});
+
+// Run for real, as a Box does, with a folder of this PC for the Box's home.
+describe('leftoversScript', { timeout: 60_000 }, () => {
+  // On Windows the first bash on the PATH may be WSL's, which has neither these folders nor this git.
+  const bash = process.platform === 'win32' ? path.resolve(execFileSync('git', ['--exec-path'], { encoding: 'utf8' }).trim(), '../../../bin/bash.exe') : 'bash';
+  let env: NodeJS.ProcessEnv;
+  let home: string;
+  let desk: string;
+  const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, env, encoding: 'utf8', stdio: 'pipe' });
+  const write = (name: string, text: string | Buffer) => fs.writeFile(path.join(desk, name), text);
+  const save = () => {
+    const script = leftoversScript('acme/web').replaceAll(BOX_HOME, home.replaceAll('\\', '/'));
+    const { status, stdout } = spawnSync(bash, ['-c', script], { env, encoding: 'utf8' });
+    return { status, said: stdout.trim() };
+  };
+  /** What a clone of the pushed work has once the saved patch is applied to it. */
+  const restored = async () => {
+    const clone = path.join(home, 'clone');
+    git(home, 'clone', '-q', 'origin.git', 'clone');
+    git(clone, 'apply', path.join(home, '.cubefarm', 'leftovers.patch'));
+    const names = (await fs.readdir(clone)).filter((name) => name !== '.git');
+    return Object.fromEntries(await Promise.all(names.map(async (name) => [name, await fs.readFile(path.join(clone, name), 'utf8')])));
+  };
+
+  beforeEach(async () => {
+    home = await fs.mkdtemp(path.join(os.tmpdir(), 'box leftovers '));
+    desk = path.join(home, 'work', 'acme__web');
+    env = { ...process.env, GIT_CONFIG_GLOBAL: path.join(home, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1' };
+    await fs.writeFile(path.join(home, 'gitconfig'), ['[user]', 'name = Ada', 'email = ada@example.com'].join('\n'));
+    await fs.mkdir(path.join(home, '.cubefarm'));
+    await fs.mkdir(desk, { recursive: true });
+    git(home, 'init', '-q', '--bare', '-b', 'main', 'origin.git');
+    git(desk, 'init', '-q', '-b', 'main');
+    await write('app.txt', 'one\n');
+    await write('.gitignore', 'dist.txt\n');
+    git(desk, 'add', '.');
+    git(desk, 'commit', '-q', '-m', 'first');
+    git(desk, 'remote', 'add', 'origin', path.join(home, 'origin.git'));
+    git(desk, 'push', '-q', '-u', 'origin', 'main');
+  });
+  afterEach(() => fs.rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
+
+  it('saves new files with the edits, but no ignored one, and leaves the desk as it is', async () => {
+    await write('app.txt', 'two\n');
+    await write('new file.txt', 'new\n');
+    await write('dist.txt', 'built\n');
+    const before = git(desk, 'status', '--porcelain');
+    expect(save()).toEqual({ status: 0, said: 'SAVED' });
+    expect(await restored()).toEqual({ '.gitignore': 'dist.txt\n', 'app.txt': 'two\n', 'new file.txt': 'new\n' });
+    expect(git(desk, 'status', '--porcelain')).toBe(before);
+  });
+
+  it('saves a commit nobody pushed', async () => {
+    await write('app.txt', 'committed\n');
+    git(desk, 'commit', '-q', '-a', '-m', 'second');
+    expect(save()).toEqual({ status: 0, said: 'SAVED' });
+    expect(await restored()).toMatchObject({ 'app.txt': 'committed\n' });
+  });
+
+  it('has nothing to save on a clean desk, or when all there is is a new file over 25 MB', async () => {
+    expect(save()).toEqual({ status: 0, said: 'NONE' });
+    await write('video.bin', Buffer.alloc(25 * 1024 * 1024 + 1));
+    expect(save()).toEqual({ status: 0, said: 'NONE' });
+  });
+
+  it('says neither when a step fails', async () => {
+    await write('new.txt', 'new\n');
+    await fs.rm(path.join(home, '.cubefarm'), { recursive: true });
+    const { status, said } = save();
+    expect(status).not.toBe(0);
+    expect(said).toBe('');
   });
 });
 
