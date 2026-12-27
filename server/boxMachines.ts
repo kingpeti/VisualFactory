@@ -272,7 +272,8 @@ export class BoxMachines implements MachineProvider {
     } catch (err) {
       return { removed: false, patches: [], problem: (err as Error).message }; // that is not the same as no Box: the next sweep tries
     }
-    if (keep() || (boxId && info?.id !== boxId)) return { removed: false, patches: [] };
+    const meant = !boxId || info?.id === boxId;
+    if (!meant || keep()) return { removed: false, patches: [] };
     if (!info) return { removed: true, patches: [] };
     const { id } = info;
     const saved: SavedDesks = { patches: [], leftOut: [] };

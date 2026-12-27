@@ -202,21 +202,24 @@ export class Cloud {
     return githubEnv(await this.input());
   }
 
+  /** The account behind a key, asked whether it lets the office in. */
+  private async open(key: string): Promise<BoxApi> {
+    if (key.length > 400 || /\s/.test(key)) throw new HttpError(400, "That doesn't look like an Upstash Box API key.");
+    const api = this.deps.boxes(key);
+    try {
+      await api.list();
+    } catch (err) {
+      const refused = err instanceof CloudError ? err : new CloudError((err as Error).message, 'other');
+      throw new HttpError(refused.kind === 'auth' ? 400 : 502, refused.message);
+    }
+    return api;
+  }
+
   /** PUT /api/cloud/key: '' disconnects; anything else must list the account's Boxes first. */
   async setKey(raw: string): Promise<CloudView> {
     const key = raw.trim();
-    if (key) {
-      if (key.length > 400 || /\s/.test(key)) throw new HttpError(400, "That doesn't look like an Upstash Box API key.");
-      const api = this.deps.boxes(key);
-      try {
-        await api.list();
-      } catch (err) {
-        const e = err instanceof CloudError ? err : new CloudError((err as Error).message, 'other');
-        throw new HttpError(e.kind === 'auth' ? 400 : 502, e.message);
-      }
-      this.api = api;
-      if (key !== this.secrets.upstashBoxKey) this.deps.accountChanged();
-    } else this.api = null;
+    this.api = key ? await this.open(key) : null;
+    if (key && key !== this.secrets.upstashBoxKey) this.deps.accountChanged();
     this.secrets.upstashBoxKey = key || undefined;
     this.keyError = null;
     await mergeSecrets(this.deps.secretsFile, { upstashBoxKey: key || undefined });
