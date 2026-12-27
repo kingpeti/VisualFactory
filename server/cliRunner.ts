@@ -528,7 +528,7 @@ export function hooksReady() {
   keeperHooksReady();
   boxHooksReady();
   // A plugin that was gone before the restart may be back by now, or OpenCode still starts, for which it gets as long
-  // as without a restart (watchBoot): only from here on can the plugin tell.
+  // as without a restart (BootWatch): only from here on can the plugin tell.
   for (const live of lives.values()) waitForPlugin(live, BOOT_MS * 2);
 }
 
