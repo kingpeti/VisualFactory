@@ -524,6 +524,24 @@ describe('BoxMachines leftovers', () => {
     expect(await machines(account.api).remove('a1b2c3d4')).toEqual({ removed: true, patches: [], leftOut: [] });
   });
 
+  it('stops what runs in the other of two Boxes with its label, and puts it to sleep, when the first one fails', async () => {
+    const account = boxWith('');
+    const [{ id: broken }] = account.boxes;
+    account.boxes.push({ ...account.boxes[0], id: 'twin' });
+    const { run, pause } = account.api;
+    const failing = async () => {
+      throw new Error('this one is broken');
+    };
+    account.api.run = (id, script, o) => (id === broken ? failing() : script === tmuxList() ? Promise.resolve({ code: 0, output: 'cf-stray\n' }) : run(id, script, o));
+    account.api.pause = (id) => (id === broken ? failing() : pause(id));
+    const provider = machines(account.api);
+    const stopped = () => account.calls.filter((call) => call.script?.includes('kill-server')).map((call) => call.id);
+    await expect(provider.sweepStrays('a1b2c3d4', [])).rejects.toThrow('this one is broken');
+    expect(stopped()).toEqual(['twin']);
+    await expect(provider.putAway('a1b2c3d4')).rejects.toThrow('this one is broken');
+    expect([stopped(), account.boxes[1].status]).toEqual([['twin', 'twin'], 'paused']);
+  });
+
   it('stops what runs in both of two Boxes with its label, and puts both to sleep when nobody has them', async () => {
     const account = boxWith('');
     account.boxes.push({ ...account.boxes[0], id: 'twin' });

@@ -428,18 +428,22 @@ export class BoxMachines implements MachineProvider {
   /** Stop CLIs in a running Box that no record names (a paused Box has none: its tmux went with the pause). Throws when Upstash can't say what runs there. */
   sweepStrays(machine: string, keepTokens: string[]): Promise<number> {
     return this.hold(machine, async () => {
-      let stopped = 0;
-      for (const { api, id } of await this.awake(machine)) stopped += await sweepStrayClis(api, id, keepTokens);
-      return stopped;
+      const stopped = await this.inEachAwake(machine, (api, id) => sweepStrayClis(api, id, keepTokens));
+      return stopped.reduce((sum, count) => sum + count, 0);
     });
   }
 
-  /** The Boxes with its label that run right now: should it have two, a CLI may be at work in either. */
-  private async awake(machine: string): Promise<{ api: BoxApi; id: string }[]> {
+  /** In every Box with its label that runs right now: should it have two, a CLI may be at work in either. Fails once all were tried. */
+  private async inEachAwake<Result>(machine: string, work: (api: BoxApi, id: string) => Promise<Result>): Promise<Result[]> {
     const api = this.api();
     const office = this.deps.office();
     const boxes = await Promise.race([api.list(), new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Upstash did not answer in 20 seconds')), 20_000))]);
-    return boxes.filter((box) => LIVE.includes(box.status) && machineOfBox(box, office) === machine).map(({ id }) => ({ api, id }));
+    const awake = boxes.filter((box) => LIVE.includes(box.status) && machineOfBox(box, office) === machine);
+    const results = await Promise.allSettled(awake.map(({ id }) => work(api, id)));
+    return results.map((result) => {
+      if (result.status === 'rejected') throw result.reason;
+      return result.value;
+    });
   }
 
   /**
@@ -468,13 +472,13 @@ export class BoxMachines implements MachineProvider {
   /** Stop whatever runs in a machine nobody has, and pause its Box. */
   putAway(machine: string): Promise<void> {
     return this.hold(machine, async () => {
-      for (const { api, id } of await this.awake(machine)) {
+      await this.inEachAwake(machine, async (api, id) => {
         try {
           await sweepStrayClis(api, id, []);
         } finally {
           await api.pause(id); // what couldn't be stopped stands still at least
         }
-      }
+      });
       this.setState(machine, 'paused');
     });
   }
