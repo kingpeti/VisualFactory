@@ -113,6 +113,8 @@ Apart from those rules, agents can do anything your own coding agent in a termin
 ## Where things live
 
 - `~/.cubefarm/state.json`: floors, agents, settings, terminal history, mission control's last 7 days, and the ledger behind the coins, decorations, trophies and agents' careers (`SWARM_HOME` overrides the folder)
+- `~/.cubefarm/state.json.last-good`: the state the office last started from, renewed at the end of every start. When `state.json` is damaged (empty, cut off, or its lists can't be read) the office starts from this copy and says so on the phone. Open work then starts over from the queue, QA tests the open pull requests again, and the CEO's chats, plans, reviews and team proposals are dropped. With no copy it can use, or a file it can't read, the office doesn't start and changes nothing
+- `~/.cubefarm/state.json.damaged-<time>`: a state file that couldn't be loaded, kept in case you want to repair it. `~/.cubefarm/state.json.earlier-<time>`: the copy that was left when there was no `state.json` and a new office opened. Both are yours to delete
 - `~/.cubefarm/terminals/<agent>.ansi`: each agent's terminal screen and scrollback
 - `~/.cubefarm/office.lock/`: a numbered file with the running office's pid and port. A second office on the same folder refuses to start; a lock left by a killed office is taken over
 - `~/.cubefarm/sessions/<token>/`: a running CLI session's settings, MCP config and instructions (removed when it ends); `~/.cubefarm/bin/`: the small scripts the CLIs call back to the office with

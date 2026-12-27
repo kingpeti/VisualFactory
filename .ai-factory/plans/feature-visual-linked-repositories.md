@@ -13,8 +13,8 @@ M2b Linked repositories, limits and human merge of VisualFactory (GitHub milesto
 - Delivery: 16 PRs into kingpeti/VisualFactory `main`, one of this plan at a time. A PR's branch is cut from `main` only
   after the one before it merged (review threads answered and resolved, CodeRabbit's approval, the three CI tests,
   squash merge by the owner or on their word). Phase N below is PR N; three issues take two PRs (6a/6b, 8a/8b, 13a/13b).
-  PR 1 also carries this plan; every PR ticks its own boxes. PR titles stay within 66 characters. No commit, PR, issue or
-  comment carries AI attribution.
+  PR 1 also carries this plan; every PR ticks its own boxes. PR titles stay within 66 characters. No commit, PR, issue
+  or comment carries AI attribution.
 
 ## Context
 
@@ -29,10 +29,11 @@ M2b Linked repositories, limits and human merge of VisualFactory (GitHub milesto
   `startCliSession` are in `server/cliSession.ts`, `CliStart` and `BootWatch` in `server/cliStart.ts`, the hook routes,
   the helper programs and the kept CLIs in `server/cliRunner.ts`.
 - Baseline: main 79a9a43, Node 24 as in CI, green on ubuntu, windows and macos.
-- Safety (CLAUDE.md): never touch the live office (`C:\Projects\office-swarm`, ports 4317/5317, `~/.cubefarm`), demo mode
-  only: `npm run build`, then `SWARM_HOME="$PWD/.swarm-home" SWARM_PORT=4391 node --import tsx server/index.ts --demo`.
-- Checks per PR: `npm run typecheck`, the affected Vitest files per task, full `npm test` and `npm run build`. UI changes
-  get screenshots from the demo in the PR (branch `evidence/pr-<n>`).
+- Safety (CLAUDE.md): never touch the live office (`C:\Projects\office-swarm`, ports 4317/5317, `~/.cubefarm`), demo
+  mode only: `npm run build`, then `SWARM_HOME="$PWD/.swarm-home" SWARM_PORT=4391 node --import tsx server/index.ts
+  --demo`.
+- Checks per PR: `npm run typecheck`, the affected Vitest files per task, full `npm test` and `npm run build`. UI
+  changes get screenshots from the demo in the PR (branch `evidence/pr-<n>`).
 - Real CLIs: PR 3 (both rule scripts) and PR 10 (Codex) run against a stand-in model, without a login or usage. PR 8a
   (one QA task text through `claude -p`) and PR 11 (resuming a long Claude Code conversation) use the owner's Claude
   account: ask before running them. PRs 12 and 13a use only the demo's voice key; a real ElevenLabs key stays the
@@ -43,7 +44,7 @@ M2b Linked repositories, limits and human merge of VisualFactory (GitHub milesto
 | PR | Issue | What the owner gets | Size (lines, estimate) |
 |---|---|---|---|
 | 1 | #25 | Nothing visible: today's behaviour is pinned | 560, tests only |
-| 2 | #118 | A damaged state file never empties the office | 420 |
+| 2 | #118 | A damaged state file never empties the office | 420 (built: 1000, 750 of it tests) |
 | 3 | #119 | Agents can't merge or approve through the office's own address | 450 |
 | 4 | #120 | "I approve every merge", per floor or for all | 550 |
 | 5 | #121 | An issue waits for one in another repository | 480 |
@@ -72,28 +73,30 @@ after PR 6b.
 
 ## Rules that every PR of this plan keeps
 
-- An office without projects, and a floor without the new settings, behaves as before: same prompts, same saved state, no
-  extra sessions. PR 1's tests hold this. A test marked "(until #n)" is changed only by the PR for #n.
-- A new saved field is absent from `state.json` while it isn't used. On the wire it is always sent (`null`, `false`, `{}`):
-  floors and agents go to open tabs as patches, and a patch can't take a key away.
+- An office without projects, and a floor without the new settings, behaves as before: same prompts, same saved state,
+  no extra sessions. PR 1's tests hold this. A test marked "(until #n)" is changed only by the PR for #n.
+- A new saved field is absent from `state.json` while it isn't used. On the wire it is always sent (`null`, `false`,
+  `{}`): floors and agents go to open tabs as patches, and a patch can't take a key away.
 - A model's answer can hold a pull request, never let one through. Nothing is approved by speech.
-- Every route with a body is parsed with zod through `server/restInput.ts` (D-004). Every new `Backend` method and CEO tool
-  gets a demo fake.
+- Every route with a body is parsed with zod through `server/restInput.ts` (D-004). Every new `Backend` method and CEO
+  tool gets a demo fake.
 - An author never tests their own pull request earlier than today.
 
 ## Decisions
 
-The owner's (2026-12-27): a project stands above unchanged repository records; super-board gives ideas, not the engine; the
-project manager is a job that runs when needed; work paused by a limit goes on by itself. Made with this plan, each
+The owner's (2026-12-27): a project stands above unchanged repository records; super-board gives ideas, not the engine;
+the project manager is a job that runs when needed; work paused by a limit goes on by itself. Made with this plan, each
 explained in its phase:
 
-1. A project is a small record of its own in the state (`name`, `home`, `repos`), absent when there is none. The name is the
+1. A project is a small record of its own in the state (`name`, `home`, `repos`), absent when there is none. The name is
+the
    key until #26 gives it an id. A repository belongs to at most one project (6a).
 2. A split over several repositories is filed by code after the File button, exactly as shown. A typed or spoken yes
    files nothing (6b).
 3. The office works out on the server what every issue waits for. A state it doesn't know means the issue waits, and the
    card says why (5).
-4. "I approve every merge" holds each pull request before any file list is read, so auto-merge's repairs go on. While the
+4. "I approve every merge" holds each pull request before any file list is read, so auto-merge's repairs go on. While
+the
    office-wide switch is on, no floor is exempt (4).
 5. A refused call to the office is recognised by what the command does and where it goes, on every spelling of the
    office's addresses. It prevents mistakes; proof that a person approved comes with #128 (3).
@@ -102,28 +105,30 @@ explained in its phase:
    conflict goes back to the developer, the second to the manager (8a).
 8. Only an issue filed by "Change the rule" exempts a pull request from that rule (8b).
 9. A pause belongs to a provider and is saved. The manager can end one early with "Try again now" (9).
-10. A waiting task is an agent that is 'stopped' with the provider they wait for. Only tasks on this computer whose reset is
+10. A waiting task is an agent that is 'stopped' with the provider they wait for. Only tasks on this computer whose
+reset is
     known and at most 12 hours away wait; a build with an open pull request ends as today (11).
 11. Claude Code's question about resuming a long conversation is answered by the office only for tasks that waited (11).
 12. Translated texts are a typed dictionary in `shared/`, where a missing one doesn't compile (13b).
 
 **Open for the owner**, built as recommended until they say otherwise:
 
-- In a project, a pull request that changes an `ARCHITECTURE.md` always waits for the owner's Merge, also on a floor that
-  merges by itself (8a).
-- With Hungarian on and a voice set, the few notes that need the owner are spoken even while "Also speak office alerts" is
-  off; with ElevenLabs about a cent a note (13b).
+- In a project, a pull request that changes an `ARCHITECTURE.md` always waits for the owner's Merge, also on a floor
+  that merges by itself (8a).
+- With Hungarian on and a voice set, the few notes that need the owner are spoken even while "Also speak office alerts"
+  is off; with ElevenLabs about a cent a note (13b).
 
 ## Corrections to the issues
 
-Noted by the PR that needs them: #118 (a file that can't be read isn't set aside, the start stops), #119 (previews through
-the office's own address stay refused in a browser; the board can also be written through `gh api graphql`), #120 (conflicts
-before QA are sent back even with auto-merge off), #121 (any number missing from the synced list counts as closed today,
-not only beyond the first 100), #122 (the office files the split, not the CEO).
+Noted by the PR that needs them: #118 (a file that can't be read isn't set aside, the start stops), #119 (previews
+through the office's own address stay refused in a browser; the board can also be written through `gh api graphql`),
+#120 (conflicts before QA are sent back even with auto-merge off), #121 (any number missing from the synced list counts
+as closed today, not only beyond the first 100), #122 (the office files the split, not the CEO).
 
 ## Commit Plan
 
-One commit per task, squashed at the merge. PR 1 starts with `docs(aif): plan M2b linked repositories, limits and merge`.
+One commit per task, squashed at the merge. PR 1 starts with `docs(aif): plan M2b linked repositories, limits and
+merge`.
 
 ## Tasks
 
@@ -152,9 +157,9 @@ These tests pass today. Before each commit, break the line a test guards once by
   `listPulls` keep #7 open, `schedule` and `maybeHeartbeat` stubbed, fake timers as in cliProblem.test.ts's `open`.
   Tests: after `init()` and `writeState()` the file `toEqual`s the sample, except `holdPathsAt` (restamped at every
   start) and `mergeNote` (cleared); one new saved key fails it. check: run it at that commit and name any other value
-  that a start changes; keys may not differ. A floor connected and an agent hired now save the sample's keys. Unknown fields
-  on settings, a floor, an agent and a QA record survive a load; an unknown top-level key is dropped (init copies a
-  fixed list), so a top-level key of a later version is lost when an older version starts on the file. A file with
+  that a start changes; keys may not differ. A floor connected and an agent hired now save the sample's keys. Unknown
+  fields on settings, a floor, an agent and a QA record survive a load; an unknown top-level key is dropped (init copies
+  a fixed list), so a top-level key of a later version is lost when an older version starts on the file. A file with
   only settings, repos, agents and qa (the first version's keys) loads with autoMerge true and holdPaths [].
   Logging: none.
 
@@ -240,55 +245,59 @@ file aside was rejected too: if the office stops before its first save there is 
 a "first run". A new version that can't load the state isn't rolled back by the launcher (`rollBack` in office.mjs
 covers install and build only): the office stops with the message, and the state stays as the old version left it.
 
-- [ ] Task 2.1: The state file's rules in a module of their own. (depends on PR 1)
+- [x] Task 2.1: The state file's rules in a module of their own. (depends on PR 1)
   Files: `server/stateFile.ts` (new), `server/journal.ts` (edit), `server/stateFile.test.ts` (edit).
   journal.ts: `writeAtomic(file: string, data: string, flush = false)`: passes `{ flush }` to `fs.writeFile`, so the
   bytes are on disk before the rename (a power cut is how a renamed file ends up empty). Other callers don't change.
   stateFile.ts:
   `export class StateFileError extends Error {}`: the office must not start; its message is for the manager.
   `export const stateCopyFile = (file: string) => file + '.last-good'` (demo-state.json gets its own the same way).
-  `export type StateLoad = { from: 'new'; copyAt: number | null } | { from: 'state' } |`
+  `export type StateLoad = { from: 'new'; earlier: string | null } | { from: 'state'; keep: () => Promise<void> } |`
   `{ from: 'copy'; copyAt: number; aside: string; problem: string }`.
   `export async function loadStateFile(file: string, take: (loaded: Record<string, unknown>) => void):`
   `Promise<StateLoad>`. `take` is the caller's clean-up; it may throw and may be called twice.
-  1. Read the file. `ENOENT` only: `from: 'new'`, with the copy's date if there is one (nothing is written).
+  1. Read the file. `ENOENT` only: `from: 'new'`. A copy that is left is renamed to `<file>.earlier-<time>`: the next
+     start would put the new office's state in its place, and the file may be gone by mistake.
   2. `EBUSY`, `EPERM`, `EACCES`: try five times, 200 ms apart (virus scanners and backups on Windows). Still failing,
      or any other read error: `StateFileError`. The file may be whole, so it isn't set aside and the copy isn't used.
   3. Parse: a plain object whose `repos` and `agents` are arrays (every version since the first saved both). An empty
      file, `null`, `[]`, `{}`, cut-off JSON and NUL bytes are damaged. Then `take(loaded)`; a throw is damaged too.
-  4. Good: write the text just read to the copy with `writeAtomic(..., true)`, before the office saves anything. A
+  4. Good: `keep()` writes the text just read to the copy with `writeAtomic(..., true)`. `init` calls it as its last
+     step: a later part of the start can still trip over the file, and then the last copy is the one that works. A
      failed copy (full disk) is a `console.warn` and the office goes on.
-  5. Damaged: read, parse and `take` the copy. Only if that works: `fs.copyFile` the damaged file to
-     `<file>.damaged-<yyyymmdd-hhmmss>` with `COPYFILE_EXCL`; a name that is taken gets `-2`, `-3` and so on. The state
+  5. Damaged: read, parse and `take` the copy. Only if that works: write the damaged file's bytes to
+     `<file>.damaged-<yyyymmdd-hhmmss>` (`wx`, flushed); a name that is taken gets `-2`, `-3` and so on. The state
      file itself stays damaged: the office's first save replaces it (Task 2.2), when old work is dropped. With the
      copy's text put there now, an office that stopped before that save would start on it as on any other file, and take
      the old work up.
   6. No copy, a damaged copy, or a file that can't be set aside: `StateFileError`, and nothing on disk has changed. It
-     names the file, the problem and the way on: repair it, or move it away to start a new office.
+     names the file, the problem and the way on: repair it, or move it away to start a new office. While the copy is or
+     may be whole (it is locked, or the disk is full) it says to start again instead.
   Tests (temp folder each): missing gives `new` and writes no file; '', '{"repos":[', NULs, 'null', '[]' and '{}'
   without a copy reject, name the file and leave its bytes and the folder's listing as they were; the same with a copy
   call `take` with the copy and leave the damaged bytes in the aside file and in the state file; twice within one second
-  leaves two aside files; a `take`
-  that throws on the first text only; a damaged copy too; `EBUSY` twice then the text (spy on `fs.readFile`) loads;
-  `EBUSY` for ever rejects and leaves both files; a good load writes a copy equal to the text; a copy that can't be
-  written still loads. Today every damaged case ends in an empty office.
+  leaves two aside files; a `take` that throws on the first text only; a damaged copy too; `EBUSY` twice then the text
+  (spy on `fs.readFile`) loads; `EBUSY` for ever rejects and leaves both files; a good load writes a copy equal to the
+  text; a copy that can't be written still loads. Today every damaged case ends in an empty office.
   Logging: `debugLog('state', 'loaded', { from, bytes })`. Never the text, and never JSON.parse's own message: it
   quotes the file, which holds chats and preview env values. A `SyntaxError` is reported as "it is not whole JSON
   (<n> bytes)", an empty file as "it is empty", a throwing clean-up by its name and message.
 
-- [ ] Task 2.2: The office starts from it, or not at all. (depends on 2.1)
+- [x] Task 2.2: The office starts from it, or not at all. (depends on 2.1)
   Files: `server/swarm.ts` (`init`, `reconcileRestart`, `writeStateFile`, `sweepMachines`), `server/reconcile.ts`,
-  `server/index.ts`, `server/reconcile.test.ts`, `server/stateFile.test.ts` (edit).
+  `server/restartRecovery.ts`, `server/index.ts`, `scripts/smoke-package.mjs` (edit); tests: `server/stateRecovery.test.ts`
+  (new), `server/reconcile.test.ts`, `server/restartRecovery.test.ts` (edit).
   init: the `try {` line becomes `const cleanUp = (loaded: Partial<Persisted>) => {` and `} catch { // first run }`
   becomes `};`. The clean-up between them keeps its text and indentation, so upstream merges stay clean. Then
   `const fresh = structuredClone(this.state)` and `loadStateFile(STATE_FILE, take)`, where `take` first puts back
   `structuredClone(fresh)` and `messageSeq = 1`, so a half-done first try leaves nothing behind, and calls `cleanUp`.
   `from: 'copy'`: `console.warn` and `postMessage('office', ...)`: "The office's saved state was damaged (<problem>), so
   it started from the copy made at its last start (<date>). People, floors, settings and results from after that are
-  missing. Open work starts over from the queue. Pull requests that had passed QA are tested again. The CEO's chats,
-  plans and reviews from the copy are dropped: ask again for what you still need. The damaged file is kept as <aside>."
+  missing. Open work starts over from the queue, and QA tests the open pull requests again. The CEO's chats, plans,
+  reviews and team proposals from the copy are dropped: ask again for what you still need. The damaged file is kept as
+  <aside>."
   The copy names who was at work and what the CEO was doing at the last start, so taking that up would do old work
-  again. `this.recovered` and `this.recovering` (new private fields, not saved) turn true right after `loadStateFile`
+  again. `this.stateLost` and `this.recovering` (new private fields, not saved) turn true right after `loadStateFile`
   returns, before the phone message: that message starts a save 1.5 s later, and `init` waits for the voice, the cloud,
   the terminal keeper and the Boxes before it gets to `reconcileRestart`. In this run:
   - Nothing is saved and no work is handed out until the old work is dropped: `writeState` and `schedule` return at once
@@ -298,25 +307,33 @@ covers install and build only): the office stops with the message, and the state
     `recovering` off. A save that fails is a `StateFileError`: the office stops, as work handed out now would be done
     again after the next start. An office that stops before that save leaves the damaged file, so its next start takes
     the copy again, by the same rules.
-  - Nobody resumes. `ReconcileAgent` gains `recovered: boolean`, and `reconcileRestart` passes `this.recovered`. With it
-    `reconcileStep` gives open work 'reattach' if the copy has the agent at work and their CLI is followed, else
+  - Nobody resumes. `ReconcileAgent` gains `recovered: boolean`, and `reconcileRestart` passes `this.recovering`. With
+    it `reconcileStep` gives open work 'reattach' if the copy has the agent at work and their CLI is followed, else
     'requeue', whatever the desk; today it says 'keep' for 'stopped' and 'error' with a desk and always for 'done'. A
     CLI that works for one the copy has as stopped (the manager wrote to them later) isn't followed: `reconcileRestart`
     takes up only who was at work, and `init` closes the rest. So everyone else with a task is cleared and the work
     goes back in line, no strike: a desk may hold a later task's work, and a message would resume the old conversation
     there. `prepareDesk` saves what is on a desk as leftovers before its next task, and an open pull request keeps its
-    QA record. A CLI the terminal keeper or a Box kept is followed only if its `resumeId` is known and is the copy's
-    `sessionId`.
-  - Every 'passed' QA record goes back to 'queued' before the first sync, which would merge it. What was decided about
-    that same commit after the copy (requested changes, a later failed round) is lost, so QA looks at it once more.
+    QA record. A CLI the terminal keeper or a Box kept is followed only on an issue, and if its `resumeId` is known and
+    is the copy's `sessionId` (`followKeptCli`).
+  - Every QA record with a verdict ('passed', 'failed', 'fixing', 'needs-human') goes back to 'queued' before the first
+    sync, which would merge a passed one. What became of the pull request after the copy (new commits, requested
+    changes, a later round) is lost, so an old pass merges nothing and old findings send nobody out. `passedSha` goes
+    from all of them, and `testedSha` takes its place, where the next review starts. Only what the manager asked for
+    (`fixReason: 'manager'`) stays as it is.
+  - The CEO's saved conversation goes, or the next chat goes on with an old plan, and open team proposals are rejected
+    (with team changes on auto the first scheduler pass would carry them out).
   - Of `ceo.job` and `ceo.queue` only triage and onboard jobs stay. An old plan or chat would run first and can file its
     issues twice; an onboarding files none and nothing else would study that floor; a stuck pull request that isn't
     `escalated` yet has only its triage job to reach the manager.
-  - `sweepMachines()` returns at once, so machines of people hired after the copy are still there if the manager repairs
-    the file. The next start sweeps as usual; unpushed work is saved to leftovers as today. In a Box whose agent the
-    copy doesn't know the CLI would work on, on an issue somebody else gets now: before the recovery ends, `init` stops
-    the CLIs there (`sweepStrays(machine, [])` for each of `boxMachines.list()` that no agent has) and pauses the Box.
-  `from: 'new'` with a `copyAt`: `console.warn` only, naming the copy. No file at all: as today.
+  - `sweepMachines()` returns at once (`stateLost`), so machines of people hired after the copy are still there if the
+    manager repairs the file, and `pruneQaShots` waits too. The next start sweeps as usual; unpushed work is saved to
+    leftovers as today. In a Box whose agent the copy doesn't know the CLI would work on, on an issue somebody else gets
+    now: before the recovery ends, `init` stops the CLIs there (`sweepStrays(machine, [])` for each of
+    `boxMachines.list()` that no agent has) and pauses the Box. It waits at most 30 s for that: the office opens only
+    afterwards.
+  `from: 'new'` with an `earlier`: `console.warn` and a phone message that say where it is and how to go back to it, and
+  `stateLost`, so its machines stay for this run. No file at all: as today.
   writeStateFile: `writeAtomic(STATE_FILE, JSON.stringify(this.state, null, 2), true)` instead of its own temp and
   rename; the path is the same, and a locked file is now tried again.
   index.ts: `await swarm.init()` in a try: a `StateFileError` prints its message and `process.exit(1)`; anything else
@@ -343,15 +360,16 @@ covers install and build only): the office stops with the message, and the state
   Logging: the two `console.warn`s above. Paths, dates and sizes only.
 
 Docs: docs/how-it-works.md "Where things live": two lines after state.json, for `state.json.last-good` (the state the
-office last started from, renewed at every start) and `state.json.damaged-<time>` (kept when a file couldn't be loaded;
-yours to delete), and two sentences: after a start from the copy open work starts over and the CEO's chats, plans and
-reviews are dropped;
+office last started from, renewed at every start), `state.json.damaged-<time>` (kept when a file couldn't be loaded)
+and `state.json.earlier-<time>` (both yours to delete), and two sentences: after a start from the copy open work starts
+over and the CEO's chats, plans and reviews are dropped;
 a state the office can't read and has no copy of stops the start. CLAUDE.md code map: one line for `stateFile.ts`.
 Gate: a demo with its own SWARM_HOME and port. Start, stop, look at `demo-state.json.last-good`; cut the state file in
 half and start: same floors and team, the phone message, a `.damaged-` file, and the console line (issues and pull
 requests start afresh at every start: the demo's GitHub lives in memory). Cut both: the office refuses, exit code 1,
 both files unchanged. Delete both: a fresh demo. Through the launcher in a throwaway clone, after a build:
 `node scripts/office.mjs --demo` ends with the message on its console (with `--dev` it waits for a file change).
+CI: `scripts/smoke-package.mjs` starts the packed office on a cut file and expects exit code 1 and the same bytes.
 Risks: the copy is as old as the last start, so an office that runs for weeks can lose weeks; the message says so.
 Risks: after a recovery work under way is done again from the issue; what lay on the desks is in leftovers.
 Risks: settings made after the copy (hold paths, later "I approve every merge") are off again after a recovery, and an

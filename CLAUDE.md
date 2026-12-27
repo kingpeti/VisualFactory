@@ -155,6 +155,10 @@ Server (`server/`, Node + Express 5 + ws, run by tsx in development; esbuild bun
 - `officeUpdate.ts`: the office's self-update: the drain decision, the launcher contract (IPC, `last-update.json`).
 - `officeLock.ts`: one office per `SWARM_HOME`: `claimOffice` makes `<SWARM_HOME>/office.lock/<epoch>` (pid, port), takes over a dead
   office's lock, refuses a live one; `index.ts` claims it before `new Swarm`.
+- `stateFile.ts`: the state file at a start: `loadStateFile` falls back to the copy of the last start
+  (`state.json.last-good`, renewed once the office runs) when the file is damaged, which is set aside, and refuses
+  without one (`StateFileError`: exit 1). `Swarm`'s `startRecovery` / `endRecovery` drop the copy's old work before
+  anything is saved or handed out.
 - `pacing.ts`: pacing new work after Claude's usage warnings: the start/skip decision and the usage state.
 - `presence.ts`: shared presence: relays tabs' poses, emotes and pings on `/ws` to their floor (pure interest and rate
   rules), never saved; `demoVisitors.ts` walks the demo's fake visitors. Names and limits in `shared/presence.ts`.
