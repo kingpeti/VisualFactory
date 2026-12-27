@@ -111,6 +111,8 @@ async function openCode(options: object = OPTIONS, { refuse, failsOnce }: { refu
     says: (type: string, data: object = {}) => bus.emit('event', { type: `session.${type}`, data: { sessionID: SESSION, ...data } }),
   };
 }
+/** The office has heard whether the plugin is there. */
+const HEARD = { Ready: () => ({ heard: true }), Gone: () => ({ heard: true }) };
 /** Until the plugin has seen what OpenCode said. */
 const settle = async () => {
   for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve));
@@ -121,7 +123,7 @@ beforeEach(() => {
   folder = fs.mkdtempSync(path.join(os.tmpdir(), 'opencode plugin-'));
   for (const [name, text] of Object.entries(OPENCODE_PLUGIN_FILES)) fs.writeFileSync(path.join(folder, name), text);
   told.length = asked.length = ready = gone = 0;
-  answers = { Ready: () => ({ heard: true }), Gone: () => ({ heard: true }) };
+  answers = { ...HEARD };
   cleanUps = [];
   delete (globalThis as Record<symbol, unknown>)[Symbol.for('cubefarm.office')];
   vi.stubGlobal('fetch', async (url: string, { body }: { body: string }) => {
@@ -137,6 +139,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  Object.assign(answers, HEARD); // or they'd tell it again, in the next test too
   for (const stop of cleanUps) stop();
   vi.useRealTimers();
   await settle(); // they tell the office, which must still be the stand-in

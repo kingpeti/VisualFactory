@@ -891,12 +891,13 @@ describe('an OpenCode agent in a terminal', () => {
     const again = new AgentTerminal();
     await reconnectClis(() => again);
     const cb = callbacks();
-    start(again, cb, { cli: 'opencode', prompt: '', reattach: true, keepAlive: true });
+    const handle = start(again, cb, { cli: 'opencode', prompt: '', reattach: true, keepAlive: true });
     await later(5000);
     expect(handleHook('kept', { hook_event_name: 'Ready' })).toEqual({ heard: true }); // told again
     expect(keeper.adoptedMeta).toMatchObject({ gone: false });
     await later(120_000);
     expect(cb.finished).not.toHaveBeenCalled();
+    handle.stop();
   });
 
   it("is closed at its prompt when OpenCode drops the office's plugin there", async () => {
