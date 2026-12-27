@@ -23,8 +23,9 @@ office should work on. The M0+M1 tasks are issues #1-#13, the M2 platform rules 
 
 ## Baseline
 
-How an office behaves that uses none of the M2b features (projects, pauses per provider, approval of every merge),
-pinned by tests on main at `79a9a43`. The functions are in `server/swarm.ts`, the tests in `server/`.
+How an office behaves that uses none of the M2b features (projects, pauses per provider, approval of every merge).
+The tests came with #137 and describe the code of main at `79a9a43`, the commit before it. The functions are in
+`server/swarm.ts`, the tests in `server/`.
 
 | What | Functions | Tests |
 |------|-----------|-------|

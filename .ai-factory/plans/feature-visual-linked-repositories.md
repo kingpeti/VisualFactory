@@ -24,11 +24,11 @@ M2b Linked repositories, limits and human merge of VisualFactory (GitHub milesto
 - How this plan was made: six planners read the code at c03cae8, two critics attacked the draft (24 findings), the
   findings were checked against the code and applied, and an independent check found 17 more small corrections, also
   applied. Nothing was run: names and behaviour come from reading, sizes are estimates.
-- #109's split of long functions runs in another session. On main since #135: `consoleSections.tsx`, `ceo.ts`,
-  `ceoFiles.ts`, `agentRunner.ts`, `clis.ts`. Still open as #136: `server/cliRunner.ts` and `docs/fork.md`. **PRs 9, 10
-  and 11 start only when `class CliSession`, `CliStart` and `BootWatch` are in `server/cliRunner.ts` on main.** The
-  others don't wait.
-- Baseline: main b98d1d2, Node 24 as in CI, green on ubuntu, windows and macos.
+- #109's split of long functions is on main (#117, #135, #136), so no PR waits for it. It cut `consoleSections.tsx`,
+  `ceo.ts`, `ceoFiles.ts`, `agentRunner.ts` and `clis.ts` by subject, and the CLI runtime into files: `CliSession` and
+  `startCliSession` are in `server/cliSession.ts`, `CliStart` and `BootWatch` in `server/cliStart.ts`, the hook routes,
+  the helper programs and the kept CLIs in `server/cliRunner.ts`.
+- Baseline: main 79a9a43, Node 24 as in CI, green on ubuntu, windows and macos.
 - Safety (CLAUDE.md): never touch the live office (`C:\Projects\office-swarm`, ports 4317/5317, `~/.cubefarm`), demo mode
   only: `npm run build`, then `SWARM_HOME="$PWD/.swarm-home" SWARM_PORT=4391 node --import tsx server/index.ts --demo`.
 - Checks per PR: `npm run typecheck`, the affected Vitest files per task, full `npm test` and `npm run build`. UI changes
@@ -130,8 +130,7 @@ One commit per task, squashed at the merge. PR 1 starts with `docs(aif): plan M2
 ### Phase 1: Pin today's scheduling, merging, restarts, state and prompts (M2b, PR 1)
 PR: `test(server): pin today's office before projects and pauses`. Closes #25. Branch
 `feature/visual-linked-repositories`, with this plan.
-Depends on nothing. Doesn't wait for the rest of #109's split: of its files this PR edits only docs/fork.md, in another
-section, and the prompts it pins stay in ceo.ts. Tests and one docs section, no runtime change, no paid model call.
+Depends on nothing. Tests and one docs section, no runtime change, no paid model call.
 The merge gate, holds, races and re-tests are well covered (mergeGate, mergeHolds, mergeRaces, mergeRetest), restart
 decisions are tested as pure functions (reconcile, restartRecovery, qaOrphans, fixOutcome), and the developer's and
 QA's system prompts are pinned word for word (`BEFORE` in prompts.test.ts). Nothing pins what M2b changes. The order
@@ -230,7 +229,7 @@ Risks: about 550 changed lines, most of them the state sample and prompt texts; 
 
 ### Phase 2: Keep a copy of state.json, never save over a damaged one (M2b, PR 2)
 PR: `fix(server): never save over a state file that failed to load`. Closes #118. Branch `feature/visual-state-safety`.
-Depends on PR 1. Doesn't wait for the rest of #109's split, which changes none of these files.
+Depends on PR 1.
 `Swarm.init()` reads, parses and cleans up the state in one `try` whose `catch` says `// first run`. A cut-off file, an
 empty one or a `null` in `agents` leaves the empty default state (or, if a later line throws, a half cleaned one), and
 the `save()` at the end of `init()` writes it over the file 1.5 s later. `sweepMachines()` removes every agent's
@@ -260,13 +259,14 @@ covers install and build only): the office stops with the message, and the state
   4. Good: write the text just read to the copy with `writeAtomic(..., true)`, before the office saves anything. A
      failed copy (full disk) is a `console.warn` and the office goes on.
   5. Damaged: read, parse and `take` the copy. Only if that works: `fs.copyFile` the damaged file to
-     `<file>.damaged-<yyyymmdd-hhmmss>` with `COPYFILE_EXCL`, then replace the file with the copy's text by
-     `writeAtomic(..., true)`. No moment without a state.json, so a crash in between only repeats this step.
+     `<file>.damaged-<yyyymmdd-hhmmss>` with `COPYFILE_EXCL`. The state file itself stays damaged: the office's first
+     save replaces it (Task 2.2), when old jobs are dropped. With the copy's text put there now, an office that stopped
+     before that save would start on it as on any other file, and take the old work up.
   6. No copy, a damaged copy, or a file that can't be set aside: `StateFileError`, and nothing on disk has changed. It
      names the file, the problem and the way on: repair it, or move it away to start a new office.
   Tests (temp folder each): missing gives `new` and writes no file; '', '{"repos":[', NULs, 'null', '[]' and '{}'
   without a copy reject, name the file and leave its bytes and the folder's listing as they were; the same with a copy
-  call `take` with the copy, leave the damaged bytes in the aside file and the copy's text in the state file; a `take`
+  call `take` with the copy and leave the damaged bytes in the aside file and in the state file; a `take`
   that throws on the first text only; a damaged copy too; `EBUSY` twice then the text (spy on `fs.readFile`) loads;
   `EBUSY` for ever rejects and leaves both files; a good load writes a copy equal to the text; a copy that can't be
   written still loads. Today every damaged case ends in an empty office.
@@ -288,6 +288,9 @@ covers install and build only): the office stops with the message, and the state
   need. The damaged file is kept as <aside>."
   The copy names who was at work and what the CEO was doing at the last start, so taking that up would do old work
   again. `this.recovered = true` (new private field, not saved) is set before `reconcileRestart`, and in this run:
+  - Nothing is saved until the old work is dropped: `writeState` returns at once while `this.recovering` is true, and
+    `init` ends that with `await this.writeState()` after `reconcileRestart` and `ensureCeo`, before `finishRestart`. An
+    office that stops before leaves the damaged file, so its next start takes the copy again, by the same rules.
   - Nobody resumes: `resumable: !this.recovered && resumesAfterRestart(...)`. Open work goes back in line, no strike,
     and `prepareDesk` saves what is on a desk as leftovers before its next task. A CLI the terminal keeper or a Box kept
     is followed only if its `resumeId` is known and is the copy's `sessionId`.
@@ -311,7 +314,8 @@ covers install and build only): the office stops with the message, and the state
   queued runs that triage; a copy with a working agent (`demo: false`, saved
   session, desk there) puts the issue back in line and resumes no session; a kept CLI on another or an unknown session
   isn't followed, one on the copy's session is; from an undamaged file the same agent resumes and the job is taken up;
-  a second start is `from: 'state'` and sweeps; the overlapping saves test stays; a missing file starts the demo.
+  a second start is `from: 'state'` and sweeps; one that stopped before its first save (`issueState` never answers) is
+  `from: 'copy'` again and starts no CEO session; the overlapping saves test stays; a missing file starts the demo.
   Logging: the two `console.warn`s above. Paths, dates and sizes only.
 
 Docs: docs/how-it-works.md "Where things live": two lines after state.json, for `state.json.last-good` (the state the
@@ -337,7 +341,7 @@ an agent can merge through the office with the manager's login; `serverToolCalls
 a tool's input, so nobody sees what a web fetch or `browser_navigate` opens. A new pure file knows the office's
 addresses, read live at each check and not saved in `OfficeRules`, since a kept CLI outlives a restart on another port.
 Rejected: refusing every line that names the address (commit messages, grep), and Playwright's `--blocked-origins`
-(gives the agent no reason). Doesn't wait for the rest of #109's split: that leaves the functions edited here alone.
+(gives the agent no reason).
 
 - [ ] Task 3.1: Know the office's address in a text and in a shell line. (depends on nothing) (#119)
   Files: `server/officeAddress.ts`, `server/officeAddress.test.ts` (new).
@@ -428,9 +432,6 @@ Gate: a demo on its own SWARM_HOME and SWARM_PORT: issue number % 3 = 1 shows th
 scripts on the real CLIs (stand-in model, no usage), as builder and tester. The demo writes no helper programs: check
 index.ts's order (address, `init()`, listen) in the diff.
 Risks:
-- Task 3.3 and the rest of #109's split (#136) both change the import line from clis.ts in server/cliRunner.ts:
-  whichever merges second
-  carries it over by hand.
 - An OpenCode kept through a restart on another port keeps the plugin with the old one; the live check still covers it.
 - Still gets through until pairing (#128): a script file, an address computed in code, `nc`, a clicked link.
 - A line refused by mistake: only a web client or code with a call can be, and the text says what to do instead.
@@ -438,8 +439,7 @@ Risks:
 
 ### Phase 4: Every merge waits for the manager (M2b, PR 4)
 PR: `feat(merge): let a floor hold every merge for the manager`. Closes #120. Branch `feature/visual-approve-merges`.
-Needs the part of #109's split that is on main since #135; doesn't wait for the rest. Depends on PR 3
-(agents can't reach the Merge route) and PR 1's tests.
+Depends on PR 3 (agents can't reach the Merge route) and PR 1's tests.
 `advanceMerges` returns at once when a floor's auto-merge is off, so after QA passed, red checks aren't run again and
 conflicts aren't sent back. A held PR takes every step but the merge and the branch update, but `holdReason` needs a
 changed file that matches, so `**` lets a PR with an empty file list merge. Chosen: a floor flag that `holdFor` answers
@@ -500,13 +500,18 @@ gap stays), and a saved approval (it would outlive the commit; Merge acts at onc
   swarm.writeState()` when it is in the body, as `holdPaths` does: a crash must not lose the switch.
   `mergeBody` gets `passedSha: z.string().regex(/^[0-9a-f]{7,64}$/i, 'must be a commit').optional()`.
   `qaView` sends `passedSha` while the record is `passed`. `mergePull(repoId, number, method = 'squash', seenSha?:
-  string)`: on a floor that approves, with a record that passed at another commit than `seenSha`, a 409 "QA passed newer
-  commits of PR #n since you looked: check them, then merge", before GitHub is asked. It compares with the record and
-  not with the PR list, which can be 45 s old. Without `seenSha`, or on other floors: as today. Merge anyway
-  (needs-human) has no such commit.
-  Tests: 'yes' for the flag and 'main' for the commit are 400; the client's bodies pass; seen A and passed B is a 409
-  without a GitHub call; seen B merges B; none merges; the same mismatch on a floor without the setting merges.
-  Logging: `debugLog('merge', 'refused: not the commit seen', { repo, pr, seenSha, passedSha })`.
+  string)`: on a floor that approves, what the manager saw and the record have to agree, or it is a 409 before GitHub is
+  asked. It compares with the record and not with the PR list, which can be 45 s old.
+  - With `seenSha`: the record is `passed` at that very commit. Passed at another one: "QA passed newer commits of PR #n
+    since you looked: check them, then merge". Not `passed` any more, or gone: "PR #n no longer stands as passed: look at
+    it again". Else a stuck head (needs-human, which merges unpinned) would go in without the Merge anyway question.
+  - Without `seenSha` (Merge anyway, a PR without a QA record, a tab from before the update): refused when the record is
+    `passed`: "PR #n has passed QA: reload the page, check it, then merge". Otherwise as today.
+  On other floors nothing changes, with or without it.
+  Tests: 'yes' for the flag and 'main' for the commit are 400; the client's bodies pass; seen A and passed B, seen A and
+  now needs-human, seen A and no record, none and passed: each a 409 without a GitHub call; seen B merges B; none on a
+  needs-human one merges its head; each of the four on a floor without the setting merges as today.
+  Logging: `debugLog('merge', 'refused: not the commit seen', { repo, pr, seenSha, passedSha, status })`.
 
 - [ ] Task 4.3: The console, the boards, pocket mode and the demo. (depends on 4.2)
   Files: `client/src/api.ts`, `client/src/qaCard.ts`, `client/src/dashboard/review.ts`,
@@ -520,7 +525,7 @@ gap stays), and a saved approval (it would outlive the commit; Merge acts at onc
   waits for you to press Merge"; the
   panel's label reads "You approve every merge".
   `api.mergePull(repoId, n, method = 'squash', passedSha?: string)`: KanbanView's `merge` and PocketApprovals read
-  `qa.passedSha` before they open the question, so a pass that lands while it is open is refused.
+  `qa.passedSha` before they open the question, so a pass that lands, or is lost, while it is open is refused.
   FloorRow: a checkbox "I approve every merge" beside Auto-merge, usable while auto-merge is off (else a floor would
   have to merge what waits before it can be protected), checked and disabled while the office switch is on. Under it,
   when on: "This holds what the office merges. It doesn't stop a cloud agent, a settings file that changes the git
@@ -720,14 +725,14 @@ something else than was shown).
 
 - [ ] Task 6b.1: The split: proposed by the CEO, filed after a tap. (depends on PR 6a) (#122)
   Files: `server/split.ts`, `split.test.ts`, `ceoSplit.test.ts` (new); `shared/types.ts`, `server/ceo.ts`, `swarm.ts`,
-  `agentRunner.ts` and their tests (edit). `IssueSplit { project: string; status: 'waiting'
-  | 'filed' | 'declined' | 'replaced'; issues: { repoId; title; body; waitsFor: number[]; number?: number }[] }` on
-  `PhoneMessage.split?`, saved with the messages. Tool `propose_split`, offered only with projects
+  `agentRunner.ts` and their tests (edit). `IssueSplit { id: string; project: string; filingSince?: number; status:
+  'waiting' | 'filed' | 'declined' | 'replaced'; issues: { repoId; title; body; waitsFor: number[]; number?: number }[]
+  }` on `PhoneMessage.split?`, saved with the messages. Tool `propose_split`, offered only with projects
   (`createOfficeTools(handlers, projects = false)`, `projectTools` beside #109's `issueTools`): `{ summary:
   z.string().min(1).max(600), issues: z.array(z.object({ floor: z.number().int(), title: z.string().min(1).max(120),
   body: z.string().max(6000), waits_for: z.array(z.number().int().positive()).max(5).optional() })).min(1).max(12) }`;
-  `waits_for` are places in the list, from 1. `ceoSystemPrompt({ projects?: boolean })` adds one rule when true: work
-  on several floors of a project goes through propose_split and waits for the manager's File button, a yes in a message
+  `waits_for` are places in the list, from 1. `ceoSystemPrompt({ projects?: boolean })` adds one rule when true: work on
+  several floors of a project goes through propose_split and waits for the manager's File button, a yes in a message
   isn't one; one floor's work goes as usual.
   `planSplit(input, floors, projects): IssueSplit` refuses floors outside one project, a place that isn't earlier (so
   no cycle) and chains over two steps. `Swarm.proposeSplit` wants `ceoAsked` and posts the summary as the CEO's
@@ -742,22 +747,31 @@ something else than was shown).
   unchanged. Logging: debugLog scope `split`: message id, count, status; never titles or bodies.
 
 - [ ] Task 6b.2: File, Not now, and a message that isn't trimmed. (depends on 6b.1) (#122)
-  Files: `server/swarm.ts`, `restInput.ts`, `index.ts`, `ceoSplit.test.ts`, `shared/message.ts`, `message.test.ts`,
-  `client/src/store.ts`, `store.test.ts` (edit).
+  Files: `server/swarm.ts`, `backend.ts`, `github.ts`, `demo.ts`, `restInput.ts`, `index.ts`, `ceoSplit.test.ts`,
+  `shared/message.ts`, `message.test.ts`, `client/src/store.ts`, `store.test.ts` (edit).
   `decideSplit(id: number, decision: 'file' | 'decline')`, POST `/api/ceo/splits/:id`, `splitBody = z.object({
   decision: z.enum(['file', 'decline']) })`. File: in list order, one at a time, `Depends on owner/repo#N` written with
-  `setDependsOn` from the numbers GitHub gave, with `fileIssue`'s "Filed by" line, state written after each; then its
-  floors sync. A failure or a restart leaves it waiting with the numbers so far, and File goes on from there; an open
-  issue with the same title and body (a crash before the save, or a start from PR 2's copy) is taken as filed. 409
-  while filing, once decided, or when a floor is gone. A decided split drops its bodies, and each change goes out as
-  the same `message` again.
+  `setDependsOn(body, [...dependencyRefs(body), ...the numbers GitHub gave])`, each once: it replaces what a body says
+  it waits for, so what the manager read there has to be passed on. `fileIssue`'s "Filed by" line follows, and a hidden
+  `<!-- cubefarm split <id>/<place> -->` (`id`: a randomUUID of the split). State is written after each; then its floors
+  sync. A failure or a restart leaves it waiting with the numbers so far, and File goes on from there.
+  `filingSince` is saved before the first `createIssue`. When File finds it set, the next issue without a number may be
+  on GitHub already, so `Backend.findIssue(fullName, mark, since): Promise<number | null>` looks for its mark first: `gh
+  api --paginate` over `repos/<name>/issues?state=all&since=..`, open and closed (an agent may have finished it
+  meanwhile), from an hour before `filingSince` as this computer's clock may be fast, and no search, whose index lags. A
+  failed look-up files nothing and the split goes on waiting. Rejected: the same title and body, which can be somebody
+  else's issue. 409 while filing, once decided, or when a floor is gone. A decided split drops its bodies, and each
+  change goes out as the same `message` again.
   `latestMessages(messages, count): PhoneMessage[]` (shared/message.ts): the last `count`, and every older one whose
   split is `waiting`, by id. `postMessage` (200), `snapshot` (100) and the store's `message` case (200) use it: a
   waiting split is never trimmed and always in the snapshot. There is at most one per project, so the list stays small.
-  Tests: nothing is filed before the tap; order and body lines; `createIssue` fails on the second, File again: two
-  issues, not three; Not now files nothing. 250 later messages, then a reload: the card is there and File works (today
-  gone); once decided it is trimmed like any other. A restart after File (a second Swarm in the same process on the
-  saved file, where the fake GitHub keeps its issues): the second issue still waits. Logging: as in 6b.1.
+  Tests: nothing is filed before the tap; order and body lines; a body with "Depends on acme/api#4" that also waits for
+  item 1 names both; `createIssue` fails on the second, File again: two issues, not three; the first one filed but its
+  number not saved, then found while open and once closed: still two, and the second waits for it; another issue with
+  the same title and body isn't taken for it; `findIssue` rejects: nothing is filed; Not now files nothing. 250 later
+  messages, then a reload: the card is there and File works (today gone); once decided it is trimmed like any other. A
+  restart after File (a second Swarm in the same process on the saved file, where the fake GitHub keeps its issues): the
+  second issue still waits. Logging: as in 6b.1.
 
 - [ ] Task 6b.3: The split on the phone. (depends on 6b.2) (#122)
   Files: `client/src/ui/SplitCard.tsx` (new), `Phone.tsx`, `store.ts`, `store.test.ts`, `api.ts`, `styles.css` (edit).
@@ -1070,7 +1084,7 @@ Risks: about 430 changed lines, 180 of them tests (estimate).
 
 ### Phase 9: Usage limits per provider, kept over a restart (M2b, PR 9)
 PR: `feat(usage): pause each provider at its own usage limit`. Closes #125. Branch `feature/visual-provider-limits`.
-Waits for the rest of #109's split (`CliSession` and `CliStart` in server/cliRunner.ts). Depends on PR 8b.
+Depends on PR 8b.
 Today `pausedUntil` in server/swarm.ts is one number in memory: `schedule` returns on `limited()` before the CEO's queue
 and every floor, whatever CLI an agent runs, and a restart starts at 0. `CliSession.turnedAway` (StopFailure) takes
 every `rate_limit` for the usage limit and passes on the first full window's reset, not the latest. Since 2.1.234 Claude
@@ -1102,7 +1116,7 @@ issue: two agents could build it. Approach: a saved list of pauses by provider, 
   (not your usage limit)" are null; "You've hit your weekly limit · resets Mon 12:00am" is next Monday. Logging: none.
 
 - [ ] Task 9.2: Claude Code sessions tell a usage limit from a short 429. (depends on 9.1)
-  Files: `server/cliRunner.ts`, `server/cliSession.test.ts` (edit).
+  Files: `server/cliSession.ts`, `server/cliStart.ts`, `server/cliSession.test.ts` (edit).
   `CliSession.usageResets` becomes `usageWindows: Map<string, UsageWindow>`, filled in `usageSeen`. `turnedAway` asks
   `claudeLimit` with `body.last_assistant_message`; at a limit it calls `cb.limited?.(limit.resetsAt)` and `finish(...,
   false)`, so the CLI closes instead of staying at its prompt. `CliStart.claudeSettings` gains
@@ -1180,7 +1194,7 @@ Claude's Opus-only and Sonnet-only limits pause all of Claude, as today. About 5
 
 ### Phase 10: End an agent's session when a Codex turn fails (M2b, PR 10)
 PR: `fix(codex): end an agent's session when its turn fails`. Closes #104. Branch `feature/visual-codex-failed-turn`.
-Waits for the rest of #109's split (`CliSession` and `CliStart` in server/cliRunner.ts). Depends on PR 9.
+Depends on PR 9.
 Codex runs neither notify nor a hook when a turn fails: it prints a `■` line and goes back to its prompt. Only the CEO's
 session reads that: `CliStart.startHere` calls `watchFailure` for `role === 'ceo'` alone. An agent stays 'working' until
 watchdog.ts nudges (QUIET_MS, 20 minutes) and puts the work back in line (NUDGE_WAIT_MS, 10 more).
@@ -1205,7 +1219,7 @@ that is already on the screen.
   and 12:05 PM; `utc` shifts by the offset; a limit without a time; the three that aren't limits. Logging: none.
 
 - [ ] Task 10.2: Watch every Codex session for a failed turn. (depends on 10.1)
-  Files: `server/cliRunner.ts`, `server/agentRunner.ts` (SessionResult), `server/cliSession.test.ts` (edit).
+  Files: `server/cliSession.ts`, `cliStart.ts`, `agentRunner.ts` (SessionResult), `cliSession.test.ts` (edit).
   `watchFailure` moves from `CliStart` to `CliSession`, which owns `cb` and `watches`, as
   `watchCodex()`: every 5 s, once the screen has been still for FAILED_QUIET_MS (15 s),
   `codexFailure(screenSince(term.screen(TERM_ROWS), header))`. It returns at once unless `cli === 'codex'`. Called from
@@ -1263,7 +1277,7 @@ About 300 changed lines, half of them tests.
 
 ### Phase 11: Go on with a task that a usage limit stopped (M2b, PR 11)
 PR: `feat(usage): go on with a task a usage limit stopped`. Closes #126. Branch `feature/visual-paused-tasks`.
-Waits for the rest of #109's split (`CliSession` and `BootWatch` in server/cliRunner.ts). Depends on PR 10.
+Depends on PR 10.
 Today a build cut off by a limit ends in `fail()` (server/swarm.ts): status 'error', which `issueTaken` counts as free,
 so the next agent gets the issue. `prepareDesk` then resets the worktree to origin's default branch, and the work is
 only a patch among the leftovers. Approach: the agent keeps everything and turns 'stopped' with a saved `pausedBy`, the
@@ -1273,7 +1287,7 @@ The time stays in PR 9's saved pause, so a later reset or "Try again now" can't 
 AgentStatus (every view, journal and rule would need it), and 'preparing' as at a sign-in (holds a slot and an update).
 
 - [ ] Task 11.1: Which tasks wait, and what they are told. (depends on PR 10)
-  Files: `server/limitWait.ts` (new); `server/restartRecovery.ts`, `agentRunner.ts`, `cliRunner.ts` (edit); tests.
+  Files: `server/limitWait.ts` (new); `server/restartRecovery.ts`, `agentRunner.ts`, `cliSession.ts` (edit); tests.
   `SessionResult.limit?: UsageLimit`: this session ended at its provider's limit. Set beside `cb.limited` in
   `turnedAway` and `watchCodex`, and in the SDK runtime when a rejected `rate_limit_event` came before a failed result.
   `LIMIT_WAIT_MAX_MS = 12 * 60 * 60_000`; `waitsForLimit(agent: RestartAgent & { host?: MachineHost }, limit: UsageLimit
@@ -1332,7 +1346,7 @@ AgentStatus (every view, journal and rule would need it), and 'preparing' as at 
   Logging: as 11.2.
 
 - [ ] Task 11.4: Answer Claude Code's question about an old conversation. (depends on 11.2)
-  Files: `server/agentRunner.ts`, `cliRunner.ts`, `clis.ts` (a comment), `swarm.ts`, `cliSession.test.ts` (edit).
+  Files: `server/agentRunner.ts`, `cliStart.ts`, `clis.ts` (a comment), `swarm.ts`, `cliSession.test.ts` (edit).
   After hours, `claude --resume` on a long conversation holds the prompt and asks "Resume this conversation?" (2.1.304
   on). `BootWatch.nudge` only logs that, on purpose: resuming uses part of the 5-hour limit. A task that waited would
   hang there until the watchdog. Decided: the office answers "resume", only for tasks that waited for a limit.
@@ -1370,7 +1384,7 @@ About 540 changed lines, 260 of them tests. If it grows, 11.4 can be a pull requ
 
 ### Phase 12: Speech is made by a POST, a GET only plays what is saved (M2b, PR 12)
 PR: `fix(voice): make speech only on a POST`. Closes #75. Branch `feature/visual-voice-post`. Its place after PR 11 is
-order only: it needs no earlier pull request and doesn't wait for the rest of #109's split (server/cliRunner.ts).
+order only: it needs no earlier pull request.
 Three GETs in server/index.ts reach `Voice.audio` in server/voice.ts, which asks ElevenLabs on a cache miss, spends the
 account's quota and writes a file: `/api/voice/sample`, `/api/voice/standup` and `/api/voice/messages/:id` without
 `cached=1`. `checkRequest` (server/requestBoundary.ts) passes a request without an Origin and without Fetch Metadata,
@@ -1453,7 +1467,7 @@ Risks:
 
 ### Phase 13a: A language for listening, speaking and a chat with the CEO (M2b, PR 13a)
 PR: `feat(voice): add a language for speech, Hungarian first`. Refs #127. Branch `feature/visual-language-speech`.
-Depends on PR 12. Doesn't touch server/cliRunner.ts, so it doesn't wait for the rest of #109's split.
+Depends on PR 12.
 Nothing names a language today: `recognise` (client/src/ui/mic.ts) takes `navigator.language`, elevenlabs.ts sends
 none, `speechText` says "number 75", and nothing tells the CEO which language to answer in. After this pull request the
 manager asks by voice in Hungarian and hears a Hungarian answer; the office's own notes and the CEO's other jobs follow
@@ -1534,7 +1548,7 @@ Risks:
 
 ### Phase 13b: The notes that need you, and the CEO's other words, in that language (M2b, PR 13b)
 PR: `feat(office): write the notes that need you in Hungarian`. Closes #127. Branch `feature/visual-language-notes`.
-Depends on PR 13a, and translates notes of PRs 4, 6b, 8a, 9, 10 and 11. Doesn't touch server/cliRunner.ts (#109).
+Depends on PR 13a, and translates notes of PRs 4, 6b, 8a, 9, 10 and 11.
 With Magyar on, a chat is Hungarian since PR 13a, but the office's notes are English strings in swarm.ts, spoken only
 with "Also speak office alerts" on, and the CEO ends a plan, a review or a triage in English. Approach: a typed
 dictionary in shared/ for the notes on #127's list, and one rule in the CEO's prompt.
