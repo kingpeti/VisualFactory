@@ -277,8 +277,8 @@ covers install and build only): the office stops with the message, and the state
   (<n> bytes)", an empty file as "it is empty", a throwing clean-up by its name and message.
 
 - [ ] Task 2.2: The office starts from it, or not at all. (depends on 2.1)
-  Files: `server/swarm.ts` (`init`, `reconcileRestart`, `writeStateFile`, `sweepMachines`), `server/index.ts`,
-  `server/stateFile.test.ts`.
+  Files: `server/swarm.ts` (`init`, `reconcileRestart`, `writeStateFile`, `sweepMachines`), `server/reconcile.ts`,
+  `server/index.ts`, `server/reconcile.test.ts`, `server/stateFile.test.ts` (edit).
   init: the `try {` line becomes `const cleanUp = (loaded: Partial<Persisted>) => {` and `} catch { // first run }`
   becomes `};`. The clean-up between them keeps its text and indentation, so upstream merges stay clean. Then
   `const fresh = structuredClone(this.state)` and `loadStateFile(STATE_FILE, take)`, where `take` first puts back
@@ -296,12 +296,13 @@ covers install and build only): the office stops with the message, and the state
     their work back in line, after the floors' first sync. So `init` ends the recovery after `finishRestart` and the
     `orphanedQa` line below it, and awaits `writeState()` there (one that fails is a warning, as at any save). An office
     that stops before leaves the damaged file, so its next start takes the copy again, by the same rules.
-  - Nobody resumes: `resumable: !this.recovered && resumesAfterRestart(...)`. Open work goes back in line, no strike,
-    and `prepareDesk` saves what is on a desk as leftovers before its next task. Anyone the copy has as 'stopped',
-    'error' or 'done' with a task is cleared too (`reconcileStep` says 'requeue' instead of 'keep'): their desk may hold
-    a later task's work, and a message would resume the old conversation there. An open pull request keeps its QA
-    record. A CLI the terminal keeper or a Box kept is followed only if its `resumeId` is known and is the copy's
-    `sessionId`.
+  - Nobody resumes. `ReconcileAgent` gains `recovered: boolean`, and `reconcileRestart` passes `this.recovered`. With it
+    `reconcileStep` gives open work 'reattach' if its CLI is followed, else 'requeue', whatever the status and the desk;
+    today it says 'keep' for 'stopped' and 'error' with a desk and always for 'done'. So everyone with a task is cleared
+    and the work goes back in line, no strike: a desk may hold a later task's work, and a message would resume the old
+    conversation there. `prepareDesk` saves what is on a desk as leftovers before its next task, and an open pull request
+    keeps its QA record. A CLI the terminal keeper or a Box kept is followed only if its `resumeId` is known and is the
+    copy's `sessionId`.
   - Every 'passed' QA record goes back to 'queued' before the first sync, which would merge it. What was decided about
     that same commit after the copy (requested changes, a later failed round) is lost, so QA looks at it once more.
   - Of `ceo.job` and `ceo.queue` only triage and onboard jobs stay. An old plan or chat would run first and can file its
@@ -330,9 +331,10 @@ covers install and build only): the office stops with the message, and the state
   a second start is `from: 'state'` and sweeps; one after a stop in `reconcileRestart` (`issueState` never answers) or
   in the first sync (`listPulls` never does) is `from: 'copy'` again, starts no CEO session and puts the issue back in
   line; the file of the first save has the issue in line and its agent without a task; with `user()` slower than 2 s of
-  fake time the damaged bytes are still there after the phone message; a stopped agent with a desk is cleared; a passed
-  pull request with green checks isn't merged before a new QA pass; an onboarding in the queue runs; the CLI in a Box
-  nobody owns is stopped and the Box stays; the overlapping saves test stays; a missing file starts the demo.
+  fake time the damaged bytes are still there after the phone message; a stopped, a failed and a done agent with a desk
+  are cleared (reconcile.test.ts: each status with and without `recovered`); a passed pull request with green checks
+  isn't merged before a new QA pass; an onboarding in the queue runs; the CLI in a Box nobody owns is stopped and the
+  Box stays; the overlapping saves test stays; a missing file starts the demo.
   Logging: the two `console.warn`s above. Paths, dates and sizes only.
 
 Docs: docs/how-it-works.md "Where things live": two lines after state.json, for `state.json.last-good` (the state the
@@ -466,7 +468,8 @@ further merge method. Rejected: auto-merge off as the setting (no repairs), a hi
 gap stays), and a saved approval (it would outlive the commit; Merge acts at once on what QA passed).
 
 - [ ] Task 4.1: The setting and the hold. (depends on PR 3)
-  Files: `shared/types.ts`, `shared/holds.ts`, `shared/journal.ts`, `server/swarm.ts` (edit).
+  Files: `shared/types.ts`, `shared/holds.ts`, `shared/journal.ts`, `server/swarm.ts`, `server/prompts.ts`,
+  `server/ceo.ts` and their tests (edit).
   types.ts: `RepoView.approveMerges?: boolean` ("every PR waits for the manager's Merge"; absent only in old journals),
   `SwarmSettings.approveMerges?: boolean` (the same for every floor, new ones included), and
   `QaView.passedSha?: string | null` ("the commit QA passed: what Merge merges").
