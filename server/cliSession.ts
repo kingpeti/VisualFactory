@@ -215,7 +215,7 @@ export class CliSession implements SessionHandle {
     this.cleanUp();
     const { live } = this;
     const close = () => {
-      if (live) this.letGo(live, keep && !signedOut);
+      this.letGo(live, keep && !signedOut);
       this.cb.tool(null);
       this.cb.finished({ ...ending, costUsd: this.costUsd, turns: this.turns });
     };
@@ -224,8 +224,8 @@ export class CliSession implements SessionHandle {
     else close();
   }
 
-  private letGo(live: LiveCli, keep: boolean) {
-    if (lives.get(this.term) !== live) return;
+  private letGo(live: LiveCli | null, keep: boolean) {
+    if (!live || lives.get(this.term) !== live) return;
     live.session = null;
     const stays = keep && this.opts.keepAlive && live.proc && hasGuards(live);
     if (stays) waitAtPrompt(live);
