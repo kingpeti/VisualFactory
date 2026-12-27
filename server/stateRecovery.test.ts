@@ -414,17 +414,18 @@ describe('the work in the copy', { timeout: 20_000 }, () => {
     expect(warnings.filter((line) => line.includes('cloud machine broken'))).toHaveLength(1);
   });
 
-  it('is stopped at an ordinary start with the key, all but the CLI the office goes on with', async () => {
+  it('is stopped at an ordinary start with the key, all but the CLI the office goes on with, whoever has to sign in', async () => {
     const state = office((saved) => {
       Object.assign(saved.agents[0], { ...BUILDING, host: 'box', boxCli: { token: 'hers' } });
       Object.assign(saved.agents[1], { host: 'box', machine: '11005000', needsSignIn: true });
+      saved.agents.push({ ...saved.agents[1], id: 'a1a0'.padEnd(36, '0'), name: 'Alan', machine: 'a1a00000', desk: 2, boxCli: { token: 'his' } });
     });
     const { swarm, internals } = await prepare({ state, backend: { listPulls: async () => [] } });
     vi.spyOn(internals.cloud, 'boxApi').mockReturnValue({});
     vi.spyOn(internals.backend.cloud, 'reconnect').mockResolvedValue([]);
     const sweep = vi.spyOn(internals.boxMachines, 'sweepStrays').mockResolvedValue(0);
     await swarm.init();
-    expect(sweep.mock.calls).toEqual([['0ada0000', ['hers']], ['11005000', []]]);
+    expect(sweep.mock.calls).toEqual([['0ada0000', ['hers']], ['11005000', []], ['a1a00000', ['his']]]);
   });
 
   // Upstash was silent until the office opened: what runs in the machine of an agent on a task is theirs.
