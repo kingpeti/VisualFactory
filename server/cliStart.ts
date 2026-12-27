@@ -126,15 +126,18 @@ class BootWatch {
     const { session } = this;
     const { label } = session;
     if (session.done) return;
-    // Nobody would free the CEO, and all their later work would wait.
-    if (session.untaken()) {
-      if (session.plugged) session.finish({ ok: false, text: '', errors: [`${label} didn't take the task. Name a model for the CEO, as provider/model, or sign in to a provider in ${label}.`] });
-      else this.noPlugin();
-      return;
-    }
+    if (session.untaken()) return this.giveUp();
     const tellsNothing = session.cli === 'codex' && !session.enforced;
     if (session.begun || tellsNothing) return;
     session.log([{ kind: 'error', text: `⚠ ${label} hasn't started on the task yet. Open the terminal to see what it's waiting for.${this.openCodeHint()}` }]);
+  }
+
+  /** End a session that never took its task: nobody would free the CEO, and all their later work would wait. */
+  private giveUp() {
+    const { session } = this;
+    const { label } = session;
+    if (session.plugged) session.finish({ ok: false, text: '', errors: [`${label} didn't take the task. Name a model for the CEO, as provider/model, or sign in to a provider in ${label}.`] });
+    else this.noPlugin();
   }
 
   private openCodeHint(): string {
@@ -167,6 +170,9 @@ type Command = NonNullable<ReturnType<typeof commandFor>>;
 /** What a new CLI is given: its prompt (or where that is), the files the office wrote for it, and its servers. */
 type Setup = Pick<LaunchContext, 'prompt' | 'files' | 'browser' | 'office'>;
 
+/** The browser a session gets, and what to say when something is wrong with it. */
+type FoundBrowser = { browser: Setup['browser']; issue: string | null };
+
 /** A new CLI, ready to start. */
 interface NewCli {
   command: Command;
@@ -190,6 +196,12 @@ function officeEnv(): Record<string, string> {
   }
   return env;
 }
+
+/** The servers in a session's mcp.json: the browser, and the office's own tools. */
+const mcpServers = ({ browser, office }: Pick<Setup, 'browser' | 'office'>): Record<string, unknown> => ({
+  ...(browser && { playwright: browser }),
+  ...(office && { office: { type: 'http', url: office.url } }),
+});
 
 /** Starts a new CLI for a session, on this computer or in the agent's Box. */
 export class CliStart {
@@ -241,14 +253,19 @@ export class CliStart {
   /** The program to run, or why there is none. */
   private command(): Command | { problem: string } {
     const { box, cli, label } = this.session;
-    if (box && cli === 'opencode') return { problem: `${label} can't run in a cloud machine yet: give this agent Claude Code or Codex.` };
-    // In a Box the CLI is the office's own pinned copy there, by its full path; here, the one found on this computer.
-    if (box) return { file: `${BOX_CLI_BIN}/${CLIS.find(({ id }) => id === cli)!.command}`, args: [] };
+    if (box) return this.boxCommand();
     const found = commandFor(cli);
     if (!terminalsAvailable) return { problem: `Could not start ${label}: the terminal module could not be loaded on this machine.` };
     if (!found) return { problem: `Could not start ${label}: ${label} isn't installed (no "${cli}" on PATH).` };
     const problem = this.unfit(found);
     return problem ? { problem } : found;
+  }
+
+  /** In a Box the CLI is the office's own pinned copy there, by its full path. */
+  private boxCommand(): Command | { problem: string } {
+    const { cli, label } = this.session;
+    if (cli === 'opencode') return { problem: `${label} can't run in a cloud machine yet: give this agent Claude Code or Codex.` };
+    return { file: `${BOX_CLI_BIN}/${CLIS.find(({ id }) => id === cli)!.command}`, args: [] };
   }
 
   /** Why the program on this computer can't do this session, if it can't. */
@@ -262,19 +279,24 @@ export class CliStart {
     return null;
   }
 
-  /**
-   * The browser for a session. Its snapshots and unnamed screenshots go to the session's folder, not the worktree. In a
-   * Box, Playwright attaches to the Box's own Chromium.
-   */
+  /** The browser for a session. Its snapshots and unnamed screenshots go to the session's folder, not the worktree. */
   private browser(): Setup['browser'] {
-    const { session, dir } = this;
-    const { box } = session;
+    const { session } = this;
     if (!session.opts.browserTesting) return null;
-    if (box?.browser) return { command: `${BOX_CLI_BIN}/playwright-mcp`, args: ['--cdp-endpoint', BOX_CDP, '--output-dir', `${dir}/browser`] };
-    const browser = box ? null : playwrightMcp(path.join(dir, 'browser'));
-    const issue = box ? "⚠ This cloud machine has no browser, so this session can't test in one." : browserProblem(browser);
+    const { browser, issue } = session.box ? this.boxBrowser(session.box) : this.localBrowser();
     if (issue) session.log([{ kind: 'error', text: issue }]);
     return browser;
+  }
+
+  /** In a Box, Playwright attaches to the Box's own Chromium. */
+  private boxBrowser(box: BoxTarget): FoundBrowser {
+    if (!box.browser) return { browser: null, issue: "⚠ This cloud machine has no browser, so this session can't test in one." };
+    return { browser: { command: `${BOX_CLI_BIN}/playwright-mcp`, args: ['--cdp-endpoint', BOX_CDP, '--output-dir', `${this.dir}/browser`] }, issue: null };
+  }
+
+  private localBrowser(): FoundBrowser {
+    const browser = playwrightMcp(path.join(this.dir, 'browser'));
+    return { browser, issue: browserProblem(browser) };
   }
 
   private fullPrompt(): string {
@@ -296,7 +318,7 @@ export class CliStart {
     const pathApi = box ? path.posix : path;
     if (!box) this.makeFolder();
     const settings = this.claudeSettings();
-    const servers: Record<string, unknown> = { ...(browser && { playwright: browser }), ...(office && { office: { type: 'http', url: office.url } }) };
+    const servers = mcpServers({ browser, office });
     const files = { settings: pathApi.join(dir, 'settings.json'), mcp: Object.keys(servers).length ? pathApi.join(dir, 'mcp.json') : null, system: pathApi.join(dir, 'instructions.md') };
     this.put(files.settings, JSON.stringify(settings, null, 2));
     if (files.mcp) this.put(files.mcp, JSON.stringify({ mcpServers: servers }, null, 2));
