@@ -5,6 +5,7 @@
 // the one command that needs it. Without one for its CLI, a cloud agent's CLI uses its own login in their Box, which
 // the manager signs in once in the agent's terminal (Swarm's sign-in): the office never sees that login.
 
+import { createHash } from 'node:crypto';
 import { HttpError } from './httpError.ts';
 import { mergeSecrets, readSecrets } from './secrets.ts';
 import { CloudError, type BoxApi, type BoxInfo } from './box.ts';
@@ -136,8 +137,6 @@ export interface CloudDeps {
   /** The machines that have an agent (a Box of this office for any other machine is an orphan). */
   machines: () => Set<string>;
   changed: (view: CloudView) => void;
-  /** Another key is used from now on, maybe another account's, and an agent may have a Box there already. */
-  accountChanged: () => void;
   log: (line: string) => void;
 }
 
@@ -159,6 +158,12 @@ export class Cloud {
   }
 
   /** The Box API, or null while no key is saved. */
+  /** The account whose key is used now. `id` tells it from another one's and says nothing of the key, so it can be kept in the state. */
+  account(): { id: string; api: BoxApi } | null {
+    const { upstashBoxKey: key } = this.secrets;
+    return this.api && key ? { id: createHash('sha256').update(key).digest('hex').slice(0, 12), api: this.api } : null;
+  }
+
   boxApi(): BoxApi | null {
     return this.api;
   }
@@ -219,7 +224,6 @@ export class Cloud {
   async setKey(raw: string): Promise<CloudView> {
     const key = raw.trim();
     this.api = key ? await this.open(key) : null;
-    if (key && key !== this.secrets.upstashBoxKey) this.deps.accountChanged();
     this.secrets.upstashBoxKey = key || undefined;
     this.keyError = null;
     await mergeSecrets(this.deps.secretsFile, { upstashBoxKey: key || undefined });

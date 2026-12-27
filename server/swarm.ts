@@ -155,7 +155,7 @@ interface PersistedAgent {
   host?: MachineHost; // 'box': their machine is an Upstash Box (docs/cloud.md); absent: a folder on this computer
   boxCli?: BoxCliRecord | null; // a cloud agent's live CLI in their Box, to pick up again after a restart
   needsSignIn?: boolean; // a cloud agent whose CLI waits for the manager to sign it in, in their terminal (docs/cloud.md)
-  saveFirst?: boolean; // since a recovery, another Upstash key, or since they left the cloud: their Box, if they have one or get theirs back, may have work nobody goes on with, saved before the next desk resets it
+  savedOn?: string; // the Upstash account (Cloud.account) where their Box had no work left to save before a desk reset it. Another account's Box, or theirs since a recovery or a move, is saved first
   status: AgentStatus;
   issueNumber: number | null;
   issueTitle: string | null;
@@ -735,10 +735,6 @@ export class Swarm {
       office: () => this.state.officeId,
       machines: () => new Set(this.state.agents.filter((a) => a.host === 'box' && a.machine).map((a) => a.machine!)),
       changed: (cloud) => this.broadcast({ type: 'cloud', cloud }),
-      accountChanged: () => {
-        this.saveBeforeNextDesk();
-        void this.writeState().catch((error) => console.warn('could not save the state', error));
-      },
       log: (line) => console.warn(line),
     });
     this.boxMachines = new BoxMachines({
@@ -1050,11 +1046,6 @@ export class Swarm {
     );
   }
 
-  /** What the agents' Boxes have is nobody's to go on with, or not known. */
-  private saveBeforeNextDesk() {
-    for (const agent of this.state.agents) if (agent.role !== 'ceo') agent.saveFirst = true;
-  }
-
   /** Recovery, before the floors sync: what the CEO was at goes, merging waits for the manager, and QA looks at the pull requests again. */
   private dropOldPlans() {
     // An old chat or plan could file its issues twice. An onboarding files none, and only a triage tells the manager of a stuck PR.
@@ -1063,7 +1054,7 @@ export class Swarm {
     if (ceo.job && !stays(ceo.job)) ceo.job = null;
     ceo.queue = ceo.queue.filter(stays);
     for (const agent of agents) if (agent.role === 'ceo') Object.assign(agent, { sessionId: null, sessionCli: null }); // the next chat would go on with the old plan
-    this.saveBeforeNextDesk();
+    for (const agent of agents) delete agent.savedOn;
     for (const request of requests) if (request.status === 'pending') this.decide(request, { status: 'rejected', note: 'Dropped: the office started from an older copy of its state.', decidedBy: 'auto' });
     // Auto-merge may have been turned off since, or a held path added.
     for (const repo of repos) repo.autoMerge = false;
@@ -2662,7 +2653,7 @@ export class Swarm {
     const rt = this.agentRt.get(a.id);
     if (rt) rt.desk = undefined; // one still being set up there is nothing to wait for
     if (a.machine) void this.removeMachine(a.machine, a.name, from);
-    if (from === 'box') a.saveFirst = true; // the Box may stay (no key, no answer, a failed save), and is theirs again when they move back
+    if (from === 'box') delete a.savedOn; // the Box may stay (no key, no answer, a failed save), and is theirs again when they move back
     if (host === 'box') a.host = 'box';
     else delete a.host;
     a.boxCli = null;
@@ -3320,19 +3311,19 @@ export class Swarm {
     this.setQa(rec, { status: 'needs-human', qaAgentId: null, sessionFailures: rec.sessionFailures + (this.limited() ? 0 : 1), summary: QA_STOPPED, escalated: true });
   }
 
-  private savesFirst(a: PersistedAgent) {
-    return a.host === 'box' && !!a.saveFirst;
+  /** The Upstash account where a cloud agent's Box, if they have one, isn't known to be saved (savedOn): null when it's fine to reset. */
+  private unsavedOn(a: PersistedAgent) {
+    const account = a.host === 'box' ? this.cloud.account() : null;
+    return account?.id === a.savedOn ? null : account;
   }
 
-  /** Saves what a cloud agent's Box still has of work nobody goes on with, and clears saveFirst. Throws while it can't: a new desk would wipe it, so their task waits. */
-  private async saveOldWork(a: PersistedAgent) {
-    const account = this.cloud.boxApi();
-    const { patches, leftOut, problem } = await this.boxMachines.saveWork(this.machineOf(a));
+  /** Saves what a cloud agent's Box on that account still has of work nobody goes on with. Throws while it can't: a new desk would wipe it, so their task waits. */
+  private async saveOldWork(a: PersistedAgent, account: NonNullable<ReturnType<Cloud['account']>>) {
+    const { patches, leftOut, problem } = await this.boxMachines.saveWork(this.machineOf(a), account.api);
     if (patches.length) this.postMessage('office', `🧳 Work in ${a.name}'s cloud machine that was on no GitHub branch is saved in ${path.dirname(patches[0])}.`);
-    if (this.cloud.boxApi() !== account) return; // still pending: their Box on the other account comes first
     if (problem) throw new CloudError(`Old work in ${a.name}'s cloud machine could not be saved, and a new desk would wipe it. The next task they get tries again. To go on without that machine, clear their desk and move them to this computer: it stays. (${oneLine(problem)})`, 'other');
     if (leftOut.length) this.postMessage('office', `⚠️ Some work in ${a.name}'s cloud machine is not saved, and a new desk there removes it: ${firstOf(leftOut)}.`);
-    delete a.saveFirst;
+    a.savedOn = account.id;
     this.save();
   }
 
@@ -3353,7 +3344,7 @@ export class Swarm {
         const cwd = await setUpDesk(rt?.terminal, {
           release: () => this.releaseDesk(a, repo),
           prepare: async () => {
-            while (this.underWay(a, run) && this.savesFirst(a)) await this.saveOldWork(a);
+            for (let account = this.unsavedOn(a); account && this.underWay(a, run); account = this.unsavedOn(a)) await this.saveOldWork(a, account);
             // From here to the desk nothing is awaited: another Upstash key saved in between would be another Box, not saved yet.
             if (!this.underWay(a, run)) throw new Error('let go'); // and maybe moved: their machine is another one by now
             return this.machinesFor(a).prepareDesk(this.machineOf(a), repo.fullName, { defaultBranch: repo.defaultBranch, pr: base.pr }, branch, note);

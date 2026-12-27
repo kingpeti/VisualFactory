@@ -40,6 +40,7 @@ import type { BoxSize, CloudMachineState } from '../shared/types.ts';
 /** Bump when setupScript changes in a way existing Boxes need. */
 const SETUP_REV = 2;
 const SETUP_TIMEOUT_MS = 20 * 60_000;
+const NO_KEY = 'Cloud agents need your Upstash Box API key: Settings → Cloud agents.';
 const LIVE: BoxInfo['status'][] = ['running', 'idle', 'creating'];
 
 export interface BoxMachinesDeps {
@@ -88,7 +89,7 @@ export class BoxMachines implements MachineProvider {
 
   private api(): BoxApi {
     const api = this.deps.api();
-    if (!api) throw new Error('Cloud agents need your Upstash Box API key: Settings → Cloud agents.');
+    if (!api) throw new Error(NO_KEY);
     return api;
   }
 
@@ -109,10 +110,9 @@ export class BoxMachines implements MachineProvider {
   }
 
   /** The machine's Box id, looked up on the account once (null: it has none). */
-  async boxId(machine: string): Promise<string | null> {
+  async boxId(machine: string, api = this.deps.api()): Promise<string | null> {
     const known = this.ids.get(machine);
     if (known) return known;
-    const api = this.deps.api();
     if (!api) return null;
     const office = this.deps.office();
     const found = (await api.list()).find((b) => b.status !== 'deleted' && machineOfBox(b, office) === machine);
@@ -120,30 +120,29 @@ export class BoxMachines implements MachineProvider {
     return found?.id ?? null;
   }
 
-  /** Its Box on the account the office has the key of now, else null. The id it remembers may be of a Box that is gone, or of another account. */
-  private async lookUp(machine: string): Promise<BoxInfo | null> {
-    const api = this.api(); // without the key a machine that is there looks like none
+  /** Its Box on this account, else null. The id it remembers may be of a Box that is gone, or of another account. */
+  private async lookUp(machine: string, api: BoxApi): Promise<BoxInfo | null> {
     const remembered = this.ids.has(machine);
-    const id = await this.boxId(machine);
+    const id = await this.boxId(machine, api);
     const info = id && (await api.get(id));
     if (info) return info;
     this.ids.delete(machine);
-    return remembered ? this.lookUp(machine) : null;
+    return remembered ? this.lookUp(machine, api) : null;
   }
 
   /** The one of this id, should it have two. Its set-up is forgotten, maybe the other one's: what is saved and what is worked in is the same Box. */
-  private async lookUpNamed(machine: string, boxId: string): Promise<BoxInfo | null> {
+  private async lookUpNamed(machine: string, boxId: string, api: BoxApi): Promise<BoxInfo | null> {
     this.ids.set(machine, boxId);
     this.ready.delete(machine);
-    const box = await this.lookUp(machine);
+    const box = await this.lookUp(machine, api);
     return box?.id === boxId ? box : null;
   }
 
   /** Its Box when it's running right now, else null (housekeeping leaves paused Boxes asleep). */
-  private async running(machine: string): Promise<string | null> {
-    const id = this.ids.get(machine) ?? (await this.boxId(machine).catch(() => null));
+  private async running(machine: string, api = this.deps.api()): Promise<string | null> {
+    const id = await this.boxId(machine, api).catch(() => null);
     if (!id) return null;
-    const info = await this.deps.api()?.get(id).catch(() => null);
+    const info = await api?.get(id).catch(() => null);
     if (!info) {
       if (info === null) this.ids.delete(machine);
       return null;
@@ -185,8 +184,9 @@ export class BoxMachines implements MachineProvider {
   }
 
   private async bringUp(machine: string, note?: (text: string) => void): Promise<string> {
-    const info = await this.lookUp(machine);
-    const api = this.api(); // after the look, which goes on with another key that is saved meanwhile
+    const api = this.api();
+    const info = await this.lookUp(machine, api);
+    if (this.deps.api() !== api) return this.bringUp(machine, note); // another key was saved meanwhile, and its account may have theirs
     let id = info?.id;
     if (info?.status === 'paused') {
       note?.('Waking their cloud machine…');
@@ -272,7 +272,7 @@ export class BoxMachines implements MachineProvider {
     let box: BoxInfo | null;
     try {
       api = this.api();
-      box = boxId ? await this.lookUpNamed(machine, boxId) : await this.lookUp(machine);
+      box = await (boxId ? this.lookUpNamed(machine, boxId, api) : this.lookUp(machine, api));
     } catch (err) {
       return { removed: false, patches: [], problem: (err as Error).message }; // that is not the same as no Box: the next sweep tries
     }
@@ -283,7 +283,8 @@ export class BoxMachines implements MachineProvider {
       return { removed: false, patches, problem }; // kept for the next sweep rather than lost
     }
     if (keep()) return { removed: false, patches };
-    return { removed: await this.deleteBox(api, box.id, machine), patches, leftOut };
+    const removed = await this.deleteBox(api, box.id, machine);
+    return { removed, patches: await survivors(patches), leftOut }; // another save may have pushed them out meanwhile
   }
 
   /** Saves what its desks have, once nothing runs there that would write on. While that fails nobody works there, so it sleeps. */
@@ -293,10 +294,10 @@ export class BoxMachines implements MachineProvider {
     try {
       if (box.status === 'paused') await api.resume(box.id);
       await sweepStrayClis(api, box.id, []);
-      await this.saveDesks(box.id, machine, saved);
+      await this.saveDesks(api, box.id, machine, saved);
     } catch (err) {
       problem = (err as Error).message;
-      await this.sleep(machine).catch(() => undefined);
+      await this.sleep(machine, api).catch(() => undefined);
     }
     return { patches: await survivors(saved.patches), leftOut: saved.leftOut, problem };
   }
@@ -306,7 +307,7 @@ export class BoxMachines implements MachineProvider {
       await api.remove(id);
     } catch (err) {
       this.deps.log(`could not delete cloud machine ${machine}: ${(err as Error).message}`);
-      await this.sleep(machine).catch(() => undefined); // the next sweep tries again
+      await this.sleep(machine, api).catch(() => undefined); // the next sweep tries again
       return false;
     }
     this.ids.delete(machine);
@@ -317,32 +318,27 @@ export class BoxMachines implements MachineProvider {
 
   /**
    * Save what a machine's Box has on no GitHub branch, as remove() does, for an agent between two tasks; the Box stays.
-   * CLIs still at work there are stopped first: they would go on writing. problem: why not all of it is saved.
+   * CLIs still at work there are stopped first: they would go on writing. problem: why not all of it is saved. Throws when
+   * nobody can say whether there is a Box.
    */
-  saveWork(machine: string): Promise<SavedDesks & { problem: string | null }> {
-    return this.hold(machine, () => this.saveAwake(machine));
+  saveWork(machine: string, api = this.deps.api()): Promise<SavedDesks & { problem: string | null }> {
+    return this.hold(machine, () => this.saveAwake(machine, api));
   }
 
-  private async saveAwake(machine: string): Promise<SavedDesks & { problem: string | null }> {
-    const nothing = { patches: [], leftOut: [] };
-    try {
-      const api = this.api();
-      const box = await this.lookUp(machine);
-      return box ? await this.saveBox(api, box, machine) : { ...nothing, problem: null };
-    } catch (err) {
-      return { ...nothing, problem: (err as Error).message };
-    }
+  private async saveAwake(machine: string, api: BoxApi | null): Promise<SavedDesks & { problem: string | null }> {
+    if (!api) throw new Error(NO_KEY); // a machine that is there would look like none
+    const box = await this.lookUp(machine, api);
+    return box ? this.saveBox(api, box, machine) : { patches: [], leftOut: [], problem: null };
   }
 
   /** The unpushed work of every worktree in the Box, a patch each, added to `saved`. Throws when it can't tell or can't save. */
-  private async saveDesks(id: string, machine: string, saved: SavedDesks): Promise<void> {
-    const api = this.api();
+  private async saveDesks(api: BoxApi, id: string, machine: string, saved: SavedDesks): Promise<void> {
     const listed = await api.run(id, worktreesScript());
     if (listed.code !== 0) throw failure(`could not list its desks (exit code ${listed.code})`, listed.output, this.deps.secrets()); // -1: the connection dropped
     const repos = listed.output.split('\n').map((l) => l.trim()).filter((l) => /^[\w.-]+\/[\w.-]+$/.test(l));
     const patches: [fullName: string, patch: string][] = []; // a later one may push out an earlier one
     for (const fullName of repos) {
-      const { work, leftOut } = await this.unpushedWork(id, fullName);
+      const { work, leftOut } = await this.unpushedWork(api, id, fullName);
       saved.leftOut.push(...leftOut.map((file) => `${fullName}: ${file} (over 25 MB)`));
       if (work) patches.push([fullName, await this.saveOnce(fullName, machine, work, saved)]);
     }
@@ -363,8 +359,7 @@ export class BoxMachines implements MachineProvider {
   }
 
   /** One worktree's unpushed work as a patch (null when there is none), and the new files too big for it. */
-  private async unpushedWork(id: string, fullName: string): Promise<{ work: Buffer | null; leftOut: string[] }> {
-    const api = this.api();
+  private async unpushedWork(api: BoxApi, id: string, fullName: string): Promise<{ work: Buffer | null; leftOut: string[] }> {
     const r = await api.run(id, leftoversScript(fullName));
     const answer = [...r.output.matchAll(/^(SAVED|NONE)\s*$/gm)].at(-1)?.[1];
     if (r.code !== 0 || !answer) throw failure(`could not look for unpushed work in ${fullName} (exit code ${r.code})`, r.output, this.deps.secrets());
@@ -432,17 +427,19 @@ export class BoxMachines implements MachineProvider {
 
   /** Stop CLIs in a running Box that no record names (a paused Box has none: its tmux went with the pause). Throws when Upstash can't say what runs there. */
   sweepStrays(machine: string, keepTokens: string[]): Promise<number> {
-    return this.hold(machine, () => this.stopStrays(machine, keepTokens));
+    return this.hold(machine, async () => {
+      let stopped = 0;
+      for (const { api, id } of await this.awake(machine)) stopped += await sweepStrayClis(api, id, keepTokens);
+      return stopped;
+    });
   }
 
-  private async stopStrays(machine: string, keepTokens: string[]): Promise<number> {
-    const look = async () => {
-      const id = await this.boxId(machine);
-      const info = id && (await this.api().get(id));
-      return info && LIVE.includes(info.status) ? id : null;
-    };
-    const id = await Promise.race([look(), new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Upstash did not answer in 20 seconds')), 20_000))]);
-    return id ? sweepStrayClis(this.api(), id, keepTokens) : 0;
+  /** The Boxes with its label that run right now: should it have two, a CLI may be at work in either. */
+  private async awake(machine: string): Promise<{ api: BoxApi; id: string }[]> {
+    const api = this.api();
+    const office = this.deps.office();
+    const boxes = await Promise.race([api.list(), new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Upstash did not answer in 20 seconds')), 20_000))]);
+    return boxes.filter((box) => LIVE.includes(box.status) && machineOfBox(box, office) === machine).map(({ id }) => ({ api, id }));
   }
 
   /**
@@ -471,11 +468,14 @@ export class BoxMachines implements MachineProvider {
   /** Stop whatever runs in a machine nobody has, and pause its Box. */
   putAway(machine: string): Promise<void> {
     return this.hold(machine, async () => {
-      try {
-        await this.stopStrays(machine, []);
-      } finally {
-        await this.sleep(machine); // what couldn't be stopped stands still at least
+      for (const { api, id } of await this.awake(machine)) {
+        try {
+          await sweepStrayClis(api, id, []);
+        } finally {
+          await api.pause(id); // what couldn't be stopped stands still at least
+        }
       }
+      this.setState(machine, 'paused');
     });
   }
 
@@ -494,10 +494,10 @@ export class BoxMachines implements MachineProvider {
     return done;
   }
 
-  private async sleep(machine: string): Promise<void> {
-    const id = await this.running(machine);
-    if (!id) return;
-    await this.api().pause(id);
+  private async sleep(machine: string, api = this.deps.api()): Promise<void> {
+    const id = await this.running(machine, api);
+    if (!id || !api) return;
+    await api.pause(id);
     this.setState(machine, 'paused');
   }
 

@@ -3,6 +3,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import type { Backend } from './backend.ts';
 import type { CeoJob } from './ceo.ts';
+import { CloudError, type BoxApi } from './box.ts';
 import { HOME_DIR, STATE_FILE } from './config.ts';
 import { createDemoBackend } from './demo.ts';
 import { ADA_ID, ADA_SESSION, heldPull, PIXEL_TODO, RESTARTED_AT, savedOffice, WEATHER_API, type SavedOffice, type SavedRow } from './savedOffice.samples.ts';
@@ -14,6 +15,7 @@ import { Swarm } from './swarm.ts';
 // reconcile.test.ts what becomes of one agent.
 
 const COPY = stateCopyFile(STATE_FILE);
+const accountOf = (id: string) => ({ id, api: { name: id } as unknown as BoxApi });
 const DAMAGED = JSON.stringify(savedOffice()).slice(0, 4000);
 const ADA_DESK = '/demo/machines/0ada0000/work/demo-co/pixel-todo';
 /** Ada in a session on issue #1. */
@@ -41,7 +43,7 @@ interface Internals {
   reconcileRestart(...args: unknown[]): Promise<unknown>;
   message(id: string, ...rest: unknown[]): Promise<void>;
   onIssueFinished(agent: SavedRow, repo: SavedRow, result: { ok: boolean; text: string }): Promise<void>;
-  boxMachines: { remove(machine: string, only?: { keep?: () => boolean; boxId?: string }): Promise<{ removed: boolean; patches: string[]; leftOut?: string[]; problem?: string }>; list(): Promise<string[]>; sweepStrays(machine: string, keep: string[]): Promise<number>; saveWork(machine: string): Promise<{ patches: string[]; leftOut: string[]; problem: string | null }>; putAway(machine: string): Promise<void>; prepareDesk(machine: string): Promise<string>; installDeps(machine: string): Promise<string> };
+  boxMachines: { remove(machine: string, only?: { keep?: () => boolean; boxId?: string }): Promise<{ removed: boolean; patches: string[]; leftOut?: string[]; problem?: string }>; list(): Promise<string[]>; sweepStrays(machine: string, keep: string[]): Promise<number>; saveWork(machine: string, api?: BoxApi): Promise<{ patches: string[]; leftOut: string[]; problem: string | null }>; putAway(machine: string): Promise<void>; prepareDesk(machine: string): Promise<string>; installDeps(machine: string): Promise<string> };
   prepare(agent: unknown, repo: unknown, base: object, branch: string): Promise<{ cwd: string } | null>;
 }
 
@@ -545,22 +547,24 @@ describe('the work in the copy', { timeout: 20_000 }, () => {
   it('is saved before the next desk when its agent moved to this computer and comes back', async () => {
     const { swarm, internals } = await start({ state: office((state) => Object.assign(state.agents[1], { host: 'box', machine: '11005000' })) });
     const [ada, linus] = (swarm as unknown as { state: SavedOffice }).state.agents;
+    for (const agent of [ada, linus]) agent.savedOn = 'first';
     const remove = vi.spyOn(internals.boxMachines, 'remove').mockResolvedValue({ removed: false, patches: [] });
     internals.moveAgent(linus, 'local');
     expect(remove.mock.calls.map(([machine]) => machine)).toEqual(['11005000']);
     expect(remove.mock.calls[0][1]!.keep!()).toBe(false); // it's on this computer that the machine is theirs now
-    expect([ada.saveFirst, linus.saveFirst]).toEqual([undefined, true]);
+    expect([ada.savedOn, linus.savedOn]).toEqual(['first', undefined]);
   });
 
   // The next desk is a hard reset. A restart before it changes nothing: what is to be saved is in the state.
   it.each([
-    ['', { host: 'box', machine: '11005000' }],
+    ['', { host: 'box', machine: '11005000', savedOn: 'first' }],
     [', also when its agent went there after the copy was made', { machine: '11005000' }],
   ])('is saved from a cloud machine before its next desk, which waits until that works%s', async (_when, copied) => {
     await start({ state: DAMAGED, copy: office((state) => Object.assign(state.agents[1], copied)) });
     const { swarm, internals, phone } = await start({});
     const { agents, repos } = (swarm as unknown as { state: SavedOffice }).state;
     const linus = Object.assign(agents[1], { host: 'box' });
+    vi.spyOn(swarm.cloud, 'account').mockReturnValue(accountOf('first'));
     const steps: string[] = [];
     const patch = path.join('leftovers', 'demo-co__pixel-todo', 'work.patch');
     vi.spyOn(internals.boxMachines, 'saveWork').mockImplementation(async (machine) => {
@@ -598,41 +602,66 @@ describe('the work in the copy', { timeout: 20_000 }, () => {
     expect(steps).toEqual(['save 11005000', 'save 11005000', 'new desk', 'new desk']);
 
     // Stopped while it was being saved: nobody is waiting for the desk any more.
-    Object.assign(linus, { saveFirst: true });
+    delete linus.savedOn;
     stopped = true;
     expect(await nextTask()).toBeNull();
     expect(steps.slice(4)).toEqual(['save 11005000']);
   });
 
-  it('is saved on the account that the next desk is on, whenever another Upstash key is saved meanwhile', async () => {
-    const { swarm, internals } = await start({ state: office((state) => Object.assign(state.agents[1], { host: 'box', machine: '11005000' })) });
+  /** Linus in the cloud: what is saved and which desks are set up on which account as he gets tasks. */
+  async function cloudTasks() {
+    const { swarm, internals, phone } = await start({ state: office((state) => Object.assign(state.agents[1], { host: 'box', machine: '11005000' })) });
     const { agents, repos } = (swarm as unknown as { state: SavedOffice }).state;
     const linus = agents[1];
-    const cloud = swarm.cloud as unknown as { api: { account: string }; deps: { accountChanged(): void } };
-    const nothing = { patches: [], leftOut: [], problem: null };
-    let steps: string[] = [];
-    vi.spyOn(internals.boxMachines, 'saveWork').mockImplementation(async () => {
-      steps.push(`save ${cloud.api.account}`);
-      return nothing;
+    const now = { account: 'first', steps: [] as string[] };
+    vi.spyOn(swarm.cloud, 'account').mockImplementation(() => accountOf(now.account));
+    vi.spyOn(internals.boxMachines, 'saveWork').mockImplementation(async (_machine, api) => {
+      now.steps.push(`save ${(api as unknown as { name: string }).name}`);
+      return { patches: [], leftOut: [], problem: null };
     });
     vi.spyOn(internals.boxMachines, 'prepareDesk').mockImplementation(async () => {
-      steps.push(`desk ${cloud.api.account}`);
+      now.steps.push(`desk ${now.account}`);
       return '/desk';
     });
     vi.spyOn(internals.boxMachines, 'installDeps').mockResolvedValue('none');
+    const nextTask = () => {
+      Object.assign(linus, { status: 'preparing', task: 'issue', issueNumber: 9 });
+      return internals.prepare(linus, repos.find(({ id }) => id === linus.repoId), {}, 'swarm/issue-9-linus');
+    };
+    return { linus, now, internals, phone, nextTask };
+  }
+
+  it('is not said to be there when Upstash cannot tell: the reason is what the manager reads', async () => {
+    const { linus, internals, phone, nextTask } = await cloudTasks();
+    vi.mocked(internals.boxMachines.saveWork).mockRejectedValue(new CloudError('Upstash turned the Box API key away.', 'auth'));
+    expect(await nextTask()).toBeNull();
+    expect(linus).toMatchObject({ status: 'error', lastError: 'Upstash turned the Box API key away.' });
+    expect(phone().at(-1)).toContain("Linus's desk couldn't be set up: Upstash turned the Box API key away.");
+    expect(linus.savedOn).toBeUndefined();
+  });
+
+  it('is saved once on each Upstash account that a key opens, and again after a change back', async () => {
+    const { now, nextTask } = await cloudTasks();
+    for (const account of ['first', 'first', 'second', 'second', 'first']) {
+      now.account = account;
+      await nextTask();
+    }
+    expect(now.steps.join(', ')).toBe('save first, desk first, desk first, save second, desk second, desk second, save first, desk first');
+  });
+
+  it('is saved on the account that the next desk is on, whenever another Upstash key is saved meanwhile', async () => {
+    const { linus, now, nextTask } = await cloudTasks();
     const seen = new Set<string>();
     for (let turns = 0; turns < 30; turns++) {
-      steps = [];
-      cloud.api = { account: 'first' };
-      Object.assign(linus, { status: 'preparing', task: 'issue', issueNumber: 9, saveFirst: true });
-      const ready = internals.prepare(linus, repos.find(({ id }) => id === linus.repoId), {}, 'swarm/issue-9-linus');
+      Object.assign(now, { account: 'first', steps: [] });
+      delete linus.savedOn;
+      const ready = nextTask();
       for (let turn = 0; turn < turns; turn++) await Promise.resolve();
-      cloud.api = { account: 'second' };
-      cloud.deps.accountChanged();
+      now.account = 'second';
       await ready;
-      const history = steps.join(', ');
+      const history = now.steps.join(', ');
       expect(['save second, desk second', 'save first, save second, desk second', 'save first, desk first']).toContain(history);
-      expect([history, linus.saveFirst]).toEqual([history, history.endsWith('first') ? true : undefined]);
+      expect([history, linus.savedOn]).toEqual([history, history.split(' ').at(-1)]);
       seen.add(history);
     }
     expect(seen.size).toBe(3); // the key was saved before, during and after the save
@@ -642,23 +671,13 @@ describe('the work in the copy', { timeout: 20_000 }, () => {
     const { swarm, internals } = await start({ state: DAMAGED, copy: savedOffice() });
     const { agents, repos } = (swarm as unknown as { state: SavedOffice }).state;
     const linus = Object.assign(agents[1], { status: 'preparing', task: 'issue', issueNumber: 9 });
-    expect(linus.saveFirst).toBe(true);
+    vi.spyOn(swarm.cloud, 'account').mockReturnValue(accountOf('first'));
     const saveWork = vi.spyOn(internals.boxMachines, 'saveWork');
     const { machinesFor } = swarm as unknown as { machinesFor(agent: SavedRow): { prepareDesk(): Promise<string> } };
     const desk = vi.spyOn(machinesFor.call(swarm, linus), 'prepareDesk').mockRejectedValue(new Error('far enough'));
     await internals.prepare(linus, repos.find(({ id }) => id === linus.repoId), {}, 'swarm/issue-9-linus');
     expect([desk.mock.calls.length, saveWork.mock.calls.length]).toEqual([1, 0]);
-    expect(linus.saveFirst).toBe(true); // for when they get a Box, or get theirs back
-  });
-
-  it('is saved before the next desk again after another Upstash key was saved, also after a restart', async () => {
-    const { swarm } = await start({ state: savedOffice() });
-    const pending = (office: Swarm) => (office as unknown as { state: SavedOffice }).state.agents.map((agent) => agent.saveFirst);
-    expect(pending(swarm)).toEqual([undefined, undefined, undefined]);
-    const write = vi.spyOn(swarm, 'writeState');
-    await swarm.cloud.setKey('first-account');
-    await write.mock.results[0].value; // at once, not with the next save
-    expect(pending((await start({})).swarm)).toEqual([true, true, undefined]);
+    expect(linus.savedOn).toBeUndefined(); // for when they get a Box, or get theirs back
   });
 
   it.each<[string, () => Promise<string[]>, string]>([

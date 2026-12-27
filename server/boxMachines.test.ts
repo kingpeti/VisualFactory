@@ -287,9 +287,10 @@ describe('BoxMachines leftovers', () => {
     expect(patches.map((file) => path.dirname(file))).toEqual([folder]);
     expect(problem).toBe('Upstash is down');
     const { api } = prunedBox();
-    expect(await machines({ ...api, get: () => Promise.reject(new Error('no answer')) }).saveWork('a1b2c3d4')).toEqual({ patches: [], leftOut: [], problem: 'no answer' });
+    await expect(machines({ ...api, get: () => Promise.reject(new Error('no answer')) }).saveWork('a1b2c3d4')).rejects.toThrow('no answer');
     // Without the key nobody can tell, which isn't the same as a machine that was never made.
-    expect(await machines(null).saveWork('a1b2c3d4')).toMatchObject({ patches: [], problem: expect.stringContaining('Upstash Box API key') });
+    await expect(machines(null).saveWork('a1b2c3d4')).rejects.toThrow('Upstash Box API key');
+    await expect(machines(null).sweepStrays('a1b2c3d4', [])).rejects.toThrow('Upstash Box API key');
     expect(await machines(api).saveWork('ffffffff')).toEqual({ patches: [], leftOut: [], problem: null });
     expect(await machines(null).remove('a1b2c3d4')).toEqual({ removed: false, patches: [], problem: expect.stringContaining('Upstash Box API key') });
   });
@@ -475,20 +476,66 @@ describe('BoxMachines leftovers', () => {
     expect(second.boxes).toHaveLength(1);
   });
 
-  it.each(['has', 'has no'])('goes on with the account of a key saved while it looks, which %s Box of theirs', async (has) => {
+  it.each([
+    ['has', 'a Box it knew'],
+    ['has no', 'a Box it knew'],
+    ['has', 'any'],
+    ['has no', 'any'],
+  ])('goes on with the account of a key saved while it looks, which %s Box of theirs, when it looks for %s', async (has, sought) => {
     const first = boxWith('');
     const second = boxWith('');
     if (has === 'has no') second.boxes.length = 0;
     let current = first.api;
     const provider = machines(() => current);
-    await provider.list();
+    if (sought === 'a Box it knew') await provider.list();
     first.boxes.length = 0;
     first.api.get = async () => {
       current = second.api;
       return null;
     };
+    first.api.list = async () => {
+      current = second.api;
+      return [];
+    };
     const id = await provider.ensure('a1b2c3d4');
     expect([first.boxes, second.boxes.map((box) => box.id)]).toEqual([[], [id]]);
+  });
+
+  it('saves on the account it was asked for to the end, whatever key is saved meanwhile', async () => {
+    const first = boxWith('From abc\n+work\n');
+    const second = boxWith('From abc\n+other\n');
+    let current = first.api;
+    const { run } = first.api;
+    first.api.run = (...asked) => {
+      current = second.api;
+      return run(...asked);
+    };
+    expect(await machines(() => current).saveWork('a1b2c3d4')).toEqual({ patches: [expect.any(String)], leftOut: [], problem: null });
+    expect(second.calls).toEqual([]);
+  });
+
+  it('does not say a patch is saved that another save pushed out while the Box was deleted', async () => {
+    const account = boxWith('From abc\n+work\n');
+    const { remove } = account.api;
+    account.api.remove = async (id) => {
+      for (const name of readdirSync(folder)) rmSync(path.join(folder, name));
+      return remove(id);
+    };
+    expect(await machines(account.api).remove('a1b2c3d4')).toEqual({ removed: true, patches: [], leftOut: [] });
+  });
+
+  it('stops what runs in both of two Boxes with its label, and puts both to sleep when nobody has them', async () => {
+    const account = boxWith('');
+    account.boxes.push({ ...account.boxes[0], id: 'twin' });
+    const stopped = () => account.calls.filter((call) => call.script?.includes('kill-server')).map((call) => call.id);
+    const { run } = account.api;
+    account.api.run = async (id, script, o) => (script === tmuxList() ? { code: 0, output: 'cf-stray\n' } : run(id, script, o));
+    const provider = machines(account.api);
+    const both = account.boxes.map((box) => box.id);
+    await provider.sweepStrays('a1b2c3d4', []);
+    expect([stopped(), account.boxes.map((box) => box.status)]).toEqual([both, ['running', 'running']]);
+    await provider.putAway('a1b2c3d4');
+    expect([stopped(), account.boxes.map((box) => box.status)]).toEqual([[...both, ...both], ['paused', 'paused']]);
   });
 
   it('saves the work of a Box that is just being paused, before it is removed', async () => {
@@ -574,7 +621,7 @@ describe('BoxMachines leftovers', () => {
 
   it('stops strays before a new CLI can start, and says so when Upstash cannot tell what runs there', async () => {
     const account = fakeAccount([{ id: 'old', name: 'cubefarm-k3f9qa-a1b2c3d4', labels: boxLabels('k3f9qa', 'a1b2c3d4'), status: 'running' }]);
-    const { run, get } = account.api;
+    const { run, list } = account.api;
     let listed = false;
     account.api.run = async (id, script, o) => {
       if (script === tmuxList()) await new Promise((resolve) => setTimeout(resolve, 20));
@@ -586,11 +633,11 @@ describe('BoxMachines leftovers', () => {
     await provider.ensure('a1b2c3d4');
     expect(listed).toBe(true);
     expect(await sweeping).toBe(0);
-    account.api.get = async () => {
+    account.api.list = async () => {
       throw new Error('Upstash is down');
     };
     await expect(provider.sweepStrays('a1b2c3d4', [])).rejects.toThrow('Upstash is down');
-    account.api.get = get;
+    account.api.list = list;
     account.boxes[0].status = 'paused';
     account.calls.length = 0;
     expect(await provider.sweepStrays('a1b2c3d4', [])).toBe(0);
