@@ -48,6 +48,7 @@ class BootWatch {
   private readonly nudged = new Set<string>();
   private trustKeys = 0; // keys pressed on a folder-trust question (a few at most)
   private trustedAt = 0;
+  private screen = ''; // what this session has drawn, at the last look
 
   constructor(private readonly session: CliSession, private readonly pty: Pty) {
     this.addDirs = session.cli === 'claude' ? claudeAddDirs(session.opts.additionalDirectories, session.rules) : [];
@@ -63,21 +64,21 @@ class BootWatch {
       return;
     }
     // Only what this session drew: an earlier one's question can still be on screen above the office's note.
-    const screen = screenSince(session.term.screen(), session.header);
-    this.answerTrust(screen);
-    this.nudge(screen);
+    this.screen = screenSince(session.term.screen(), session.header);
+    this.answerTrust();
+    this.nudge();
   }
 
   private noPlugin() {
     this.session.finish({ ok: false, text: '', errors: [`${this.session.label} runs without the office's plugin, so the office can't check what it does. It did nothing, and was stopped. A \`plugin.use\` policy in your OpenCode config, or your organization's, may keep the plugin out.`] });
   }
 
-  private answerTrust(screen: string) {
+  private answerTrust() {
     const { session, pty } = this;
     // Only until the CLI takes its prompt: after that, what's on screen can be the model's own output, drawn to look
     // like a question (and the last selection, a real one only the manager should answer).
     const mayAnswer = !session.begun && this.trustKeys < 12 + 2 * this.addDirs.length && Date.now() - this.trustedAt > 3000;
-    const key = mayAnswer ? startupKey(screen, this.addDirs) : null;
+    const key = mayAnswer ? startupKey(this.screen, this.addDirs) : null;
     if (!key) return;
     debugLog('trust', 'answered trust prompt', { cli: session.cli, key });
     this.trustKeys += 1;
@@ -86,32 +87,35 @@ class BootWatch {
       return;
     }
     this.trustedAt = Date.now(); // the question takes a moment to go: don't answer it twice
-    this.tellAnswer(screen);
+    this.tellAnswer();
     quietly(() => pty.write('\r'));
   }
 
-  private tellAnswer(screen: string) {
+  private tellAnswer() {
     const { label, enforced } = this.session;
-    if (!hookReviewKey(screen)) return this.session.log([{ kind: 'system', text: `✓ Trusted ${ADD_DIR_TITLE.test(screen) ? 'an added folder' : 'the worktree'} for ${label}.` }]);
+    if (!hookReviewKey(this.screen)) return this.session.log([{ kind: 'system', text: `✓ Trusted ${ADD_DIR_TITLE.test(this.screen) ? 'an added folder' : 'the worktree'} for ${label}.` }]);
     if (hooksHinted) return;
     hooksHinted = true;
     this.session.log([{ kind: 'system', text: enforced ? `ℹ ${label} has hooks, yours or the repository's, that you haven't reviewed: they stay off. To review them, type /hooks in this terminal.` : `ℹ To see ${label}'s steps here, trust the office's hooks once: in this terminal, type /hooks and press t. Until then the office shows its task.` }]);
   }
 
-  /** Whether the manager is to be told of `what`, which is on screen, for the first time. It then counts as told. */
-  private firstTime(what: string, onScreen: boolean): boolean {
-    if (!onScreen || this.nudged.has(what)) return false;
+  /** Whether the manager hasn't been told of `what` yet. It then counts as told. */
+  private firstTime(what: string): boolean {
+    if (this.nudged.has(what)) return false;
     this.nudged.add(what);
     return true;
   }
 
-  private nudge(screen: string) {
-    const { session } = this;
-    if (this.firstTime('login', SIGN_IN.test(screen))) return this.needsSignIn();
-    const inSetup = !trustKey(screen) && Date.now() - this.trustedAt > 5000 && SETUP.test(screen);
-    if (this.firstTime('setup', inSetup)) return session.log([{ kind: 'error', text: `⚠ ${session.label} is waiting on a setup screen: open the terminal to answer it.` }]);
+  private inSetup(): boolean {
+    return !trustKey(this.screen) && Date.now() - this.trustedAt > 5000 && SETUP.test(this.screen);
+  }
+
+  private nudge() {
+    const { session, screen } = this;
+    if (SIGN_IN.test(screen) && this.firstTime('login')) return this.needsSignIn();
+    if (this.inSetup() && this.firstTime('setup')) return session.log([{ kind: 'error', text: `⚠ ${session.label} is waiting on a setup screen: open the terminal to answer it.` }]);
     const question = managerQuestion(screen);
-    if (question && this.firstTime(question, true)) session.log([{ kind: 'error', text: question === 'idle resume' ? `⚠ ${session.label} is asking whether to resume an idle conversation, which uses part of your usage limit: open the terminal to answer it.` : `⚠ ${session.label}'s conversation began on another Claude account, so their task wasn't sent: open the terminal to choose an account.` }]);
+    if (question && this.firstTime(question)) session.log([{ kind: 'error', text: question === 'idle resume' ? `⚠ ${session.label} is asking whether to resume an idle conversation, which uses part of your usage limit: open the terminal to answer it.` : `⚠ ${session.label}'s conversation began on another Claude account, so their task wasn't sent: open the terminal to choose an account.` }]);
   }
 
   private needsSignIn() {
@@ -173,6 +177,12 @@ type Setup = Pick<LaunchContext, 'prompt' | 'files' | 'browser' | 'office'>;
 /** The browser a session gets, and what to say when something is wrong with it. */
 type FoundBrowser = { browser: Setup['browser']; issue: string | null };
 
+/** A file of the session's own, in its folder. */
+interface SessionFile {
+  file: string;
+  text: string;
+}
+
 /** A new CLI, ready to start. */
 interface NewCli {
   command: Command;
@@ -213,7 +223,7 @@ export class CliStart {
   /** A Box's CLI can't reach the office at all: its hooks write to this file, which the office reads. */
   private readonly events: string;
   private readonly hookUrl: string;
-  private readonly boxFiles: [string, string][] = []; // written into the Box when the CLI starts
+  private readonly boxFiles: SessionFile[] = []; // written into the Box when the CLI starts
 
   constructor(private readonly session: CliSession) {
     const { box, cli, opts } = session;
@@ -306,9 +316,9 @@ export class CliStart {
     return `${text}\n\nWhen you are done, end your final message with your report as one JSON object in a \`\`\`json block, matching this JSON schema:\n${JSON.stringify(outputSchema)}`;
   }
 
-  private put(file: string, text: string) {
-    if (this.session.box) this.boxFiles.push([file, text]);
-    else fs.writeFileSync(file, text);
+  private put(written: SessionFile) {
+    if (this.session.box) this.boxFiles.push(written);
+    else fs.writeFileSync(written.file, written.text);
   }
 
   /** Write the files a session has of its own. */
@@ -320,9 +330,9 @@ export class CliStart {
     const settings = this.claudeSettings();
     const servers = mcpServers({ browser, office });
     const files = { settings: pathApi.join(dir, 'settings.json'), mcp: Object.keys(servers).length ? pathApi.join(dir, 'mcp.json') : null, system: pathApi.join(dir, 'instructions.md') };
-    this.put(files.settings, JSON.stringify(settings, null, 2));
-    if (files.mcp) this.put(files.mcp, JSON.stringify({ mcpServers: servers }, null, 2));
-    this.put(files.system, opts.systemAppend);
+    this.put({ file: files.settings, text: JSON.stringify(settings, null, 2) });
+    if (files.mcp) this.put({ file: files.mcp, text: JSON.stringify({ mcpServers: servers }, null, 2) });
+    this.put({ file: files.system, text: opts.systemAppend });
     return { prompt: prompt.length > INLINE_PROMPT_MAX ? this.promptInFile(prompt, pathApi) : prompt, files, browser, office };
   }
 
@@ -342,7 +352,7 @@ export class CliStart {
       session.ceoTask = file;
       debugLog('ceo', 'long prompt in the CEO folder', { chars: prompt.length });
     }
-    this.put(file, prompt);
+    this.put({ file, text: prompt });
     return `Your task is in ${file}. Read all of it first, then do what it says.`;
   }
 
@@ -457,8 +467,8 @@ export class CliStart {
     const { session, dir, events } = this;
     const { opts, term } = session;
     try {
-      this.boxFiles.push([`${dir}/launch.json`, JSON.stringify({ file: command.file, args: [...command.args, ...args], cwd: opts.cwd, events })]);
-      for (const [file, text] of this.boxFiles) await box.api.write(box.boxId, file, text);
+      this.boxFiles.push({ file: `${dir}/launch.json`, text: JSON.stringify({ file: command.file, args: [...command.args, ...args], cwd: opts.cwd, events }) });
+      for (const { file, text } of this.boxFiles) await box.api.write(box.boxId, file, text);
       if (session.done || leaving) return;
       const pty = boxPty(live, box, term.cols, term.rows, 0, env);
       live.proc = pty;
