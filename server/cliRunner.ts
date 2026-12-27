@@ -288,9 +288,9 @@ const metaOf = (live: LiveCli): CliMeta => ({ agentId: live.agentId, cli: live.c
 const remember = (l: LiveCli) => l.proc?.setMeta(metaOf(l));
 
 /** Without the office's plugin OpenCode does nothing more, and tells nobody: it's stopped if the plugin stays away. */
-function waitForPlugin(live: LiveCli) {
+function waitForPlugin(live: LiveCli, ms = GONE_MS) {
   clearTimeout(live.goneTimer);
-  if (live.gone) live.goneTimer = setTimeout(() => (live.session ? live.session.unplugged?.() : void endLive(live)), GONE_MS);
+  if (live.gone) live.goneTimer = setTimeout(() => (live.session ? live.session.unplugged?.() : void endLive(live)), ms);
 }
 
 /** What a CLI reports goes to the session driving it, or to its prompt. OpenCode's plugin coming and going is noted first. */
@@ -527,8 +527,9 @@ export function startBoxSignIn(o: { api: BoxApi; boxId: string; cli: 'claude' | 
 export function hooksReady() {
   keeperHooksReady();
   boxHooksReady();
-  // A plugin that was gone before the restart may be back by now: only from here on can it tell.
-  for (const live of lives.values()) waitForPlugin(live);
+  // A plugin that was gone before the restart may be back by now, or OpenCode still starts, for which it gets as long
+  // as without a restart (watchBoot): only from here on can the plugin tell.
+  for (const live of lives.values()) waitForPlugin(live, BOOT_MS * 2);
 }
 
 /**
