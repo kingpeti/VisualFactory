@@ -278,8 +278,7 @@ export class BoxMachines implements MachineProvider {
    * Save what a machine's Box has on no GitHub branch, as remove() does, for an agent between two tasks; the Box stays.
    * CLIs still at work there are stopped first: they would go on writing. problem: why not all of it is saved.
    */
-  async saveWork(machine: string): Promise<SavedDesks & { problem: string | null }> {
-    await this.ready.get(machine)?.catch(() => undefined); // a Box in the middle of its set-up
+  saveWork(machine: string): Promise<SavedDesks & { problem: string | null }> {
     return this.hold(machine, () => this.saveAwake(machine));
   }
 
@@ -433,9 +432,12 @@ export class BoxMachines implements MachineProvider {
     });
   }
 
-  /** One at a time per machine, and ensure() waits: an agent may get the machine meanwhile. So the work can't call either. */
+  /** One at a time per machine, after a set-up in progress, and ensure() waits: an agent may get the machine meanwhile. So the work can't call either. */
   private hold<Result>(machine: string, work: () => Promise<Result>): Promise<Result> {
-    const done = Promise.resolve(this.held.get(machine)).then(work);
+    const done = Promise.resolve(this.held.get(machine))
+      .then(() => this.ready.get(machine))
+      .catch(() => undefined)
+      .then(work);
     const over: Promise<void> = done
       .catch(() => undefined)
       .then(() => {

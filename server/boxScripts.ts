@@ -203,7 +203,7 @@ export function sweepScript(fullName: string, keep: string[]): string {
 }
 
 /** Leaves with `otherwise` when the current folder has no `name`. A folder that can't be read is a failure: `[ -e ]` would say there is none. */
-const orLeave = (name: string, otherwise: string) => `NAMES=$(ls -1A) || exit 1; [[ $'\\n'"$NAMES"$'\\n' == *$'\\n'${name}$'\\n'* ]] || { ${otherwise}; }`;
+const orLeave = (name: string, otherwise: string) => `FOUND=$(find . -maxdepth 1 -name ${sq(name)}) || exit 1; [ "$FOUND" ] || { ${otherwise}; }`;
 
 /** A new file over this (25 MB) stays out of a cloud machine's leftovers: a build result or a download. */
 const NEW_FILE_MAX_BYTES = 25 * 1024 * 1024;

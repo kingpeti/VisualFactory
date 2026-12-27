@@ -399,13 +399,24 @@ describe('BoxMachines leftovers', () => {
     expect(account.calls.map((call) => call.op).filter((op) => op !== 'run')).toEqual(['pause', 'resume', 'remove']);
   });
 
-  it('looks for old work only once a new Box is set up', async () => {
+  it.each(['saveWork', 'pause', 'remove'] as const)('leaves a new Box alone until it is set up (%s)', async (method) => {
     const account = fakeAccount();
+    const { run } = account.api;
+    let meanwhile: unknown[] | undefined;
+    account.api.run = async (id, script, o) => {
+      const answer = await run(id, script, o);
+      if (!script.includes('CUBEFARM_SETUP_OK')) return answer;
+      const before = account.calls.length;
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      meanwhile = account.calls.slice(before);
+      return answer;
+    };
     const provider = machines(account.api);
-    await Promise.all([provider.ensure('a1b2c3d4'), provider.saveWork('a1b2c3d4')]);
-    const scripts = account.calls.flatMap((call) => (call.script ? [call.script] : []));
-    expect(scripts[0]).toContain('CUBEFARM_SETUP_OK');
-    expect(scripts.length).toBeGreaterThan(1);
+    const ready = provider.ensure('a1b2c3d4');
+    await new Promise((resolve) => setTimeout(resolve, 10)); // the Box is there
+    await Promise.all([ready, provider[method]('a1b2c3d4')]);
+    expect(meanwhile).toEqual([]);
+    expect(account.calls.length).toBeGreaterThan(2);
   });
 
   it('is not held up by a Box that could not be paused', async () => {

@@ -156,7 +156,7 @@ describe("a Box's stray CLIs", { timeout: 30_000 }, () => {
 tmux() {
   [ "$3" = has-session ] || return 0
   local answer; answer=$(head -n 1 answers)
-  [ "$(wc -l < answers)" -le 1 ] || sed -i 1d answers
+  [ "$(wc -l < answers)" -le 1 ] || { tail -n +2 answers > rest && mv rest answers; }
   [ -z "$answer" ] || { echo "$answer" >&2; return 1; }
 }
 `;
@@ -349,6 +349,13 @@ describe('leftoversScript', { timeout: 60_000 }, () => {
   });
 
   // Windows allows no such name.
+  it.skipIf(process.platform === 'win32')('has nothing to save in a folder without git, whatever its files are called', async () => {
+    await fs.rm(path.join(desk, '.git'), { recursive: true });
+    await write('notes\n.git', '');
+    expect(save()).toEqual({ status: 0, said: 'NONE', leftOut: [] });
+  });
+
+  // Nor this one.
   it.skipIf(process.platform === 'win32')('keeps the name of a file left out on one line', async () => {
     await write('video\nNONE', Buffer.alloc(25 * 1024 * 1024 + 1));
     expect(save()).toEqual({ status: 0, said: 'NONE', leftOut: ['LEFT_OUT video?NONE'] });
@@ -370,7 +377,7 @@ describe('leftoversScript', { timeout: 60_000 }, () => {
   });
 
   it('says neither when the desk cannot be read or is not there, but a file in its place has nothing to save', async () => {
-    expect(save('ls() { return 2; }; ')).toMatchObject({ status: 1, said: '' });
+    expect(save('find() { return 1; }; ')).toMatchObject({ status: 1, said: '' });
     await fs.rm(desk, { recursive: true, maxRetries: 5, retryDelay: 200 });
     expect(save()).toMatchObject({ status: 1, said: '' });
     await fs.writeFile(desk, 'a backup');
