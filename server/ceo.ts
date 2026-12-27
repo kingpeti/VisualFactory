@@ -57,15 +57,18 @@ export interface OfficeTools {
   call(name: string, args: Record<string, unknown>): Promise<string>;
 }
 
-export function createOfficeTools(handlers: OfficeHandlers): OfficeTools {
-  const run = async (fn: () => string | Promise<string>) => {
-    try {
-      return { content: [{ type: 'text' as const, text: await fn() }] };
-    } catch (err) {
-      return { content: [{ type: 'text' as const, text: `Refused: ${(err as Error).message}` }], isError: true };
-    }
-  };
-  const defs = [
+/** A tool's answer. An error is one too, so the CEO can act on it. */
+const run = async (fn: () => string | Promise<string>) => {
+  try {
+    return { content: [{ type: 'text' as const, text: await fn() }] };
+  } catch (err) {
+    return { content: [{ type: 'text' as const, text: `Refused: ${(err as Error).message}` }], isError: true };
+  }
+};
+
+/** The company, its floors and their teams. */
+function floorTools(handlers: OfficeHandlers) {
+  return [
     tool(
       'company_status',
       'Everything about the company right now: settings, every floor (repo, clone path, brief, profile, QA brief), its team and throughput, backlog, pull requests and QA, team changes waiting for the manager and their recent decisions. Call this first.',
@@ -127,6 +130,12 @@ export function createOfficeTools(handlers: OfficeHandlers): OfficeTools {
       },
       (a) => run(() => handlers.configureAgent(a)),
     ),
+  ];
+}
+
+/** The floors' issues. */
+function issueTools(handlers: OfficeHandlers) {
+  return [
     tool(
       'file_issue',
       'File a GitHub issue on a floor, only for work the manager asked for in this job (a plan, or their message); anything else is refused. The next free agent takes the next issue that can start. Write "Depends on #N" in the body only when it cannot start until #N is merged: the office will not start it until #N is closed.',
@@ -157,6 +166,12 @@ export function createOfficeTools(handlers: OfficeHandlers): OfficeTools {
       },
       (a) => run(() => handlers.closeIssue(a)),
     ),
+  ];
+}
+
+/** A stuck pull request: only a triage job may use these. */
+function triageTools(handlers: OfficeHandlers) {
+  return [
     tool(
       'retry_qa',
       'Triage only: give a stuck pull request another QA round (a flaky session, or the problem has since been fixed).',
@@ -187,6 +202,12 @@ export function createOfficeTools(handlers: OfficeHandlers): OfficeTools {
       { floor: z.number().int(), pr: z.number().int().positive(), reason: z.string().min(1).max(300).describe('One line: what is wrong and what the manager has to decide') },
       (a) => run(() => handlers.escalate(a)),
     ),
+  ];
+}
+
+/** The floors' clones and the CEO's own notes. */
+function fileTools(handlers: OfficeHandlers) {
+  return [
     tool(
       'list_directory',
       "What is in a folder of a floor's clone, or of your own folder. Folders end with /.",
@@ -204,6 +225,10 @@ export function createOfficeTools(handlers: OfficeHandlers): OfficeTools {
     ),
     tool('save_notes', 'Save your notes about the company. Replaces the whole file, so pass all of it.', { content: z.string().max(65_536) }, (input) => run(() => handlers.saveNotes(input))),
   ];
+}
+
+export function createOfficeTools(handlers: OfficeHandlers): OfficeTools {
+  const defs = [...floorTools(handlers), ...issueTools(handlers), ...triageTools(handlers), ...fileTools(handlers)];
   const server = createSdkMcpServer({ name: 'office', version: '1.0.0', tools: defs });
   return {
     server,
