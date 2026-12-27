@@ -67,16 +67,24 @@ const WRITE_TOOLS = new Map([
   ['NotebookEdit', 'notebook_path'],
 ]);
 
-/** One Claude Code tool call for checkToolCalls. A missing command or path becomes '', which the policy refuses. */
+/** A tool's input as text. A missing command or path becomes '', which the policy refuses. */
+function textInput(input: Record<string, unknown>, key: string): string {
+  const value = input[key];
+  return typeof value === 'string' ? value : '';
+}
+
+/** A file as a tool names it from `folder`. Off Windows `..` stays, for `written` to judge. */
+function fromFolder(folder: string, file: string, platform: NodeJS.Platform): string {
+  if (platform === 'win32') return path.win32.resolve(folder, file);
+  return path.posix.isAbsolute(file) ? file : `${folder}/${file}`;
+}
+
+/** One Claude Code tool call for checkToolCalls. */
 export function claudeToolCalls(toolName: string, input: Record<string, unknown>): ToolCall[] {
-  const text = (key: string): string => {
-    const value = input[key];
-    return typeof value === 'string' ? value : '';
-  };
-  if (toolName === 'Bash') return [{ kind: 'shell', shell: 'bash', command: text('command') }];
-  if (toolName === 'PowerShell') return [{ kind: 'shell', shell: 'powershell', command: text('command') }];
+  if (toolName === 'Bash') return [{ kind: 'shell', shell: 'bash', command: textInput(input, 'command') }];
+  if (toolName === 'PowerShell') return [{ kind: 'shell', shell: 'powershell', command: textInput(input, 'command') }];
   const pathInput = WRITE_TOOLS.get(toolName);
-  if (pathInput) return [{ kind: 'write', path: text(pathInput) }];
+  if (pathInput) return [{ kind: 'write', path: textInput(input, pathInput) }];
   return serverToolCalls(toolName);
 }
 
@@ -114,40 +122,50 @@ function openCodeShell(program: string | undefined, platform: NodeJS.Platform): 
   return /^(?:pwsh|powershell)$/i.test(program ?? '') ? 'powershell' : 'windows';
 }
 
+const pathsOf = (platform: NodeJS.Platform) => (platform === 'win32' ? path.win32 : path.posix);
+
+/** A file OpenCode writes. It reads `~` as the home folder, which the rules refuse as it is. */
+function openCodeWrite(file: string, { cwd }: OpenCodeCall, platform: NodeJS.Platform): Extract<ToolCall, { kind: 'write' }> {
+  const asNamed = !file || file.startsWith('~') || pathsOf(platform).isAbsolute(file);
+  return { kind: 'write', path: asNamed ? file : fromFolder(cwd, file, platform) };
+}
+
+/** A picture or video: its files get an extension or a number of their own, so those of `.` land beside the folder. */
+function openCodeMedia(tool: string, input: Record<string, unknown>, call: OpenCodeCall, platform: NodeJS.Platform): ToolCall[] {
+  if (input.path === undefined || input.path === '') return [{ kind: 'other', name: tool }]; // into its own temp folder
+  const named = openCodeWrite(textInput(input, 'path'), call, platform);
+  const { dir, name } = pathsOf(platform).parse(normalizePath(named.path, platform));
+  return [named, openCodeWrite(pathsOf(platform).join(dir, `${name}.png`), call, platform)];
+}
+
+function openCodePatch(patch: string, call: OpenCodeCall, platform: NodeJS.Platform): ToolCall[] {
+  const files = [...patch.matchAll(OPENCODE_PATCH_FILE)].map(([, file]) => file.trim());
+  return (files.length ? files : ['']).map((file) => openCodeWrite(file, call, platform));
+}
+
+/** A tool of an MCP server, or one the rules don't know. */
+function openCodeOther(tool: string, { mcp, unknown }: OpenCodeCall): ToolCall[] {
+  if (!mcp) return [{ kind: 'other', name: tool }, ...(unknown ? readings(tool, '_') : [])];
+  const server = mcp.server === 'office' ? 'your office' : mcp.server; // the manager's own, by the name the rules know the office's by
+  return [{ kind: 'mcp', server: server === OPENCODE_OFFICE ? 'office' : server, tool: mcp.tool }];
+}
+
 /** One OpenCode tool call for checkToolCalls. */
-export function openCodeToolCalls(tool: string, input: Record<string, unknown>, { cwd, shell, mcp, unknown }: OpenCodeCall, platform: NodeJS.Platform): ToolCall[] {
-  const text = (key: string): string => (typeof input[key] === 'string' ? input[key] : '');
-  // OpenCode reads `~` as the home folder, which the rules refuse as it is. Off Windows `..` stays, for `written` to judge.
-  const paths = platform === 'win32' ? path.win32 : path.posix;
-  const target = (file: string): string => {
-    if (!file || file.startsWith('~') || paths.isAbsolute(file)) return file;
-    return platform === 'win32' ? paths.resolve(cwd, file) : `${cwd}/${file}`;
-  };
-  const write = (file: string): ToolCall => ({ kind: 'write', path: target(file) });
+export function openCodeToolCalls(tool: string, input: Record<string, unknown>, call: OpenCodeCall, platform: NodeJS.Platform): ToolCall[] {
   if (OPENCODE_AWAY.includes(tool)) return [{ kind: 'away', name: tool }];
   switch (tool) {
     case 'shell':
-      return [{ kind: 'shell', shell: openCodeShell(shell, platform), command: text('command') }];
+      return [{ kind: 'shell', shell: openCodeShell(call.shell, platform), command: textInput(input, 'command') }];
     case 'edit':
     case 'write':
-      return [write(text('path'))];
+      return [openCodeWrite(textInput(input, 'path'), call, platform)];
     case 'generate_image':
-    case 'generate_video': {
-      if (input.path === undefined || input.path === '') return [{ kind: 'other', name: tool }]; // into its own temp folder
-      // The files get an extension or a number of their own: those of `.` land beside the folder.
-      const { dir, name } = paths.parse(normalizePath(target(text('path')), platform));
-      return [write(text('path')), write(paths.join(dir, `${name}.png`))];
-    }
-    case 'patch': {
-      const files = [...text('patchText').matchAll(OPENCODE_PATCH_FILE)].map(([, file]) => file.trim());
-      return (files.length ? files : ['']).map(write);
-    }
+    case 'generate_video':
+      return openCodeMedia(tool, input, call, platform);
+    case 'patch':
+      return openCodePatch(textInput(input, 'patchText'), call, platform);
   }
-  if (mcp) {
-    const server = mcp.server === 'office' ? 'your office' : mcp.server; // the manager's own, by the name the rules know the office's by
-    return [{ kind: 'mcp', server: server === OPENCODE_OFFICE ? 'office' : server, tool: mcp.tool }];
-  }
-  return [{ kind: 'other', name: tool }, ...(unknown ? readings(tool, '_') : [])];
+  return openCodeOther(tool, call);
 }
 
 /** A line of a Codex patch that names a file to add, change, delete or move to. */
@@ -170,28 +188,34 @@ function patchFiles(patch: string): string[] {
  */
 const PATCH_LINE = /^\s*(?:cd[ \t]+(?!["']?[~-])(?:"([^"$`\n]+)"|'([^'\n]+)'|([\w./][\w./:~-]*))[ \t]*&&\s*)?apply_?patch[ \t]+<<[ \t]*(['"])(\w+)\4[^\S\n]*\n([\s\S]*?)\n\5\s*$/;
 
+/** What a patch writes, named from `folder`. One that names no file becomes '', which the policy refuses. */
+function codexWrites(patch: string, folder: string, platform: NodeJS.Platform): ToolCall[] {
+  const files = patchFiles(patch).map((file) => fromFolder(folder, file, platform));
+  return (files.length ? files : ['']).map((file) => ({ kind: 'write', path: file }));
+}
+
+/** The patch of a shell line that is nothing else, and the folder it runs in. */
+function lonePatch(line: string, cwd: string, platform: NodeJS.Platform): { patch: string; folder: string } | null {
+  const alone = PATCH_LINE.exec(line);
+  // Only with one heredoc: what follows an earlier end of it is a command again.
+  if (!alone || alone[6].split('\n').some((text) => text.trim() === alone[5])) return null;
+  const folder = alone[1] ?? alone[2] ?? alone[3];
+  return { patch: alone[6], folder: folder ? fromFolder(cwd, folder, platform) : cwd };
+}
+
 /**
  * One Codex tool call for checkToolCalls. Its command tool is `Bash` to a hook, whatever shell runs the line, and a patch
  * may come as a tool of its own or as a shell line's only heredoc, where only its files are judged: its text is no
  * command. With anything else in the line (a `cd`, for one) nobody can tell which files it changes, so it is refused.
  */
 export function codexToolCalls(toolName: string, input: Record<string, unknown>, cwd: string, platform: NodeJS.Platform): ToolCall[] {
-  const text = typeof input.command === 'string' ? input.command : '';
-  // Off Windows `..` stays, for `written` to judge.
-  const inFolder = (folder: string, name: string) => (platform === 'win32' ? path.win32.resolve(folder, name) : path.posix.isAbsolute(name) ? name : `${folder}/${name}`);
-  const writes = (patch: string, folder: string): ToolCall[] => {
-    const files = patchFiles(patch).map((file) => inFolder(folder, file));
-    return (files.length ? files : ['']).map((file) => ({ kind: 'write', path: file }));
-  };
-  if (toolName === 'apply_patch') return writes(text, cwd);
+  const text = textInput(input, 'command');
+  if (toolName === 'apply_patch') return codexWrites(text, cwd, platform);
   if (toolName !== 'Bash') return serverToolCalls(toolName);
-  const alone = PATCH_LINE.exec(text);
-  // Only with one heredoc: what follows an earlier end of it is a command again.
-  if (alone && !alone[6].split('\n').some((line) => line.trim() === alone[5])) {
-    const folder = alone[1] ?? alone[2] ?? alone[3];
-    return writes(alone[6], folder ? inFolder(cwd, folder) : cwd);
-  }
-  return [{ kind: 'shell', shell: platform === 'win32' ? 'windows' : 'bash', command: text }, ...(/\bapply_?patch\b/i.test(text) && patchFiles(text).length ? writes('', cwd) : [])];
+  const alone = lonePatch(text, cwd, platform);
+  if (alone) return codexWrites(alone.patch, alone.folder, platform);
+  const hidesPatch = /\bapply_?patch\b/i.test(text) && patchFiles(text).length > 0;
+  return [{ kind: 'shell', shell: platform === 'win32' ? 'windows' : 'bash', command: text }, ...(hidesPatch ? codexWrites('', cwd, platform) : [])];
 }
 
 /**
