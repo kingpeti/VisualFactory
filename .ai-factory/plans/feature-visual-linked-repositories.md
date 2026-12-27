@@ -744,16 +744,16 @@ something else than was shown).
   Tests: planSplit's refusals; a second repository in one request refused (today filed); with a waiting split the
   manager writes "yes, go ahead": `file_issue` is refused and `createIssue` never called; a new split replaces the old
   one, also after a rename; a floor taken out ends it; without projects the tool list is today's 16 and the prompt is
-  unchanged. Logging: debugLog scope `split`: message id, count, status; never titles or bodies.
+  unchanged. Logging: debugLog scope `split`: split id, count, status; never titles or bodies.
 
 - [ ] Task 6b.2: File, Not now, and a message that isn't trimmed. (depends on 6b.1) (#122)
   Files: `server/swarm.ts`, `backend.ts`, `github.ts`, `demo.ts`, `restInput.ts`, `index.ts`, `ceoSplit.test.ts`,
   `shared/message.ts`, `message.test.ts`, `client/src/store.ts`, `store.test.ts` (edit).
-  `decideSplit(id: number, decision: 'file' | 'decline')`, POST `/api/ceo/splits/:id`, `splitBody = z.object({
-  decision: z.enum(['file', 'decline']) })`. File: in list order, one at a time, `Depends on owner/repo#N` written with
+  `decideSplit(splitId: string, decision: 'file' | 'decline')`, POST `/api/ceo/splits/:splitId`: the split's own `id`,
+  not its message's; one no message has is a 404. `splitBody = z.object({ decision: z.enum(['file', 'decline']) })`. File: in list order, one at a time, `Depends on owner/repo#N` written with
   `setDependsOn(body, [...dependencyRefs(body), ...the numbers GitHub gave])`, each once: it replaces what a body says
   it waits for, so what the manager read there has to be passed on. `fileIssue`'s "Filed by" line follows, and a hidden
-  `<!-- cubefarm split <id>/<place> -->` (`id`: a randomUUID of the split). State is written after each; then its floors
+  `<!-- cubefarm split <id>/<place> -->` (`id` is made with randomUUID). State is written after each; then its floors
   sync. A failure or a restart leaves it waiting with the numbers so far, and File goes on from there.
   `filingSince` is saved before the first `createIssue`. When File finds it set, the next issue without a number may be
   on GitHub already, so `Backend.findIssue(fullName, mark, since): Promise<number | null>` looks for its mark first: `gh
