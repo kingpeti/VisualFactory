@@ -5,7 +5,7 @@
 // the one command that needs it. Without one for its CLI, a cloud agent's CLI uses its own login in their Box, which
 // the manager signs in once in the agent's terminal (Swarm's sign-in): the office never sees that login.
 
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { HttpError } from './httpError.ts';
 import { mergeSecrets, readSecrets } from './secrets.ts';
 import { CloudError, type BoxApi, type BoxInfo } from './box.ts';
@@ -18,6 +18,7 @@ export const ANTHROPIC_KEY_ENV = 'CUBEFARM_ANTHROPIC_KEY';
 
 export interface CloudSecrets {
   upstashBoxKey?: string;
+  upstashKeyUse?: string; // another one each time the key changes, in the same write
   cloudGithubToken?: string;
   anthropicApiKey?: string;
   openaiApiKey?: string;
@@ -154,15 +155,18 @@ export class Cloud {
 
   async init() {
     const s = await readSecrets(this.deps.secretsFile);
-    for (const k of ['upstashBoxKey', 'cloudGithubToken', 'anthropicApiKey', 'openaiApiKey'] as const) if (typeof s[k] === 'string' && s[k]) this.secrets[k] = s[k] as string;
+    for (const k of ['upstashBoxKey', 'upstashKeyUse', 'cloudGithubToken', 'anthropicApiKey', 'openaiApiKey'] as const) if (typeof s[k] === 'string' && s[k]) this.secrets[k] = s[k] as string;
     if (this.secrets.upstashBoxKey) this.api = this.deps.boxes(this.secrets.upstashBoxKey);
     await this.refreshGh(true);
   }
 
-  /** The account whose key is used now. `id` tells it from another one's and says nothing of the key, so it can be kept in the state. */
+  /**
+   * The account whose key is used now. `id` is another one after each change of the key, also back to an earlier one: nobody
+   * looked after the Boxes there meanwhile. It says nothing of the key, so it can be kept in the state.
+   */
   account(): { id: string; api: BoxApi } | null {
-    const { upstashBoxKey: key } = this.secrets;
-    return this.api && key ? { id: createHash('sha256').update(key).digest('hex').slice(0, 12), api: this.api } : null;
+    const { upstashBoxKey: key, upstashKeyUse = '' } = this.secrets;
+    return this.api && key ? { id: createHash('sha256').update(key + upstashKeyUse).digest('hex').slice(0, 12), api: this.api } : null;
   }
 
   /** The Box API, or null while no key is saved. */
@@ -226,12 +230,13 @@ export class Cloud {
   async setKey(raw: string): Promise<CloudView> {
     const key = raw.trim();
     const api = key ? await this.open(key) : null;
-    const before = this.account()?.id;
+    const changed = key !== (this.secrets.upstashBoxKey ?? '');
     this.api = api;
     this.secrets.upstashBoxKey = key || undefined;
+    if (changed) this.secrets.upstashKeyUse = key ? randomUUID() : undefined;
     this.keyError = null;
-    if (this.account()?.id !== before) this.deps.accountChanged(); // it's in use from here on, whatever comes of the rest
-    await mergeSecrets(this.deps.secretsFile, { upstashBoxKey: key || undefined });
+    if (changed) this.deps.accountChanged(); // it's in use from here on, whatever comes of the rest
+    await mergeSecrets(this.deps.secretsFile, { upstashBoxKey: key || undefined, upstashKeyUse: this.secrets.upstashKeyUse });
     await this.count();
     return this.emit();
   }
