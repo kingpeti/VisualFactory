@@ -130,9 +130,10 @@ describe('Cloud', () => {
     const first = cloud.boxApi();
     await cloud.setKey('good-key');
     expect(cloud.boxApi()).toBe(first);
-    for (const key of ['good-key-2', 'good-key']) await cloud.setKey(key);
-    expect(cloud.boxApi()).toEqual(expect.any(Object));
-    expect(cloud.boxApi()).not.toBe(first);
+    await cloud.setKey('good-key-2');
+    const second = cloud.boxApi();
+    await cloud.setKey('good-key');
+    expect(new Set([first, second, cloud.boxApi(), null]).size).toBe(4);
   });
 
   it('says at once that another account is in use, also when its key cannot be written down', async () => {
