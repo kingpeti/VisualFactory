@@ -158,29 +158,17 @@ const USES = new RegExp(
 /** More than any real line uses, so a crafted one can't grow without end. */
 const USES_MAX = 2000;
 
-/** A value a text gives a variable, and where. maybe: in a branch that may not run. */
-interface Setting {
+/** A value a text gives a variable, and where. */
+interface Given {
   from: number;
   value: string;
-  maybe: boolean;
-}
-
-/** sure: where in its list the last one stands that is in no branch, this one included; -1 for none. */
-interface Given extends Setting {
-  sure: number;
 }
 
 /** In the text's order, by the name: bash's as written, PowerShell's, which has no case, in small letters after a `$`, and in any spelling after a `*`. */
 type Values = Map<string, Given[]>;
 
-/** at: where a use stands in the text that set the values. skip: how many values from branches are passed over, as if those had not run. */
-interface Place {
-  at?: number;
-  skip?: number;
-}
-
 /** The last value given before a place. It is found by halving, as a text can set one name thousands of times. */
-function lastBefore(given: Given[], { at = Infinity, skip = 0 }: Place): Given | undefined {
+function lastBefore(given: Given[], at: number): Given | undefined {
   let low = 0;
   let high = given.length;
   while (low < high) {
@@ -188,27 +176,26 @@ function lastBefore(given: Given[], { at = Infinity, skip = 0 }: Place): Given |
     if (given[middle].from < at) low = middle + 1;
     else high = middle;
   }
-  const last = given[low - 1];
-  return last && given[Math.max(low - 1 - skip, last.sure)];
+  return given[low - 1];
 }
 
 /** The value at a place, else the last of all (a function that stands before the setting). */
-function valueAt(values: Values, name: string, place: Place): string | undefined {
+function valueAt(values: Values, name: string, at: number): string | undefined {
   const lists = (keys: string[]) => keys.map((key) => values.get(key) ?? []);
   const own = lists([name, `$${name.toLowerCase()}`]);
   const any = lists([`*${name.toLowerCase()}`]);
-  const looks = [own.map((given) => lastBefore(given, place)), own.map((given) => given.at(-1)), any.map((given) => lastBefore(given, place)), any.map((given) => given.at(-1))];
+  const looks = [own.map((given) => lastBefore(given, at)), own.map((given) => given.at(-1)), any.map((given) => lastBefore(given, at)), any.map((given) => given.at(-1))];
   const latest = (found: (Given | undefined)[]) => found.reduce((last, given) => (given && (!last || given.from > last.from) ? given : last), undefined);
   return looks.map(latest).find(Boolean)?.value;
 }
 
-/** Without a place, it is the text that set the values. */
-function fill(text: string, values: Values, { at, skip }: Place = {}): string {
+/** at: where the text stands in the one that set the values; without it, it is that text. */
+function fill(text: string, values: Values, at?: number): string {
   let left = USES_MAX;
   return text.replace(USES, (use: string, braced: string | undefined, fallback: string | undefined, nested: string | undefined, bare: string | undefined, python: string | undefined, cmd: string | undefined, offset: number) => {
     left -= 1;
     if (left < 0) return use;
-    return valueAt(values, braced ?? nested ?? bare ?? python ?? cmd ?? '', { at: at ?? offset, skip }) ?? fallback ?? use;
+    return valueAt(values, braced ?? nested ?? bare ?? python ?? cmd ?? '', at ?? offset) ?? fallback ?? use;
   });
 }
 
@@ -232,19 +219,30 @@ function isForOneCommand(text: string, { index, 0: whole, 3: name }: RegExpExecA
   return whole.startsWith(`${name}=`) && ONE_COMMAND.test(text.slice(end, end + 1000));
 }
 
-const BLOCK = /(?:^|[;\n)}])\s{0,40}(then|fi)\b/g;
+const BLOCK = /(?:^|[;\n)}])\s{0,40}(then|elif|else|fi)\b/g;
 /** (`&&` is mostly between steps that all run.) */
 const OR_ELSE = /\|\|\s{1,40}(?:export\s{1,9})?$/;
 
-/** Whether a place in a bash text is in a branch that may not run; for places in the text's order. */
-function branchesOf(text: string): (at: number) => boolean {
+/** What sets a variable. branch: where in the text the branch starts that it stands in, which may not run; undefined for none. */
+interface Setting {
+  match: RegExpExecArray;
+  branch: number | undefined;
+}
+
+/** All that sets a variable in a text, in order. */
+function settingsOf(text: string): Setting[] {
   const blocks = [...text.matchAll(BLOCK)];
+  const open: number[] = [];
   let passed = 0;
-  let depth = 0;
-  return (at) => {
-    for (; passed < blocks.length && blocks[passed].index < at; passed += 1) depth = Math.max(0, depth + (blocks[passed][1] === 'then' ? 1 : -1));
-    return depth > 0 || OR_ELSE.test(text.slice(Math.max(0, at - 60), at));
-  };
+  return [...text.matchAll(SETS)].map((match) => {
+    const at = match.index;
+    for (; passed < blocks.length && blocks[passed].index < at; passed += 1) {
+      const { index, 1: word } = blocks[passed];
+      if (word !== 'then') open.pop();
+      if (word === 'then' || word === 'else') open.push(index);
+    }
+    return { match, branch: OR_ELSE.test(text.slice(Math.max(0, at - 60), at)) ? at : open.at(-1) };
+  });
 }
 
 /** What one match of SETS gives a variable, by its key in Values; null for a bash value that is for one command only. */
@@ -253,36 +251,36 @@ function settingOf(text: string, match: RegExpExecArray, values: Values, office:
   const name = item ?? variable;
   const anyCase = `$${name.toLowerCase()}`;
   const key = whole.slice(0, whole.indexOf(name)).includes('$') ? anyCase : name;
-  if (item) return { key, name, value: loopItem(fill(list, values, { at }), office) };
+  if (item) return { key, name, value: loopItem(fill(list, values, at), office) };
   const isSet = values.has(name) || values.has(anyCase);
   if (isSet && isForOneCommand(text, match)) return null;
-  return { key, name, value: fill(assigned.replace(/^["'`]/, ''), values, { at }) };
+  return { key, name, value: fill(assigned.replace(/^["'`]/, ''), values, at) };
 }
 
-/** What a text sets. SWARM_PORT and SWARM_CLIENT_PORT are the office's until then: sessions inherit them. */
-function valuesOf(text: string, office: OfficeAddress): Values {
+/** What a text's settings leave. SWARM_PORT and SWARM_CLIENT_PORT are the office's until then: sessions inherit them. */
+function valuesOf(text: string, settings: Setting[], office: OfficeAddress): Values {
   const values: Values = new Map();
-  const give = (keys: string[], setting: Setting) => {
-    for (const key of keys) {
-      const given = values.get(key) ?? [];
-      given.push({ ...setting, sure: setting.maybe ? given.at(-1)?.sure ?? -1 : given.length });
-      values.set(key, given);
-    }
+  const give = (keys: string[], given: Given) => {
+    for (const key of keys) values.set(key, values.get(key) ?? []).get(key)?.push(given);
   };
-  if (office.ports.length) give(['$swarm_port', '$swarm_client_port', '*swarm_port', '*swarm_client_port'], { from: -1, value: String(office.ports[0]), maybe: false });
-  const inBranch = branchesOf(text);
-  for (const match of text.matchAll(SETS)) {
-    const maybe = inBranch(match.index);
+  if (office.ports.length) give(['$swarm_port', '$swarm_client_port', '*swarm_port', '*swarm_client_port'], { from: -1, value: String(office.ports[0]) });
+  for (const { match } of settings) {
     const setting = settingOf(text, match, values, office);
-    if (setting) give([setting.key, `*${setting.name.toLowerCase()}`], { from: match.index, value: setting.value.slice(0, 300), maybe });
+    if (setting) give([setting.key, `*${setting.name.toLowerCase()}`], { from: match.index, value: setting.value.slice(0, 300) });
   }
   return values;
 }
 
-/** A line may leave a variable with any value from a branch, or with the one before them all: the ways to read it, for up to four branches. */
-function readingsOf(values: Values): Place[] {
-  const branches = Math.max(0, ...[...values.values()].map((given) => given.filter(({ maybe }) => maybe).length));
-  return [0, 1, 2, 3, Infinity].slice(0, branches + 1).map((skip) => ({ skip }));
+const BRANCHES_MAX = 6;
+
+/** What a line's variables have, for each way to read it: as if all its branches had run, as if none had, and as if only one had, for the first of them. */
+function readingsOf(line: string, office: OfficeAddress): Values[] {
+  const settings = settingsOf(line);
+  const branches = [...new Set(settings.map(({ branch }) => branch))].filter((branch) => branch !== undefined);
+  const without = settings.filter(({ branch }) => branch === undefined);
+  const only = branches.slice(0, BRANCHES_MAX).map((one) => settings.filter(({ branch }) => branch === undefined || branch === one));
+  const ways = branches.length ? [settings, without, ...(branches.length > 1 ? only : [])] : [settings];
+  return ways.map((way) => valuesOf(line, way, office));
 }
 
 // ---------- code ----------
@@ -329,7 +327,7 @@ function addressesInParts(code: string): string {
  * every request goes to another address only compares the office's with something, or sends it.
  */
 export function officeInCode(code: string, office: OfficeAddress): OfficeHit | null {
-  const values = valuesOf(code, office);
+  const values = valuesOf(code, settingsOf(code), office);
   const filled = fill(code, values);
   const calls = [...filled.matchAll(CODE_CALL)];
   if (!calls.length) return null;
@@ -338,7 +336,7 @@ export function officeInCode(code: string, office: OfficeAddress): OfficeHit | n
   const goesElsewhere = ({ index, 0: call }: RegExpExecArray) => {
     if (PAGE_FETCH.test(filled.slice(index, index + 40))) return true;
     const [, address, name = ''] = GIVEN.exec(filled.slice(index + call.length, index + call.length + 330)) ?? [];
-    const asked = address ?? (officeNames.has(name) ? '' : valueAt(values, name, {}) ?? '');
+    const asked = address ?? (officeNames.has(name) ? '' : valueAt(values, name, Infinity) ?? '');
     return WHOLE_ADDRESS.test(asked) && !officeOpened(asked, office);
   };
   return calls.every(goesElsewhere) ? null : officeIn(`${filled.replace(PORT_ARGUMENT, ':')} ${addressesInParts(filled)}`, office);
@@ -427,9 +425,15 @@ function withoutTexts(program: string, words: string[]): string[] {
   return addresses;
 }
 
+/** Whether gh is run as `gh api`: only options stand before it, with their values. */
+function isApi(words: string[]): boolean {
+  const at = words.indexOf('api');
+  return at >= 0 && words.slice(0, at).every((word, index) => word.startsWith('-') || words[index - 1]?.startsWith('-'));
+}
+
 /** The words of a command that are addresses to ask or open; null when it is no web client. `gh api` takes a whole address too. */
 function addressWords(program: string, words: string[]): string[] | null {
-  if (program === 'gh') return words.includes('api') ? words.filter((word) => WHOLE_ADDRESS.test(word)) : null;
+  if (program === 'gh') return isApi(words) ? words.filter((word) => WHOLE_ADDRESS.test(word)) : null;
   if (HTTPIE.has(program)) return words.filter((word) => !HTTPIE_ITEM.test(word)).map((word) => word.replace(/^:(?=\d)/, 'localhost:')); // `http :5000/x`
   return WEB_CLIENTS.has(program) ? withoutTexts(program, words) : null;
 }
@@ -483,8 +487,14 @@ function placesOf(line: string, argv: readonly string[]): number[] {
 
 const XARGS_MARKER = /\bxargs\b(?:\\\r?\n|[^\n;|&]){0,200}?\s(?:-[0rtx]{0,4}I\s{0,9}|--replace=)(["']?)([^\s"']{1,20})\1/g;
 
-/** What stands in a line for the input that xargs puts there. */
+/** The markers a line gives xargs, for the input it puts there. */
 const markersOf = (line: string): string[] => ['{}', ...[...line.matchAll(XARGS_MARKER)].map(([, , marker]) => marker)];
+
+/** What stands in a command for a value from elsewhere in the line: xargs' marker, and a computed word that is no variable, substitution or pattern of file names (cmd's `%i`). */
+function inputsOf({ argv, dynamic }: ShellCommand, markers: string[]): string[] {
+  const computed = argv.filter((word, index) => word && dynamic[index]);
+  return [...markers.filter((marker) => computed.some((word) => word.includes(marker))), ...computed.filter((word) => !/[$`?*[~]/.test(word))];
+}
 
 const mentionsOffice = (text: string, office: OfficeAddress) => office.ports.some((port) => text.includes(String(port))) || officeIn(text, office) !== null;
 
@@ -494,8 +504,6 @@ const argumentCall = (word: string, office: OfficeAddress) => (CODE_WORD.test(wo
 /** A line for its commands. */
 interface WholeLine {
   office: OfficeAddress;
-  /** Whether a word stands for xargs' input, or for a PowerShell list of words (`curl.exe @args`). */
-  isInput(word: string): boolean;
   /** The office's address anywhere in the line. */
   named(): OfficeHit | null;
   /** What the code calls that an interpreter reads as its input. */
@@ -503,7 +511,9 @@ interface WholeLine {
 }
 
 /** What one command calls. All that isn't a web client or an interpreter passes: git, grep, docker, an unknown program. */
-function commandCall(argv: string[], { office, isInput, named, inputCall }: WholeLine): OfficeHit | null {
+function commandCall(argv: string[], inputs: string[], { office, named, inputCall }: WholeLine): OfficeHit | null {
+  // xargs' input after the command, a PowerShell list of words (`curl.exe @args`), or an input in the word
+  const isInput = (word: string) => word === '' || /^@\w+$/.test(word) || inputs.some((input) => word.includes(input));
   const [first = '', ...words] = fromProgram(argv);
   const program = programName(first);
   const asked = addressWords(program, words);
@@ -519,26 +529,23 @@ function once<Result>(make: () => Result): () => Result {
 
 /** What of a shell line calls the office. */
 export function officeCalls(line: string, office: OfficeAddress): OfficeCalls {
-  const values = valuesOf(line, office);
-  const readings = readingsOf(values);
-  const texts = [...new Set(readings.map((reading) => fill(line, values, reading)))];
+  const readings = readingsOf(line, office);
+  const texts = [...new Set(readings.map((values) => fill(line, values)))];
   if (!texts.some((text) => mentionsOffice(text, office))) return NO_CALLS;
   const markers = markersOf(line);
   const whole: WholeLine = {
     office,
-    isInput: (word) => word === '' || /^@\w+$/.test(word) || markers.some((marker) => word.includes(marker)),
     named: once(() => firstHit(texts, (text) => officeIn(text, office))),
     inputCall: once(() => firstHit(texts, (text) => officeInCode(inputCode(text), office))),
   };
   /** A command with every value its variables may have there, each reading once. */
   const read = ({ argv }: ShellCommand): string[][] => {
-    const places = placesOf(line, argv).flatMap((at) => readings.map(({ skip }) => ({ at, skip })));
-    const filled = places.map((place) => argv.map((word) => fill(word, values, place)));
+    const filled = placesOf(line, argv).flatMap((at) => readings.map((values) => argv.map((word) => fill(word, values, at))));
     return [...new Map(filled.map((words) => [words.join('\0'), words])).values()];
   };
   return {
-    command: (command) => firstHit(read(command), (words) => commandCall(words, whole)),
+    command: (command) => firstHit(read(command), (words) => commandCall(words, inputsOf(command, markers), whole)),
     // A function runs with the values set after it too.
-    unreadable: () => firstHit([...texts, fill(line, values, { at: line.length })], (text) => unreadableCall(text, office)),
+    unreadable: () => firstHit([...texts, fill(line, readings[0], line.length)], (text) => unreadableCall(text, office)),
   };
 }
