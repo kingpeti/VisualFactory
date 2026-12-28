@@ -1,0 +1,21 @@
+server/officeAddress.ts
+  s_2b04177b47c46a::t_256553db4c1a13 108
+server/officeAddress.test.ts
+  s_2b04177b47c46a::t_256553db4c1a13 34,151
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c0975b292d68635151770b69e187d1289d93261a",
+  "prompts": {},
+  "sessions": {
+    "s_2b04177b47c46a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "23326b94-69a1-40d9-887d-ac86b5b528d8",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Peter Szabó <peti@msoft.hu>"
+    }
+  }
+}
