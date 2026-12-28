@@ -1,0 +1,36 @@
+server/cliRules.ts
+  s_2b04177b47c46a::t_cbc099e19c8087 128-132,139,534,541
+server/cliRunner.ts
+  s_2b04177b47c46a::t_4f2a789cfd4a45 62
+server/officeRules.ts
+  s_2b04177b47c46a::t_cbc099e19c8087 416-417,422
+server/officeRules.test.ts
+  s_2b04177b47c46a::t_4f2a789cfd4a45 782
+server/cliRules.test.ts
+  s_2b04177b47c46a::t_cbc099e19c8087 5,22-24,416,466,571,588,604,624,630
+  s_2b04177b47c46a::t_ec1475574ac3a0 639
+server/demo.ts
+  s_2b04177b47c46a::t_cbc099e19c8087 211,217,221
+server/officeAddress.ts
+  s_2b04177b47c46a::t_4f2a789cfd4a45 155-163,165,169,177-179,192,196-197,215-218,220,222-226,252-268,287,360-363,365-367,423-424,438-439,442-443,448
+server/cliSession.test.ts
+  s_2b04177b47c46a::t_4f2a789cfd4a45 378,387
+server/officeAddress.test.ts
+  s_2b04177b47c46a::t_4f2a789cfd4a45 114-117,131-133,151,175
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "276d7b16571215a569166af96a3550a4b4fa8ef6",
+  "prompts": {},
+  "sessions": {
+    "s_2b04177b47c46a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "23326b94-69a1-40d9-887d-ac86b5b528d8",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": null
+    }
+  }
+}
