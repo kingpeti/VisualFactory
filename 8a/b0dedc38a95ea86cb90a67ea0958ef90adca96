@@ -1,0 +1,26 @@
+server/officeAddress.test.ts
+  s_2b04177b47c46a::t_893b95e590032a 152,176
+  s_2b04177b47c46a::t_41aaea5e65e7fe 151,199
+server/officeAddress.ts
+  s_2b04177b47c46a::t_41aaea5e65e7fe 107-108,231-244,246-248,250-253,255,260-265,267,269,274-281,478-481,488,492-493,495,500,517-522,524-527,529-531
+  s_2b04177b47c46a::t_893b95e590032a 213
+  s_2b04177b47c46a::t_60c5e0fbdbc019 491
+  s_2b04177b47c46a::t_63b6e3bd89cf62 523
+  s_2b04177b47c46a::t_160d9d4892607b 161,165,168,171,174,177-179,183,186-198,202,207
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8ab0dedc38a95ea86cb90a67ea0958ef90adca96",
+  "prompts": {},
+  "sessions": {
+    "s_2b04177b47c46a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "23326b94-69a1-40d9-887d-ac86b5b528d8",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Peter Szabó <peti@msoft.hu>"
+    }
+  }
+}
