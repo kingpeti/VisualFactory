@@ -329,7 +329,7 @@ const REQUEST_OPTIONS = /\b(?:get|request|connect|createConnection)\s{0,9}\(\s{0
 const HEADERS = /\bheaders["']?\s{0,9}:\s{0,9}\{[^{}]{0,1000}\}/gi;
 /** The options written into a call, when nothing in them may name another host and port. */
 const OWN_OPTIONS = /^\s{0,9}\{(?![^{}]{0,1000}(?:\.\.\.|\b(?:base)?ur[li]\b))[^{}]{0,1000}\}/i;
-/** A value that is an address, whatever it is the value of; one named in a path (`/?next=http://...`) or a comment is none. */
+/** A value that is an address, whatever it is the value of; one named in a path (`/?next=http://...`) is none. */
 const ADDRESS_VALUE = /:\s{0,9}["'`]((?:http|ws)s?:\/\/[^\s"'`]{1,300})/gi;
 
 /** The addresses that code gives as a port and a host of the same object or call, in any order (`{ port: 4317, path: '/x', hostname: 'localhost' }`). */
@@ -342,6 +342,16 @@ function addressesInParts(code: string): string {
     const host = HOST_PROPERTY.exec(others)?.[1] ?? (REQUEST_OPTIONS.test(near) && !/\bhost/i.test(others) ? 'localhost' : null);
     return host ? `${host}:${port}` : '';
   }).join(' ');
+}
+
+const COMMENTS = /\/\*[^*]{0,1000}\*\//g;
+
+/** Whether the options written into a call send it past the office; null when they name no host and port. */
+function optionsGoElsewhere(call: string, given: string, office: OfficeAddress): boolean | null {
+  const options = OWN_OPTIONS.exec(given.replace(COMMENTS, '').replace(HEADERS, ''))?.[0] ?? '';
+  const own = addressesInParts(`${call}${options}`);
+  if (!own) return null;
+  return !officeIn(own, office) && ![...options.matchAll(ADDRESS_VALUE)].some(([, value]) => officeOpened(value, office));
 }
 
 /**
@@ -358,9 +368,8 @@ export function officeInCode(code: string, office: OfficeAddress): OfficeHit | n
   const goesElsewhere = ({ index, 0: call }: RegExpExecArray) => {
     if (PAGE_FETCH.test(filled.slice(index, index + 40))) return true;
     const given = filled.slice(index + call.length, index + call.length + 1000);
-    const options = OWN_OPTIONS.exec(given.replace(HEADERS, ''))?.[0] ?? '';
-    const own = addressesInParts(`${call}${options}`);
-    if (own) return !officeIn(own, office) && ![...options.matchAll(ADDRESS_VALUE)].some(([, value]) => officeOpened(value, office));
+    const byOptions = optionsGoElsewhere(call, given, office);
+    if (byOptions !== null) return byOptions;
     const [, address, name = ''] = GIVEN.exec(given.slice(0, 330)) ?? [];
     const asked = address ?? (officeNames.has(name) ? '' : valueAt(values, name, Infinity) ?? '');
     return WHOLE_ADDRESS.test(asked) && !officeOpened(asked, office);
