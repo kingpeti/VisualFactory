@@ -1,0 +1,30 @@
+server/officeAddress.ts
+  s_2b04177b47c46a::t_af86f49e6bef8d 184,188-189,244-260,279,354-356,412-413,427-428,431,436
+server/officeRules.ts
+  s_2b04177b47c46a::t_cbc099e19c8087 416-417,422
+server/cliRules.test.ts
+  s_2b04177b47c46a::t_cbc099e19c8087 5,22-24,416,466,571,588,604,624,630
+  s_2b04177b47c46a::t_ec1475574ac3a0 639
+server/demo.ts
+  s_2b04177b47c46a::t_cbc099e19c8087 211,217,221
+server/cliRules.ts
+  s_2b04177b47c46a::t_cbc099e19c8087 128-132,139,534,541
+server/officeAddress.test.ts
+  s_2b04177b47c46a::t_af86f49e6bef8d 114-117,131-133,151,175
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f28ba8abf9ca2b4c4ede729b79bc54e8e9bb08c4",
+  "prompts": {},
+  "sessions": {
+    "s_2b04177b47c46a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "23326b94-69a1-40d9-887d-ac86b5b528d8",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": null
+    }
+  }
+}
