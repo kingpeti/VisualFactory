@@ -551,6 +551,14 @@ describe('BoxMachines leftovers', () => {
     await expect(provider.putAway('a1b2c3d4')).rejects.toThrow('no pause');
   });
 
+  it('names what failed in each of two Boxes, once', async () => {
+    const account = boxWith('');
+    account.boxes.push({ ...account.boxes[0], id: 'twin' });
+    account.api.run = (id) => Promise.reject(new Error(`no answer from ${id === 'twin' ? 'the twin' : 'the first'}`));
+    account.api.pause = () => Promise.reject(new Error('no pause'));
+    await expect(machines(account.api).putAway('a1b2c3d4')).rejects.toThrow(/^no answer from the first; no pause; no answer from the twin$/);
+  });
+
   it('names both failures when a Box can neither be looked for nor put to sleep', async () => {
     const account = boxWith('');
     const provider = machines(account.api);

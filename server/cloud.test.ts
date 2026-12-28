@@ -1,7 +1,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs/promises';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ANTHROPIC_KEY_ENV, boxLabels, boxName, Cloud, credentialViews, githubEnv, machineOfBox, redact, resolveCredentials, type CredentialInput } from './cloud.ts';
 import { CloudError, type BoxApi, type BoxInfo } from './box.ts';
 
@@ -106,19 +106,38 @@ describe('Cloud', () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cubefarm-cloud-'));
     const views: unknown[] = [];
     const live = new Set(['a1b2c3d4']); // agents' machines
-    const cloud = new Cloud({
+    const changes: (string | undefined)[] = [];
+    const cloud: Cloud = new Cloud({
       secretsFile: path.join(dir, 'secrets.json'),
       env: { CUBEFARM_CLAUDE_TOKEN: 'sk-ant-oat01-from-env' },
       boxes: (key) => fakeApi(boxes, ok && key.startsWith('good-key')),
       ghToken: async () => 'gho_login_token',
       office: () => 'k3f9qa',
       machines: () => new Set(live),
+      accountChanged: () => changes.push(cloud.account()?.id),
       changed: (v) => views.push(v),
       log: () => undefined,
     });
     await cloud.init();
-    return { cloud, dir, views, live };
+    return { cloud, dir, views, live, changes };
   };
+
+  it('says at once that another account is in use, also when its key cannot be written down', async () => {
+    const { cloud, dir, changes } = await setup();
+    await expect(cloud.setKey('bad-key')).rejects.toThrow();
+    await cloud.setKey('good-key');
+    await cloud.setKey('good-key');
+    const first = cloud.account()?.id;
+    expect(changes).toEqual([first]);
+    await fs.rm(path.join(dir, 'secrets.json'));
+    await fs.mkdir(path.join(dir, 'secrets.json')); // nothing can be renamed over a folder
+    await expect(cloud.setKey('good-key-2')).rejects.toThrow();
+    expect(changes).toEqual([first, cloud.account()?.id]);
+    expect(changes[1]).not.toBe(first);
+    vi.spyOn(cloud, 'count').mockReturnValue(new Promise(() => undefined));
+    void cloud.setKey('').catch(() => undefined);
+    await vi.waitFor(() => expect(changes).toEqual([first, changes[1], undefined]));
+  });
 
   it('checks a key before saving it, and keeps it out of the view', async () => {
     const { cloud, dir } = await setup();

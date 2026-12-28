@@ -78,6 +78,19 @@ interface SavedDesks {
 
 const stamp = (d: Date) => `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
 
+/** Fails with all that went wrong, if anything did. */
+function failWith(errors: Error[]) {
+  const all = errors.flatMap((error) => (error instanceof AggregateError ? (error.errors as Error[]) : [error]));
+  if (all.length) throw new AggregateError(all, [...new Set(all.map(({ message }) => message))].join('; '));
+}
+
+/** Takes the steps one after another, also after one that failed. */
+async function takeAll(...steps: (() => Promise<unknown>)[]) {
+  const errors: Error[] = [];
+  for (const step of steps) await step().catch((error: Error) => errors.push(error));
+  failWith(errors);
+}
+
 export class BoxMachines implements MachineProvider {
   private ids = new Map<string, string>(); // machine -> Box id
   private ready = new Map<string, Promise<string>>(); // machine -> its Box, set up (once per office run)
@@ -440,10 +453,8 @@ export class BoxMachines implements MachineProvider {
     const boxes = await Promise.race([api.list(), new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Upstash did not answer in 20 seconds')), 20_000))]);
     const awake = boxes.filter((box) => LIVE.includes(box.status) && machineOfBox(box, office) === machine);
     const results = await Promise.allSettled(awake.map(({ id }) => work(api, id)));
-    return results.map((result) => {
-      if (result.status === 'rejected') throw result.reason;
-      return result.value;
-    });
+    failWith(results.flatMap((result) => (result.status === 'rejected' ? [result.reason as Error] : [])));
+    return results.flatMap((result) => (result.status === 'fulfilled' ? [result.value] : []));
   }
 
   /**
@@ -471,19 +482,18 @@ export class BoxMachines implements MachineProvider {
 
   /** Stop whatever runs in a machine nobody has, and pause its Box. */
   putAway(machine: string): Promise<void> {
-    return this.hold(machine, async () => {
-      const inEach = this.inEachAwake(machine, async (api, id) => {
-        try {
-          await sweepStrayClis(api, id, []);
-        } finally {
-          await api.pause(id); // what couldn't be stopped stands still at least
-        }
-      });
-      const [stopped] = await Promise.allSettled([inEach]);
-      const [asleep] = await Promise.allSettled([this.sleep(machine)]); // the one it knows, should Upstash not list it as awake
-      const failures = [stopped, asleep].flatMap((step) => (step.status === 'rejected' ? [step.reason as Error] : []));
-      if (failures.length) throw new AggregateError(failures, [...new Set(failures.map(({ message }) => message))].join('; '));
-    });
+    // What couldn't be stopped stands still at least.
+    const stopAndPause = (api: BoxApi, id: string) =>
+      takeAll(
+        () => sweepStrayClis(api, id, []),
+        () => api.pause(id),
+      );
+    return this.hold(machine, () =>
+      takeAll(
+        () => this.inEachAwake(machine, stopAndPause),
+        () => this.sleep(machine), // the one it knows, should Upstash not list it as awake
+      ),
+    );
   }
 
   /** One at a time per machine, after a set-up in progress, and ensure() waits: an agent may get the machine meanwhile. So the work can't call either. */

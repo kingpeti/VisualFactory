@@ -136,6 +136,8 @@ export interface CloudDeps {
   office: () => string;
   /** The machines that have an agent (a Box of this office for any other machine is an orphan). */
   machines: () => Set<string>;
+  /** Another account is in use than before, or none. */
+  accountChanged: () => void;
   changed: (view: CloudView) => void;
   log: (line: string) => void;
 }
@@ -223,9 +225,12 @@ export class Cloud {
   /** PUT /api/cloud/key: '' disconnects; anything else must list the account's Boxes first. */
   async setKey(raw: string): Promise<CloudView> {
     const key = raw.trim();
-    this.api = key ? await this.open(key) : null;
+    const api = key ? await this.open(key) : null;
+    const before = this.account()?.id;
+    this.api = api;
     this.secrets.upstashBoxKey = key || undefined;
     this.keyError = null;
+    if (this.account()?.id !== before) this.deps.accountChanged(); // it's in use from here on, whatever comes of the rest
     await mergeSecrets(this.deps.secretsFile, { upstashBoxKey: key || undefined });
     await this.count();
     return this.emit();

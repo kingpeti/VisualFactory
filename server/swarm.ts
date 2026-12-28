@@ -735,6 +735,7 @@ export class Swarm {
       ghToken: () => backend.cloud.ghToken(),
       office: () => this.state.officeId,
       machines: () => new Set(this.state.agents.filter((a) => a.host === 'box' && a.machine).map((a) => a.machine!)),
+      accountChanged: () => this.accountChanged(),
       changed: (cloud) => this.broadcast({ type: 'cloud', cloud }),
       log: (line) => console.warn(line),
     });
@@ -2713,9 +2714,7 @@ export class Swarm {
   }
 
   setCloudKey(key: string) {
-    const before = this.cloud.account()?.id;
     return this.cloud.setKey(key).then((view) => {
-      if (this.cloud.account()?.id !== before) this.accountChanged();
       if (!view.keySet && this.state.settings.cloud.machineKind === 'box') {
         // No key, no cloud: new agents work on this computer until it's back.
         this.state.settings.cloud = { ...this.state.settings.cloud, machineKind: 'local' };
