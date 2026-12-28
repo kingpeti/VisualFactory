@@ -340,12 +340,15 @@ covers install and build only): the office stops with the message, and the state
     now: before the recovery ends, `init` stops the CLIs there (`sweepStrays(machine, [])` for each of
     `boxMachines.list()` that no agent has) and pauses the Box. It waits at most 30 s for that: the office opens only
     afterwards. While Upstash can't be reached, or its key is missing, it asks again every minute. Orphaned Boxes can't
-    be deleted in this run: they may be somebody's the copy doesn't know, and the next start saves their work first.
+    be deleted in this run: they may be somebody's the copy doesn't know, and the next start saves their work first. An
+    agent at work by then has the Box left alone where their CLI is starting, until it has a record; what runs in a second
+    one with their machine's label, or in theirs on an account whose key was saved since, is stopped at once (#140).
   - The next desk in a cloud machine is a hard reset without a look. So a cloud agent has `savedOn`, the
-    Upstash account where their Box was last saved, once it was: a recovery and a move out of the cloud clear it. While it
-    is missing or isn't the account whose key is used (each change of the key makes it another one, also back to an earlier
-    key), `prepare` first saves what their Box there has on no GitHub branch to leftovers (`saveWork`), and
-    sets up no desk there while it can't. The save is the one `remove`
+    Upstash account where their Box was last saved and which Box that was, once it was: a recovery and a move out of the
+    cloud clear it. While it is missing or isn't the account whose key is used (each change of the key makes it another
+    one, also back to an earlier key), `prepare` first saves what their Box there has on no GitHub branch to leftovers
+    (`saveWork`), and sets up no desk there while it can't. `prepareDesk` refuses any other Box (`UnsavedBox`), such as
+    a second one with their label once theirs was deleted, and that one is saved first; one the office just made is fine. The save is the one `remove`
     uses, and works like a local desk's now: merges, new files up to 25 MB, a branch without a commit, any git setting;
     and only the branch the desk is on, as earlier, squash-merged tasks look unpushed (every branch when it is on none,
     as in a stopped rebase). A step that fails is a failure, no longer "nothing to save", so a machine whose work can't be

@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import type { WebSocket } from 'ws';
 import type { Backend } from './backend.ts';
 import type { LogEntry, SessionHandle, SessionResult } from './agentRunner.ts';
-import { BoxMachines } from './boxMachines.ts';
+import { BoxMachines, UnsavedBox, type OwnClis } from './boxMachines.ts';
 import type { BoxCliRecord, BoxTarget } from './boxCli.ts';
 import type { BoxSignIn, ReconnectedCli } from './cliRunner.ts';
 import { boxLinkedDir } from './boxScripts.ts';
@@ -155,7 +155,7 @@ interface PersistedAgent {
   host?: MachineHost; // 'box': their machine is an Upstash Box (docs/cloud.md); absent: a folder on this computer
   boxCli?: BoxCliRecord | null; // a cloud agent's live CLI in their Box, to pick up again after a restart
   needsSignIn?: boolean; // a cloud agent whose CLI waits for the manager to sign it in, in their terminal (docs/cloud.md)
-  savedOn?: string; // the Upstash account (Cloud.account) where their Box had no work left to save before a desk reset it. Another account's Box, or theirs since a recovery or a move, is saved first
+  savedOn?: { account: string; box: string | null }; // the Upstash account (Cloud.account) and the Box there with no work left to save before a desk resets it (null: they had none). Any other Box, or theirs since a recovery or a move, is saved first
   status: AgentStatus;
   issueNumber: number | null;
   issueTitle: string | null;
@@ -275,6 +275,7 @@ interface AgentRuntime {
   terminal: AgentTerminal | null; // their terminal, once they've run in the terminal runtime
   qaResume?: { cwd: string; systemAppend: string } | null; // the QA run's one resume for a missing report, until used
   halfDesk?: boolean; // the office stopped while their desk was being set up: that is done again before a session starts there
+  starting?: { boxId: string }; // the Box their session is about to start a CLI in, until that has a record (boxCli)
   ran?: { cli: AgentCli; saved: boolean }; // their latest session: its coding agent, and whether sessionId is its own yet (Codex says at a turn's end)
 }
 
@@ -748,6 +749,12 @@ export class Swarm {
       git: () => backend.cloud.gitIdentity(this.user),
       githubEnv: () => this.cloud.githubEnv(),
       state: (machine) => this.boxState(machine),
+      resettable: (machine, boxId) => this.ownerOf(machine, 'box')?.savedOn?.box === boxId,
+      made: (machine, boxId) => {
+        const savedOn = this.ownerOf(machine, 'box')?.savedOn;
+        if (savedOn) savedOn.box = boxId;
+        this.save();
+      },
       secrets: () => this.secrets(),
       log: (line) => console.warn(line),
     });
@@ -915,7 +922,7 @@ export class Swarm {
         })),
       );
       // A CLI started just before a crash, that no record names, would work the same desk as the one the office starts.
-      await Promise.all(this.state.agents.filter((a) => a.host === 'box' && a.machine).map((a) => this.boxMachines.sweepStrays(a.machine!, a.boxCli ? [a.boxCli.token] : []).catch(() => 0)));
+      await Promise.all(this.state.agents.filter((a) => a.host === 'box' && a.machine).map((a) => this.boxMachines.sweepStrays(a.machine!, () => this.ownClis(a)).catch(() => false)));
     }
     // Which conversation each CLI is in: one that waits at its prompt may not have told, and then takes no typed text.
     for (const { agentId, cli, resumeId } of back) {
@@ -1090,8 +1097,9 @@ export class Swarm {
   /**
    * A CLI at work in a cloud machine that the copy doesn't know is on an issue somebody else gets now: it is stopped, and a
    * Box nobody has stays, paused. Tried every minute until each was looked into (`done`), while work is handed out: the
-   * office doesn't stand still for Upstash. An agent on a task by then was swept before their desk (saveWork); a sign-in
-   * that is open is a session no record names, so their machine is looked into after it.
+   * office doesn't stand still for Upstash. An agent at work by then may have a CLI starting that no record names yet:
+   * that Box is left alone and looked into later, another one of theirs isn't. A sign-in that is open is such a session
+   * too, so their machine is looked into after it.
    */
   private async stopStrayBoxes(done = new Set<string>(), told = new Set<string>()) {
     const failed = (what: string, error: unknown) => {
@@ -1099,7 +1107,7 @@ export class Swarm {
       told.add(what);
     };
     const machines = await this.boxMachines.list().catch((error) => failed('look for cloud machines at work', error));
-    const left = (machines ?? []).filter((machine) => !done.has(machine));
+    const left = [...new Set(machines ?? [])].filter((machine) => !done.has(machine)); // two Boxes with its label name it twice
     await Promise.all(
       left.map(async (machine) => {
         const owner = this.ownerOf(machine, 'box');
@@ -1107,7 +1115,7 @@ export class Swarm {
         if (signIn?.run || signIn?.starting) return;
         try {
           if (!owner) await this.boxMachines.putAway(machine);
-          else if (this.recovering || !owner.task) await this.boxMachines.sweepStrays(machine, owner.boxCli ? [owner.boxCli.token] : []);
+          else if (!(await this.boxMachines.sweepStrays(machine, () => this.ownClis(owner)))) return;
           done.add(machine);
         } catch (error) {
           failed(`stop what runs in cloud machine ${machine}`, error);
@@ -2679,12 +2687,24 @@ export class Swarm {
     if (!api) throw new Error('Cloud agents need your Upstash Box API key: Settings → Cloud agents.');
     const machine = this.machineOf(a);
     const boxId = await this.boxMachines.ensure(machine, (text) => this.appendLog(a, [{ kind: 'system', text: `☁ ${text}` }]));
+    const rt = this.agentRt.get(a.id);
+    const starting = { boxId };
+    if (rt) rt.starting = starting;
     const creds = await this.cloud.credentials(cli);
     if (creds.missing.length) throw new Error(`Cloud agents can't sign in yet. Missing: ${creds.missing.join('; ')}.`);
     if (check && creds.ownLogin && cli !== 'opencode' && (await this.boxMachines.signedIn(machine, cli).catch(() => null)) === false) throw new SignInNeeded(cli);
     // The Box's own Chromium starts with a first tab; Playwright attaches to it.
     const browser = browserTesting ? await api.browser(boxId).catch(() => false) : false;
-    return { api, boxId, env: creds.env, apiKeyHelper: creds.apiKeyHelper, browser, record: (rec) => this.boxCliRecord(a.id, rec), connection: (up) => this.boxMachines.connection(machine, up) };
+    const record = (rec: BoxCliRecord | null) => {
+      if (rec && rt?.starting === starting) rt.starting = undefined;
+      this.boxCliRecord(a.id, rec);
+    };
+    return { api, boxId, env: creds.env, apiKeyHelper: creds.apiKeyHelper, browser, record, connection: (up) => this.boxMachines.connection(machine, up) };
+  }
+
+  private ownClis(agent: PersistedAgent): OwnClis {
+    const starting = BUSY.includes(agent.status) ? this.agentRt.get(agent.id)?.starting : undefined;
+    return { tokens: agent.boxCli ? [agent.boxCli.token] : [], startingIn: starting?.boxId };
   }
 
   /** A cloud agent's live CLI record changed: kept with them, so a restart picks the CLI up. Gone with no task: the Box can pause. */
@@ -3267,6 +3287,7 @@ export class Swarm {
     if (!rt) return undefined;
     rt.session = null; // one still winding down takes no more messages, and its result is a late one (lateResult)
     rt.currentTool = null;
+    rt.starting = undefined;
     rt.run = (rt.run ?? 0) + 1;
     return rt.run;
   }
@@ -3314,20 +3335,35 @@ export class Swarm {
     this.setQa(rec, { status: 'needs-human', qaAgentId: null, sessionFailures: rec.sessionFailures + (this.limited() ? 0 : 1), summary: QA_STOPPED, escalated: true });
   }
 
-  /** The Upstash account where a cloud agent's Box, if they have one, isn't known to be saved (savedOn): null when it's fine to reset. */
+  /** The Upstash account where a cloud agent's Box, if they have one, isn't known to be saved (savedOn): null when it's fine to reset. Which Box that is, prepareDesk checks. */
   private unsavedOn(a: PersistedAgent) {
     const account = a.host === 'box' ? this.cloud.account() : null;
-    return account?.id === a.savedOn ? null : account;
+    return account?.id === a.savedOn?.account ? null : account;
   }
 
   /** Saves what a cloud agent's Box on that account still has of work nobody goes on with. Throws while it can't: a new desk would wipe it, so their task waits. */
   private async saveOldWork(a: PersistedAgent, account: NonNullable<ReturnType<Cloud['account']>>) {
-    const { patches, leftOut, problem } = await this.boxMachines.saveWork(this.machineOf(a), account.api);
+    const { patches, leftOut, problem, box } = await this.boxMachines.saveWork(this.machineOf(a), account.api);
     if (patches.length) this.postMessage('office', `🧳 Work in ${a.name}'s cloud machine that was on no GitHub branch is saved in ${path.dirname(patches[0])}.`);
     if (problem) throw new CloudError(`Old work in ${a.name}'s cloud machine could not be saved, and a new desk would wipe it. The next task they get tries again. To go on without that machine, clear their desk and move them to this computer: it stays. (${oneLine(problem)})`, 'other');
     if (leftOut.length) this.postMessage('office', `⚠️ Some work in ${a.name}'s cloud machine is not saved, and a new desk there removes it: ${firstOf(leftOut)}.`);
-    a.savedOn = account.id;
+    a.savedOn = { account: account.id, box };
     this.save();
+  }
+
+  /** Sets the desk up once the work in the Box it will be in is saved: another one than was saved is saved first. */
+  private async onceSaved(agent: PersistedAgent, run: number | undefined, prepareDesk: () => Promise<string>): Promise<string> {
+    for (;;) {
+      for (let account = this.unsavedOn(agent); account && this.underWay(agent, run); account = this.unsavedOn(agent)) await this.saveOldWork(agent, account);
+      // From here to the desk nothing is awaited: another Upstash key saved in between would be another Box, not saved yet.
+      if (!this.underWay(agent, run)) throw new Error('let go'); // and maybe moved: their machine is another one by now
+      const cwd = await prepareDesk().catch((error) => {
+        if (!(error instanceof UnsavedBox)) throw error;
+        delete agent.savedOn; // theirs is gone, or another key was saved meanwhile
+        return null;
+      });
+      if (cwd !== null) return cwd;
+    }
   }
 
   /**
@@ -3346,12 +3382,7 @@ export class Swarm {
         if (!this.underWay(a, run)) return null;
         const cwd = await setUpDesk(rt?.terminal, {
           release: () => this.releaseDesk(a, repo),
-          prepare: async () => {
-            for (let account = this.unsavedOn(a); account && this.underWay(a, run); account = this.unsavedOn(a)) await this.saveOldWork(a, account);
-            // From here to the desk nothing is awaited: another Upstash key saved in between would be another Box, not saved yet.
-            if (!this.underWay(a, run)) throw new Error('let go'); // and maybe moved: their machine is another one by now
-            return this.machinesFor(a).prepareDesk(this.machineOf(a), repo.fullName, { defaultBranch: repo.defaultBranch, pr: base.pr }, branch, note);
-          },
+          prepare: () => this.onceSaved(a, run, () => this.machinesFor(a).prepareDesk(this.machineOf(a), repo.fullName, { defaultBranch: repo.defaultBranch, pr: base.pr }, branch, note)),
         });
         this.deskAlerts.delete(a.id);
         if (rt) rt.halfDesk = false;

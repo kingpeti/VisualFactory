@@ -54,6 +54,10 @@ export interface BoxMachinesDeps {
   githubEnv: () => Promise<Record<string, string>>;
   /** A machine's Box changed state (for its agent's card). */
   state: (machine: string, s: CloudMachineState) => void;
+  /** Is this the machine's Box a new desk may reset: the one whose work was saved, or that was made since? */
+  resettable: (machine: string, boxId: string) => boolean;
+  /** A new Box was made for the machine, so there's nothing to save in it. */
+  made: (machine: string, boxId: string) => void;
   /** Values to scrub from any output the office shows. */
   secrets: () => string[];
   log: (line: string) => void;
@@ -76,6 +80,14 @@ interface SavedDesks {
   leftOut: string[];
 }
 
+/** What a sweep leaves alone: the CLIs with these tokens, and the Box where one is starting that has no record yet. */
+export interface OwnClis {
+  tokens: string[];
+  startingIn?: string;
+}
+
+type SavedBox = SavedDesks & { problem: string | null; box: string | null };
+
 const stamp = (d: Date) => `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
 
 /** Fails with all that went wrong, if anything did. */
@@ -90,6 +102,9 @@ async function takeAll(...steps: (() => Promise<unknown>)[]) {
   for (const step of steps) await step().catch((error: Error) => errors.push(error));
   failWith(errors);
 }
+
+/** The next desk would be in another Box than the one that was saved, as that is gone or on another account. Nothing was reset. */
+export class UnsavedBox extends Error {}
 
 export class BoxMachines implements MachineProvider {
   private ids = new Map<string, string>(); // machine -> Box id
@@ -212,6 +227,7 @@ export class BoxMachines implements MachineProvider {
       const box = await api.create({ name: boxName(office, machine), labels: boxLabels(office, machine), size: this.deps.size() });
       id = box.id;
       this.ids.set(machine, id);
+      this.deps.made(machine, id);
     }
     this.setState(machine, 'setting-up');
     const git = await this.deps.git();
@@ -232,6 +248,10 @@ export class BoxMachines implements MachineProvider {
   async prepareDesk(machine: string, fullName: string, base: DeskBase, branch: string, note?: (text: string) => void): Promise<string> {
     const api = this.api();
     const id = await this.ensure(machine, note);
+    if (!this.deps.resettable(machine, id)) {
+      this.ids.set(machine, id); // so it's this one that saveWork saves next
+      throw new UnsavedBox(`the work in ${fullName}'s cloud machine is not saved yet`);
+    }
     const r = await api.run(id, prepareDeskScript(fullName, base, branch), { env: await this.deps.githubEnv(), timeoutMs: 15 * 60_000 });
     const lines = r.output.trim().split('\n');
     if (r.code !== 0) throw failure(`Couldn't set up the desk in ${fullName}'s cloud machine`, r.output, this.deps.secrets());
@@ -331,17 +351,17 @@ export class BoxMachines implements MachineProvider {
 
   /**
    * Save what a machine's Box has on no GitHub branch, as remove() does, for an agent between two tasks; the Box stays.
-   * CLIs still at work there are stopped first: they would go on writing. problem: why not all of it is saved. Throws when
-   * nobody can say whether there is a Box.
+   * CLIs still at work there are stopped first: they would go on writing. box: which one, should it have two (null: it has
+   * none). problem: why not all of it is saved. Throws when nobody can say whether there is a Box.
    */
-  saveWork(machine: string, api = this.deps.api()): Promise<SavedDesks & { problem: string | null }> {
+  saveWork(machine: string, api = this.deps.api()): Promise<SavedBox> {
     return this.hold(machine, () => this.saveAwake(machine, api));
   }
 
-  private async saveAwake(machine: string, api: BoxApi | null): Promise<SavedDesks & { problem: string | null }> {
+  private async saveAwake(machine: string, api: BoxApi | null): Promise<SavedBox> {
     if (!api) throw new Error(NO_KEY); // a machine that is there would look like none
     const box = await this.lookUp(machine, api);
-    return box ? this.saveBox(api, box, machine) : { patches: [], leftOut: [], problem: null };
+    return { ...(box ? await this.saveBox(api, box, machine) : { patches: [], leftOut: [], problem: null }), box: box?.id ?? null };
   }
 
   /** The unpushed work of every worktree in the Box, a patch each, added to `saved`. Throws when it can't tell or can't save. */
@@ -438,11 +458,20 @@ export class BoxMachines implements MachineProvider {
     }
   }
 
-  /** Stop CLIs in a running Box that no record names (a paused Box has none: its tmux went with the pause). Throws when Upstash can't say what runs there. */
-  sweepStrays(machine: string, keepTokens: string[]): Promise<number> {
+  /**
+   * Stop CLIs in a running Box that no record names (a paused Box has none: its tmux went with the pause). Throws when
+   * Upstash can't say what runs there. own: asked for once Upstash has listed the Boxes, which can take a while. False
+   * when it left a Box alone.
+   */
+  sweepStrays(machine: string, own: () => OwnClis): Promise<boolean> {
     return this.hold(machine, async () => {
-      const stopped = await this.inEachAwake(machine, (api, id) => sweepStrayClis(api, id, keepTokens));
-      return stopped.reduce((sum, count) => sum + count, 0);
+      const swept = await this.inEachAwake(machine, async (api, id) => {
+        const { tokens, startingIn } = own();
+        if (id === startingIn) return false;
+        await sweepStrayClis(api, id, tokens);
+        return true;
+      });
+      return swept.every(Boolean);
     });
   }
 

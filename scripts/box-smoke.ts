@@ -58,6 +58,8 @@ const machines = new BoxMachines({
   git: async () => ({ name: 'cubefarm smoke test', email: 'smoke@example.com' }),
   githubEnv: async (): Promise<Record<string, string>> => (ghToken ? { GH_TOKEN: ghToken } : {}),
   state: (_m) => undefined,
+  resettable: () => true, // the Box is this run's own
+  made: () => undefined,
   secrets: () => secrets,
   log: (line) => say(line),
 });
