@@ -105,7 +105,7 @@ function officeHit(host: string, text: string, end: number): OfficeHit {
 function officeByPort(text: string, office: OfficeAddress): OfficeHit | null {
   if (!office.ports.length) return null;
   // `:04317` is the same port, `:{3000,4317}` asks both, and what stands before an @ and a host is a user's name and password.
-  const portNamed = new RegExp(String.raw`:(?:\{(?:\d{1,5},){0,20})?0{0,9}(${office.ports.join('|')})(?!\d|[^\s"'\x60/\\?#;&|<>(),]{0,100}@[\w.[-])`, 'g');
+  const portNamed = new RegExp(String.raw`:(?:\{(?:\d{1,5},){0,20})?0{0,9}(${office.ports.join('|')})(?!\d|[^\s"'\x60/\\?#;&|<>()]{0,100}@[\w.[-])`, 'g');
   for (const { index, 0: named, 1: port } of text.matchAll(portNamed)) {
     const host = hostBefore(text, index);
     if (host && isOfficeHost(host, office)) return officeHit(`${host}:${port}`, text, index + named.length);
