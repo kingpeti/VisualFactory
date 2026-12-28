@@ -3570,6 +3570,7 @@ export class Swarm {
         })
         .catch((err) => {
           if (!stillOn()) return letGo();
+          rt.starting = undefined; // their task may wait a long time for a sign-in
           if (err instanceof SignInNeeded) return this.holdForSignIn(a, err.cli, () => this.startAgentSession(a, repo, cwd, prompt, systemAppend, resumeSessionId, outputSchema, mode), { goesOn: mode === 'carry-on' && a.sessionCli === err.cli });
           const why = redact(oneLine(err), this.secrets());
           this.appendLog(a, [{ kind: 'error', text: `✗ ${why}` }]);

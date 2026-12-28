@@ -502,19 +502,24 @@ describe('BoxMachines leftovers', () => {
     expect(await provider.saveWork('a1b2c3d4')).toMatchObject({ box: 'theirs' });
   });
 
-  it('sets up no desk in the Box of another account whose key is saved meanwhile', async () => {
+  // Whether it was there or is made now, the desk would be asked for on the account of before.
+  it.each([
+    ['the Box', 1],
+    ['a new Box', 0],
+  ])('sets up no desk in %s of another account whose key is saved meanwhile', async (_what, boxes) => {
     const first = boxWith('');
     const second = boxWith('');
-    second.boxes[0].id = 'box-of-second';
+    second.boxes.length = boxes;
     let current = first.api;
     const { list } = first.api;
     first.api.list = async () => {
       current = second.api;
       return list();
     };
-    const provider = machines(() => current, [], { resettable: (_machine, boxId) => boxId === first.boxes[0].id });
+    const provider = machines(() => current);
     await expect(provider.prepareDesk('a1b2c3d4', 'acme/leftovers', { defaultBranch: 'main' }, 'b')).rejects.toBeInstanceOf(UnsavedBox);
-    expect(second.calls.filter((call) => call.script?.includes('git worktree add'))).toEqual([]);
+    expect(second.boxes).toHaveLength(1);
+    expect([...first.calls, ...second.calls].filter((call) => call.script?.includes('git worktree add'))).toEqual([]);
   });
 
   it('tells which Box it made for a machine, and of none it found', async () => {

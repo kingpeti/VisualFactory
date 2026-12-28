@@ -39,6 +39,8 @@ interface Internals {
   removeMachine(machine: string, name: string | null, host: string): Promise<boolean>;
   stopStrayBoxes(): Promise<void>;
   nextRun(agent: SavedRow): unknown;
+  startSignIn(agent: SavedRow): Promise<void>;
+  startAgentSession(agent: SavedRow, repo: SavedRow, cwd: string, prompt: string, systemAppend: string): void;
   boxTarget(agent: SavedRow, cli: string, browser: boolean, check: boolean): Promise<{ boxId: string; record(rec: object | null): void }>;
   cloud: { boxApi(): object | null; deleteOrphans(remove: (machine: string, boxId: string) => Promise<boolean>): Promise<{ deleted: number }> };
   signIns: Map<string, object>;
@@ -458,6 +460,35 @@ describe('the work in the copy', { timeout: 20_000 }, () => {
     expect(waitedFor).toBe(asked);
   });
 
+  /** Linus's session is about to start in his Box; an old CLI runs there, and in a second Box with his machine's label. */
+  async function twoBoxes() {
+    const { swarm, internals } = await start({ state: office((state) => Object.assign(state.agents[1], { host: 'box', machine: '11005000' })) });
+    await swarm.setCloudKey('key-a');
+    const linus = (swarm as unknown as { state: SavedOffice }).state.agents[1];
+    const account = internals.backend.cloud.boxes('key-a');
+    /** The demo's Upstash takes its time. */
+    const soon = async <T,>(answer: Promise<T>) => {
+      for (let turn = 0; turn < 20; turn++) await vi.advanceTimersByTimeAsync(500);
+      return answer;
+    };
+    const { boxId: theirs, record } = await soon(internals.boxTarget(linus, 'claude', false, false));
+    const [{ name, labels }] = await account.list();
+    const { id: twin } = await soon(account.create({ name, labels, size: 'small' }));
+    const stopped: string[] = [];
+    const strays = new Set([theirs, twin]);
+    const refuses = { twin: false };
+    const { run } = account;
+    account.run = async (id, script, options) => {
+      if (script === tmuxList()) return { code: 0, output: [...(strays.has(id) ? ['stray'] : []), ...(linus.boxCli && id === theirs ? ['mine'] : [])].map(tmuxSocket).join('\n') };
+      if (!script.includes('kill-server')) return run(id, script, options);
+      if (id === twin && refuses.twin) return { code: 1, output: '' };
+      stopped.push(script.includes(tmuxSocket('mine')) ? 'the session' : id === theirs ? 'theirs' : 'twin');
+      strays.delete(id);
+      return { code: 0, output: '' };
+    };
+    return { swarm, internals, linus, account, soon, theirs, record, stopped, refuses };
+  }
+
   // It may be starting, with no record yet. An agent whose desk failed keeps the task, and has none.
   it.each([
     ['in every Box but the one where a CLI of an agent at work is starting, and there once it has a record', { status: 'working', task: 'issue' }, ['twin']],
@@ -465,27 +496,7 @@ describe('the work in the copy', { timeout: 20_000 }, () => {
     ['in every Box of an agent whose task has no session', { status: 'error', task: 'issue' }, ['theirs', 'twin']],
     ['in every Box of an agent with nothing to do', { status: 'idle', task: null }, ['theirs', 'twin']],
   ])('is stopped %s', async (_where, now, atOnce) => {
-    const { swarm, internals } = await start({ state: office((state) => Object.assign(state.agents[1], { host: 'box', machine: '11005000' })) });
-    await swarm.setCloudKey('key-a');
-    const linus = (swarm as unknown as { state: SavedOffice }).state.agents[1];
-    const account = internals.backend.cloud.boxes('key-a');
-    const target = internals.boxTarget(linus, 'claude', false, false);
-    for (let turn = 0; turn < 20; turn++) await vi.advanceTimersByTimeAsync(500); // the demo's Upstash takes its time
-    const { boxId: theirs, record } = await target;
-    const [{ name, labels }] = await account.list();
-    const creating = account.create({ name, labels, size: 'small' });
-    await vi.advanceTimersByTimeAsync(5000);
-    const { id: twin } = await creating;
-    const stopped: string[] = [];
-    const strays = new Set([theirs, twin]);
-    const { run } = account;
-    account.run = async (id, script, options) => {
-      if (script === tmuxList()) return { code: 0, output: [...(strays.has(id) ? ['stray'] : []), ...(linus.boxCli && id === theirs ? ['mine'] : [])].map(tmuxSocket).join('\n') };
-      if (!script.includes('kill-server')) return run(id, script, options);
-      stopped.push(script.includes(tmuxSocket('mine')) ? 'the session' : id === theirs ? 'theirs' : 'twin');
-      strays.delete(id);
-      return { code: 0, output: '' };
-    };
+    const { internals, linus, theirs, record, stopped } = await twoBoxes();
     if (now.status === 'preparing') internals.nextRun(linus);
     Object.assign(linus, now);
     const asked = vi.spyOn(internals.boxMachines, 'list');
@@ -495,6 +506,38 @@ describe('the work in the copy', { timeout: 20_000 }, () => {
     await vi.advanceTimersByTimeAsync(300_000);
     expect([...stopped].sort()).toEqual(['theirs', 'twin']);
     expect(asked).toHaveBeenCalledTimes(now.status === 'working' ? 2 : 1);
+  });
+
+  it.each([
+    ['could not be stopped', ['theirs']],
+    ['could not be looked for', []],
+  ])('is stopped in the second Box although it %s before its agent got a task, and the session of that task is not', async (what, atOnce) => {
+    const { internals, linus, account, soon, theirs, stopped, refuses } = await twoBoxes();
+    Object.assign(linus, { status: 'idle', task: null });
+    refuses.twin = what === 'could not be stopped';
+    if (!refuses.twin) vi.spyOn(account, 'list').mockRejectedValueOnce(failing('ETIMEDOUT'));
+    await internals.stopStrayBoxes();
+    expect(stopped).toEqual(atOnce);
+
+    refuses.twin = false;
+    Object.assign(linus, { status: 'working', task: 'issue' });
+    internals.nextRun(linus);
+    const { record } = await soon(internals.boxTarget(linus, 'claude', false, false));
+    record({ boxId: theirs, token: 'mine' });
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect([...stopped].sort()).toEqual(['theirs', 'twin']);
+  });
+
+  it('is stopped in every Box of an agent whose task waits for a sign-in: no CLI of theirs is starting', async () => {
+    const { swarm, internals, linus, soon, stopped } = await twoBoxes();
+    const repo = (swarm as unknown as { state: SavedOffice }).state.repos.find(({ id }) => id === linus.repoId)!;
+    vi.spyOn(internals, 'startSignIn').mockResolvedValue(undefined); // nobody opened it yet
+    Object.assign(linus, { status: 'preparing', task: 'issue', issueNumber: 9 });
+    internals.startAgentSession(linus, repo, '/desk', 'Build it.', '');
+    await soon(Promise.resolve());
+    expect(linus).toMatchObject({ status: 'preparing', needsSignIn: true });
+    await internals.stopStrayBoxes();
+    expect([...stopped].sort()).toEqual(['theirs', 'twin']);
   });
 
   it('starts nothing new when it ends without a pull request before the recovery is saved: its issue is back on the board', async () => {

@@ -248,7 +248,7 @@ export class BoxMachines implements MachineProvider {
   async prepareDesk(machine: string, fullName: string, base: DeskBase, branch: string, note?: (text: string) => void): Promise<string> {
     const api = this.api();
     const id = await this.ensure(machine, note);
-    if (!this.deps.resettable(machine, id)) {
+    if (this.deps.api() !== api || !this.deps.resettable(machine, id)) {
       this.ids.set(machine, id); // so it's this one that saveWork saves next
       throw new UnsavedBox(`the work in ${fullName}'s cloud machine is not saved yet`);
     }
