@@ -60,6 +60,12 @@ describe('officeIn', () => {
     expect(officeOpened('http://secret@localhost:4317/api', office)).not.toBeNull();
   });
 
+  it('judges a request by the options written into it, not by another object of the code', () => {
+    const other = "const metadata = { port: 4317, host: 'localhost' }; console.log(metadata)";
+    for (const options of ["{ hostname: 'localhost', port: 3000 }", "{ headers: { accept: '*/*' }, port: 3000, path: '/api' }"]) expect(officeInCode(`http.get(${options}); ${other}`, OFFICE), options).toBeNull();
+    for (const code of ["http.get({ hostname: 'localhost', port: 4317 })", 'http.get({ port: 4317 })', `http.get({ hostname: 'localhost', port: 3000 }); http.get(metadata); ${other}`, `http.get({ ...metadata }); ${other}`, `http.get({ port: 3000, host: 'localhost', ...metadata }); ${other}`, "axios.request({ url: 'http://localhost:4317/api', port: 3000, host: 'localhost' })"]) expect(officeInCode(code, OFFICE), code).not.toBeNull();
+  });
+
   it('finds nothing without an office', () => {
     expect(officeIn('http://localhost:4317/ http://localhost/ a:b', NO_OFFICE)).toBeNull();
     expect(called('curl localhost:4317', 'bash', NO_OFFICE)).toBeNull();

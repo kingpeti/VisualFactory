@@ -321,6 +321,8 @@ const HOST_PROPERTY = /\bhost(?:name)?["']?\s{0,9}[:=]\s{0,9}["'`]([^"'`\s]{1,25
 /** The options of a request without a host go to localhost. */
 const REQUEST_OPTIONS = /\b(?:get|request|connect|createConnection)\s{0,9}\(\s{0,9}\{[^{}]*$/;
 const HEADERS = /\bheaders["']?\s{0,9}:\s{0,9}\{[^{}]{0,1000}\}/gi;
+/** The options written into a call, when nothing in them may name another host and port. */
+const OWN_OPTIONS = /^\s{0,9}\{(?![^{}]{0,1000}(?:\.\.\.|url|uri))[^{}]{0,1000}\}/i;
 
 /** The addresses that code gives as a port and a host of the same object or call, in any order (`{ port: 4317, path: '/x', hostname: 'localhost' }`). */
 function addressesInParts(code: string): string {
@@ -347,7 +349,10 @@ export function officeInCode(code: string, office: OfficeAddress): OfficeHit | n
   const officeNames = new Set([...filled.matchAll(SETS)].filter(([set]) => officeIn(set, office)).map(({ 3: name }) => name));
   const goesElsewhere = ({ index, 0: call }: RegExpExecArray) => {
     if (PAGE_FETCH.test(filled.slice(index, index + 40))) return true;
-    const [, address, name = ''] = GIVEN.exec(filled.slice(index + call.length, index + call.length + 330)) ?? [];
+    const given = filled.slice(index + call.length, index + call.length + 1000);
+    const own = addressesInParts(`${call}${OWN_OPTIONS.exec(given.replace(HEADERS, ''))?.[0] ?? ''}`);
+    if (own) return !officeIn(own, office);
+    const [, address, name = ''] = GIVEN.exec(given.slice(0, 330)) ?? [];
     const asked = address ?? (officeNames.has(name) ? '' : valueAt(values, name, Infinity) ?? '');
     return WHOLE_ADDRESS.test(asked) && !officeOpened(asked, office);
   };
