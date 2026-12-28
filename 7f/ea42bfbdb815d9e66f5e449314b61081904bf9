@@ -1,0 +1,23 @@
+server/officeAddress.ts
+  s_2b04177b47c46a::t_ca8f375ecd78a3 282,293,343
+  s_2b04177b47c46a::t_63959652604419 219,222-224,227-228,262-263,270-272,283-286,288,290-292,294,296,359-360,364-365
+server/officeAddress.test.ts
+  s_2b04177b47c46a::t_63959652604419 69,191,215
+  s_2b04177b47c46a::t_ca8f375ecd78a3 68,166
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7fea42bfbdb815d9e66f5e449314b61081904bf9",
+  "prompts": {},
+  "sessions": {
+    "s_2b04177b47c46a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "23326b94-69a1-40d9-887d-ac86b5b528d8",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": null
+    }
+  }
+}
