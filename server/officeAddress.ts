@@ -522,13 +522,18 @@ function firstHit<Item>(items: readonly Item[], look: (item: Item) => OfficeHit 
   return null;
 }
 
+/** A command's word that uses a variable, as the line has it: argv has no quotes, so `localhost:"$PORT"/api` is found by its variable. */
+function variableWord(line: string, argv: readonly string[]): string | undefined {
+  const word = argv.find((text) => text.search(USES) >= 0);
+  return word === undefined || line.includes(word) ? word : word.match(USES)?.[0];
+}
+
 const PLACES_MAX = 20;
 
 /** Where in the line a command stands that uses a variable: after its program, a word like its first with one. The same command may stand there twice. */
 function placesOf(line: string, argv: readonly string[]): number[] {
-  const used = argv.find((text) => text.search(USES) >= 0);
-  if (!used) return [line.length];
-  const word = line.includes(used) ? used : used.match(USES)?.[0] ?? used; // argv has no quotes: `localhost:"$PORT"/api` is found by its variable
+  const word = variableWord(line, argv);
+  if (!word) return [line.length];
   const places: number[] = [];
   for (let at = line.indexOf(word); at >= 0 && places.length < PLACES_MAX; at = line.indexOf(word, at + 1)) places.push(at);
   const own = places.filter((at) => line.slice(Math.max(0, at - 300), at).split(/[;&|\n]/).at(-1)?.toLowerCase().includes(argv[0]));
