@@ -444,6 +444,31 @@ describe('the work in the copy', { timeout: 20_000 }, () => {
     expect(sweep.mock.calls.map(([machine, own]) => [machine, own().tokens])).toEqual([['0ada0000', ['hers']], ['11005000', []], ['a1a00000', ['his']]]);
   });
 
+  // The office may have been stopped before a recovery was through with every machine.
+  it('is looked for again after an ordinary start, in the cloud machines where that failed', async () => {
+    const state = office((saved) => {
+      Object.assign(saved.agents[0], { host: 'box' });
+      Object.assign(saved.agents[1], { host: 'box', machine: '11005000' });
+    });
+    const { swarm, internals } = await prepare({ state, backend: { listPulls: async () => [] } });
+    vi.spyOn(internals.cloud, 'boxApi').mockReturnValue({});
+    vi.spyOn(internals.backend.cloud, 'reconnect').mockResolvedValue([]);
+    vi.spyOn(internals.boxMachines, 'list').mockResolvedValue(['0ada0000', '11005000']);
+    const fails = new Set(['11005000']);
+    const sweep = vi.spyOn(internals.boxMachines, 'sweepStrays').mockImplementation(async (machine) => {
+      if (fails.has(machine)) throw failing('ETIMEDOUT');
+      return true;
+    });
+    await swarm.init();
+    const looked = () => sweep.mock.calls.map(([machine]) => machine);
+    expect(looked()).toEqual(['0ada0000', '11005000']);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.waitFor(() => expect(looked().slice(2)).toEqual(['11005000']));
+    fails.clear();
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(looked().slice(2)).toEqual(['11005000', '11005000']);
+  });
+
   it('is stopped late when Upstash answers after the office opened', async () => {
     const { swarm, internals } = await prepare({ state: DAMAGED, copy: office((state) => Object.assign(state.agents[1], { host: 'box', machine: null })) });
     let answer: (machines: string[]) => void = () => undefined;
@@ -620,12 +645,14 @@ describe('the work in the copy', { timeout: 20_000 }, () => {
   });
 
   it.each([
-    ['', 'every now and then', { state: savedOffice() }],
-    [' after a recovery, when nobody sweeps', 'at its next start', { state: DAMAGED, copy: savedOffice() }],
-  ])('is said to stay in a cloud machine when it cannot be saved, once%s', async (_when, again, files) => {
+    ['', 'every now and then', { state: savedOffice() }, 0],
+    [' after a recovery, when nobody sweeps', 'at its next start', { state: DAMAGED, copy: savedOffice() }, 2],
+  ])('is said to stay in a cloud machine when it cannot be saved, once%s', async (_when, again, files, stops) => {
     const { swarm, internals, phone } = await start(files);
     vi.spyOn(internals.boxMachines, 'remove').mockResolvedValue({ removed: false, patches: [], problem: 'fatal: bad object HEAD' });
+    const stop = vi.spyOn(internals, 'stopStrayBoxes').mockResolvedValue(undefined);
     for (const _sweep of [1, 2]) await internals.removeMachine('stranger', null, 'box');
+    expect(stop).toHaveBeenCalledTimes(stops); // a CLI may still run there, and until then nobody else looks
     const inConsole = `cubefarm-${(swarm as unknown as { state: { officeId: string } }).state.officeId}-stranger`;
     const told = phone().filter((text) => text.includes(`delete the Box ${inConsole} in your Upstash console`));
     expect(told).toEqual([expect.stringContaining(`The office tries again ${again}.`)]);
@@ -771,15 +798,15 @@ describe('the work in the copy', { timeout: 20_000 }, () => {
     expect(linus.savedOn).toEqual({ account: swarm.cloud.account()?.id, box: 'theirs' });
   });
 
+  // The office may have been started again since: that start is an ordinary one.
   it.each([
-    ['are looked into again for work of before the recovery', { state: DAMAGED, copy: savedOffice() }, 1],
-    ['are left alone in an office that lost nothing', { state: savedOffice() }, 0],
-  ])('and the Boxes of an account that another key opens %s', async (_what, files, times) => {
-    const { swarm } = await start(files);
-    const sweep = vi.spyOn(swarm as unknown as { stopStrayBoxes(): Promise<void> }, 'stopStrayBoxes').mockResolvedValue(undefined);
-    await swarm.setCloudKey('key-a');
-    await swarm.setCloudKey('key-a');
-    expect(sweep).toHaveBeenCalledTimes(times);
+    ['after a recovery', { state: DAMAGED, copy: savedOffice() }],
+    ['in any other office', { state: savedOffice() }],
+  ])('and the Boxes of an account that another key opens are looked into, %s', async (_when, files) => {
+    const { swarm, internals } = await start(files);
+    const sweep = vi.spyOn(internals, 'stopStrayBoxes').mockResolvedValue(undefined);
+    for (const key of ['key-a', 'key-a', '', 'key-b']) await swarm.setCloudKey(key);
+    expect(sweep).toHaveBeenCalledTimes(2);
   });
 
   it('is saved on the account that the next desk is on, whenever another Upstash key is saved meanwhile', async () => {

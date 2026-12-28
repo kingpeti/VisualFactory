@@ -339,7 +339,8 @@ covers install and build only): the office stops with the message, and the state
     leftovers as today. In a Box whose agent the copy doesn't know the CLI would work on, on an issue somebody else gets
     now: before the recovery ends, `init` stops the CLIs there (`sweepStrays(machine, [])` for each of
     `boxMachines.list()` that no agent has) and pauses the Box. It waits at most 30 s for that: the office opens only
-    afterwards. While Upstash can't be reached, or its key is missing, it asks again every minute. Orphaned Boxes can't
+    afterwards. While Upstash can't be reached, or its key is missing, it asks again every minute; an ordinary start and
+    another key do the same, as the office may have been stopped before that was through. Orphaned Boxes can't
     be deleted in this run: they may be somebody's the copy doesn't know, and the next start saves their work first. An
     agent at work by then has the Box left alone where their CLI is starting, until it has a record; what runs in a second
     one with their machine's label, or in theirs on an account whose key was saved since, is stopped at once (#140).

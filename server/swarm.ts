@@ -736,7 +736,7 @@ export class Swarm {
       office: () => this.state.officeId,
       machines: () => new Set(this.state.agents.filter((a) => a.host === 'box' && a.machine).map((a) => a.machine!)),
       accountChanged: () => {
-        if (this.stateLost) void this.stopStrayBoxes(); // nobody swept the Boxes there since the recovery
+        if (this.cloud.boxApi()) void this.stopStrayBoxes(); // nobody looked after the Boxes there since that key was used last
       },
       changed: (cloud) => this.broadcast({ type: 'cloud', cloud }),
       log: (line) => console.warn(line),
@@ -925,7 +925,13 @@ export class Swarm {
         })),
       );
       // A CLI started just before a crash, that no record names, would work the same desk as the one the office starts.
-      await Promise.all(this.state.agents.filter((a) => a.host === 'box' && a.machine).map((a) => this.boxMachines.sweepStrays(a.machine!, () => this.ownClis(a)).catch(() => false)));
+      const swept = new Set<string>();
+      const sweep = async (agent: PersistedAgent, machine: string) => {
+        if (await this.boxMachines.sweepStrays(machine, () => this.ownClis(agent)).catch(() => false)) swept.add(machine);
+      };
+      const inCloud = this.state.agents.filter((agent) => agent.host === 'box' && agent.machine);
+      await Promise.all(inCloud.map((agent) => sweep(agent, agent.machine!)));
+      if (!this.recovering) setTimeout(() => void this.stopStrayBoxes(swept), STRAY_BOXES_RETRY_MS); // a recovery does it at once
     }
     // Which conversation each CLI is in: one that waits at its prompt may not have told, and then takes no typed text.
     for (const { agentId, cli, resumeId } of back) {
@@ -1102,7 +1108,8 @@ export class Swarm {
    * Box nobody has stays, paused. Tried every minute until each was looked into (`done`), while work is handed out: the
    * office doesn't stand still for Upstash. An agent at work by then may have a CLI starting that no record names yet:
    * that Box is left alone and looked into later, another one of theirs isn't. A sign-in that is open is such a session
-   * too, so their machine is looked into after it.
+   * too, so their machine is looked into after it. An ordinary start goes on with this for the machines it couldn't look
+   * into, as the office may have been stopped before a recovery was through with them, and so does another key.
    */
   private async stopStrayBoxes(done = new Set<string>(), told = new Set<string>()) {
     const failed = (what: string, error: unknown) => {
@@ -1624,6 +1631,7 @@ export class Swarm {
       this.postMessage('office', `⚠️ The cloud machine ${name ?? 'a former agent'} left stays: its work could not be saved (${oneLine(r.problem)}). The office tries again ${this.stateLost ? 'at its next start' : 'every now and then'}. If you don't need that work, delete the Box ${boxName(this.state.officeId, machine)} in your Upstash console.`);
     }
     if (host === 'box' && r.removed) void this.cloud.count().catch(() => undefined);
+    if (host === 'box' && this.stateLost) void this.stopStrayBoxes(); // sweepMachines doesn't try again in this run
     return r.removed;
   }
 

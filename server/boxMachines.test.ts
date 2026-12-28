@@ -616,6 +616,33 @@ describe('BoxMachines leftovers', () => {
     await expect(provider.putAway('a1b2c3d4')).rejects.toThrow('no pause');
   });
 
+  it.each([
+    ['cannot say whether it runs', false],
+    ['cannot say whether it runs, nor pause it', true],
+  ])('puts a Box nobody has to sleep, or fails, when Upstash %s', async (_what, refused) => {
+    const account = boxWith('');
+    account.api.list = async () => [{ ...account.boxes[0], status: 'paused' }]; // it woke up since
+    account.api.get = () => Promise.reject(new Error('no answer'));
+    if (refused) account.api.pause = () => Promise.reject(new Error('no pause'));
+    const provider = machines(account.api);
+    for (const _try of [1, 2]) {
+      if (refused) await expect(provider.putAway('a1b2c3d4')).rejects.toThrow('no pause');
+      else await provider.putAway('a1b2c3d4');
+    }
+    expect(account.boxes[0].status).toBe(refused ? 'running' : 'paused');
+  });
+
+  it('leaves a Box alone that is gone or asleep when nobody has it', async () => {
+    const account = boxWith('');
+    const provider = machines(account.api);
+    account.boxes[0].status = 'paused';
+    await provider.putAway('a1b2c3d4');
+    const listed = account.boxes.splice(0);
+    account.api.list = async () => listed;
+    await provider.putAway('a1b2c3d4');
+    expect(account.calls).toEqual([]);
+  });
+
   it('names what failed in each of two Boxes, once', async () => {
     const account = boxWith('');
     account.boxes.push({ ...account.boxes[0], id: 'twin' });

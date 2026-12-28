@@ -170,7 +170,7 @@ export class BoxMachines implements MachineProvider {
   private async running(machine: string, api = this.deps.api()): Promise<string | null> {
     const id = await this.boxId(machine, api).catch(() => null);
     if (!id) return null;
-    const info = await api?.get(id).catch(() => null);
+    const info = await api?.get(id).catch(() => undefined); // no answer doesn't mean that it's gone (null)
     if (!info) {
       if (info === null) this.ids.delete(machine);
       return null;
@@ -543,8 +543,12 @@ export class BoxMachines implements MachineProvider {
   }
 
   private async sleep(machine: string, api = this.deps.api()): Promise<void> {
-    const id = await this.running(machine, api);
-    if (id && api) await this.putToSleep(machine, api, id);
+    const id = await this.boxId(machine, api);
+    if (!id || !api) return;
+    const info = await api.get(id).catch(() => undefined);
+    if (info === null) this.ids.delete(machine);
+    else if (info?.status === 'paused') this.setState(machine, 'paused');
+    else if (!info || LIVE.includes(info.status)) await this.putToSleep(machine, api, id);
   }
 
   /** Doesn't ask first whether it runs: it may well be paused when Upstash can't say. */
