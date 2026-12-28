@@ -131,7 +131,7 @@ export const officeIn = (text: string, office: OfficeAddress): OfficeHit | null 
 const AUTHORITY = /^\s*(?:view-source:)?(?:http|ws)s?:[\\/]*[^\\/]*/i;
 
 /** The user's name and password in a whole address: anything up to its last @. (In braces, curl takes a list of addresses.) */
-const USER = /^(\s*(?:view-source:)?(?:http|ws)s?:[\\/]*)[^\\/\s{}$]*@/i;
+const USER = /^(\s*(?:view-source:)?(?:http|ws)s?:[\\/]*)[^\\/\s{}]*@/i;
 
 /** The same for an address to open: its path, query and hash only name others (`?redirect_uri=...`, a search for the port), as may its password. */
 export function officeOpened(address: string, office: OfficeAddress): OfficeHit | null {
@@ -322,7 +322,7 @@ const HOST_PROPERTY = /\bhost(?:name)?["']?\s{0,9}[:=]\s{0,9}["'`]([^"'`\s]{1,25
 const REQUEST_OPTIONS = /\b(?:get|request|connect|createConnection)\s{0,9}\(\s{0,9}\{[^{}]*$/;
 const HEADERS = /\bheaders["']?\s{0,9}:\s{0,9}\{[^{}]{0,1000}\}/gi;
 /** The options written into a call, when nothing in them may name another host and port. */
-const OWN_OPTIONS = /^\s{0,9}\{(?![^{}]{0,1000}(?:\.\.\.|url|uri))[^{}]{0,1000}\}/i;
+const OWN_OPTIONS = /^\s{0,9}\{(?![^{}]{0,1000}(?:\.\.\.|\b(?:base)?ur[li]["']?\s{0,9}[:,}]))[^{}]{0,1000}\}/i;
 
 /** The addresses that code gives as a port and a host of the same object or call, in any order (`{ port: 4317, path: '/x', hostname: 'localhost' }`). */
 function addressesInParts(code: string): string {
