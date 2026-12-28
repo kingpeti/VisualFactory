@@ -94,11 +94,11 @@ function hostBefore(text: string, end: number): string {
 }
 
 /** What follows the address when it goes through the preview gateway, without its query. */
-const PREVIEW_PATH = /^\/preview\/(\d{1,5})(?![^/\s"'`?#\\)])((?:\/[^\s"'`?#\\)]{0,200})?)/i;
+const PREVIEW_PATH = /^\/preview\/(\d{1,5})(?![^/\s"'`?#\\)])((?:\/[^\s"'`?#\\)]{0,2000})?)/i;
 
 /** end: where the address ends in the text. */
 function officeHit(host: string, text: string, end: number): OfficeHit {
-  const preview = PREVIEW_PATH.exec(text.slice(end, end + 300));
+  const preview = PREVIEW_PATH.exec(text.slice(end, end + 2100));
   return { host, preview: preview && `http://localhost:${preview[1]}${preview[2] || '/'}` };
 }
 
@@ -323,6 +323,8 @@ const REQUEST_OPTIONS = /\b(?:get|request|connect|createConnection)\s{0,9}\(\s{0
 const HEADERS = /\bheaders["']?\s{0,9}:\s{0,9}\{[^{}]{0,1000}\}/gi;
 /** The options written into a call, when nothing in them may name another host and port. */
 const OWN_OPTIONS = /^\s{0,9}\{(?![^{}]{0,1000}(?:\.\.\.|\b(?:base)?ur[li]["']?\s{0,9}[:,}]))[^{}]{0,1000}\}/i;
+/** A value that is an address, whatever it is the value of; one named in a path (`/?next=http://...`) or a comment is none. */
+const ADDRESS_VALUE = /["'`]((?:http|ws)s?:\/\/[^\s"'`]{1,300})/gi;
 
 /** The addresses that code gives as a port and a host of the same object or call, in any order (`{ port: 4317, path: '/x', hostname: 'localhost' }`). */
 function addressesInParts(code: string): string {
@@ -352,7 +354,7 @@ export function officeInCode(code: string, office: OfficeAddress): OfficeHit | n
     const given = filled.slice(index + call.length, index + call.length + 1000);
     const options = OWN_OPTIONS.exec(given.replace(HEADERS, ''))?.[0] ?? '';
     const own = addressesInParts(`${call}${options}`);
-    if (own) return !officeIn(`${options} ${own}`, office);
+    if (own) return !officeIn(own, office) && ![...options.matchAll(ADDRESS_VALUE)].some(([, value]) => officeOpened(value, office));
     const [, address, name = ''] = GIVEN.exec(given.slice(0, 330)) ?? [];
     const asked = address ?? (officeNames.has(name) ? '' : valueAt(values, name, Infinity) ?? '');
     return WHOLE_ADDRESS.test(asked) && !officeOpened(asked, office);

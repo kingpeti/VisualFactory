@@ -47,6 +47,7 @@ describe('officeIn', () => {
     expect(officeIn('https://me:pw@office.example/api/hooks/secret', OFFICE)).toEqual({ host: 'office.example', preview: null });
     expect(officeIn('http://localhost:4317/preview/6301/about?token=secret', OFFICE)).toEqual({ host: 'localhost:4317', preview: 'http://localhost:6301/about' });
     expect(officeIn('https://office.example/preview/6301', OFFICE)).toEqual({ host: 'office.example', preview: 'http://localhost:6301/' });
+    expect(officeIn(`http://localhost:4317/preview/6301/${'a/'.repeat(500)}`, OFFICE)?.preview).toBe(`http://localhost:6301/${'a/'.repeat(500)}`);
   });
 
   it('finds it in an address to open, not where a query or hash only names it', () => {
@@ -62,7 +63,7 @@ describe('officeIn', () => {
 
   it('judges a request by the options written into it, not by another object of the code', () => {
     const other = "const metadata = { port: 4317, host: 'localhost' }; console.log(metadata)";
-    for (const options of ["{ hostname: 'localhost', port: 3000 }", "{ headers: { accept: '*/*' }, port: 3000, path: '/api' }", "{ hostname: 'localhost', port: 3000, path: '/api/security' }"]) expect(officeInCode(`http.get(${options}); ${other}`, OFFICE), options).toBeNull();
+    for (const options of ["{ hostname: 'localhost', port: 3000 }", "{ headers: { accept: '*/*' }, port: 3000, path: '/api' }", "{ hostname: 'localhost', port: 3000, path: '/api/security' }", "{ hostname: 'localhost', port: 3000, path: '/?next=http://localhost:4317' }", "{ port: 3000 /* not http://localhost:4317 */ }"]) expect(officeInCode(`http.get(${options}); ${other}`, OFFICE), options).toBeNull();
     for (const code of ["http.get({ hostname: 'localhost', port: 4317 })", 'http.get({ port: 4317 })', `http.get({ hostname: 'localhost', port: 3000 }); http.get(metadata); ${other}`, `http.get({ ...metadata }); ${other}`, `http.get({ port: 3000, host: 'localhost', ...metadata }); ${other}`, "axios.request({ url: 'http://localhost:4317/api', port: 3000, host: 'localhost' })", "axios.request({ 'baseURL': 'http://localhost:4317', port: 3000, host: 'localhost' })", "axios.request({ url /* route */: 'http://localhost:4317/api/state', port: 3000, host: 'localhost' })", "axios.request({ ['url']: 'http://localhost:4317', port: 3000, host: 'localhost' })", `const url = 'http://' + metadata.host; ${other}; axios.request({ port: 3000, host: 'localhost', url })`]) expect(officeInCode(code, OFFICE), code).not.toBeNull();
   });
 
