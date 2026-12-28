@@ -1,0 +1,46 @@
+server/cliSession.test.ts
+  s_2b04177b47c46a::t_f37bb60312cf41 378,387,389-395
+server/cliRules.ts
+  s_2b04177b47c46a::t_cbc099e19c8087 128-132,139,534,541
+server/officeAddress.test.ts
+  s_2b04177b47c46a::t_378f20c5ba2785 27,34,114-117,131-133,175
+  s_2b04177b47c46a::t_671ae182838ba8 151
+server/demo.ts
+  s_2b04177b47c46a::t_cbc099e19c8087 211,217,221
+server/cliRunner.ts
+  s_2b04177b47c46a::t_f37bb60312cf41 62,128-136,363
+server/cliRules.test.ts
+  s_2b04177b47c46a::t_ec1475574ac3a0 639
+  s_2b04177b47c46a::t_cbc099e19c8087 5,22-24,416,466,571,588,604,624,630
+server/officeAddress.ts
+  s_2b04177b47c46a::t_671ae182838ba8 482
+  s_2b04177b47c46a::t_d8fe418c6437f9 230-234,236-237,239-240,243-245,247-248,250,252,386-387,399-400,402-405,458-459
+  s_2b04177b47c46a::t_1c10e6a444fdb7 461-467,491,493
+  s_2b04177b47c46a::t_4f2a789cfd4a45 161-165,168-171,173,183,193-194,207,211-212,278-294,313,388-390,453-454
+  s_2b04177b47c46a::t_22549610f63391 174
+  s_2b04177b47c46a::t_4081c44ce25df6 478-480,484
+  s_2b04177b47c46a::t_fc3e538e076cf6 229,460,468-471,473-475,477,488-490,494
+  s_2b04177b47c46a::t_c7168ee9aa4aae 476
+  s_2b04177b47c46a::t_378f20c5ba2785 57-63,107-108,166-167,175-179,182,191-192,197-198,203,227-228,235,238,249,251,310,472,481,483
+  s_2b04177b47c46a::t_bc1cdfc9bd357e 401
+server/officeRules.ts
+  s_2b04177b47c46a::t_cbc099e19c8087 416-417,422
+server/officeRules.test.ts
+  s_2b04177b47c46a::t_4f2a789cfd4a45 782
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6db4357b8a8fa508b69091dc733f7c0af8e0d17c",
+  "prompts": {},
+  "sessions": {
+    "s_2b04177b47c46a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "23326b94-69a1-40d9-887d-ac86b5b528d8",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": null
+    }
+  }
+}
