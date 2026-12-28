@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { SessionCallbacks, SessionOptions } from './agentRunner.ts';
-import { createDemoBackend, demoDeniedPush, demoGrow, demoPastWeek, demoShrink, demoTeam, demoUsage, fixPromptPull, qaPromptChecks, type DemoFloor } from './demo.ts';
+import { createDemoBackend, demoDeniedOfficeCall, demoDeniedPush, demoGrow, demoPastWeek, demoShrink, demoTeam, demoUsage, fixPromptPull, qaPromptChecks, type DemoFloor } from './demo.ts';
 import { KEEP_MS, opsView, startOfDay } from './metrics.ts';
+import { NO_OFFICE } from './officeAddress.ts';
+import { SAMPLE_OFFICE } from './officeRules.samples.ts';
 import { checkToolCalls, denialLine, sessionRules } from './officeRules.ts';
 import { qaInstructions } from './qaPrompt.ts';
 import { Swarm } from './swarm.ts';
@@ -188,5 +190,13 @@ describe('demoDeniedPush', () => {
 
   it("shows none in a cloud machine, where no call is checked", () => {
     expect(demoDeniedPush(rules('main'), 3, true)).toEqual([]);
+  });
+
+  it('shows the refusal of a call to the office on every issue after one of those, with the port it has', () => {
+    const office = { ...SAMPLE_OFFICE, ports: [4400] };
+    const [refused, answer] = demoDeniedOfficeCall(rules('main'), 4, false, office);
+    expect(refused).toMatchObject([{ kind: 'tool', text: expect.stringContaining('http://localhost:4400/') }, { kind: 'error', text: expect.stringContaining("agents don't call the office itself (localhost:4400)") }]);
+    expect(answer).toMatchObject([{ kind: 'text' }]);
+    for (const [issue, inBox, where] of [[3, false, office], [4, true, office], [4, false, NO_OFFICE]] as const) expect(demoDeniedOfficeCall(rules('main'), issue, inBox, where)).toEqual([]);
   });
 });

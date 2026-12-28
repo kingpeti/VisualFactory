@@ -12,7 +12,7 @@ import { boxHooksReady, type BoxCliRecord } from './boxCli.ts';
 import { gitGuardMark } from './gitGuard.ts';
 import { handleHook, hooksReady, reconnectBoxClis, reconnectClis, setOfficeUrl, startBoxSignIn } from './cliRunner.ts';
 import { startCliSession } from './cliSession.ts';
-import { bundledClaude, CODEX_HOOK_SOURCE, OPENCODE_PLUGIN_FILES } from './clis.ts';
+import { bundledClaude, codexHookSource, openCodePluginFiles } from './clis.ts';
 import { HOME_DIR } from './config.ts';
 import { sessionRules } from './officeRules.ts';
 import type { Pty } from './ptyClient.ts';
@@ -368,7 +368,24 @@ describe('a Codex agent in a terminal', () => {
     keeper.kept = [];
     vi.resetModules(); // as an office that just started
     await (await import('./cliRunner.ts')).reconnectClis(() => null);
-    expect(fs.readFileSync(program, 'utf8')).toBe(CODEX_HOOK_SOURCE);
+    expect(fs.readFileSync(program, 'utf8')).toBe(codexHookSource([]));
+  });
+
+  it("gets a hook program that knows the office's port from the start, and another one only when the port is a new one", async () => {
+    const program = path.join(HOME_DIR, 'bin', 'codex-hook.cjs');
+    keeper.kept = [];
+    vi.resetModules();
+    const { reconnectClis: reconnect, writeHelpers } = await import('./cliRunner.ts');
+    const { NO_OFFICE, setOfficeAddress } = await import('./officeAddress.ts');
+    setOfficeAddress(() => ({ ...NO_OFFICE, ports: [4391] })); // index.ts, before the office takes its kept CLIs back
+    await reconnect(() => null);
+    expect(fs.readFileSync(program, 'utf8')).toBe(codexHookSource([4391]));
+    const written = vi.spyOn(fs, 'writeFileSync');
+    writeHelpers();
+    expect(written).not.toHaveBeenCalled();
+    setOfficeAddress(() => ({ ...NO_OFFICE, ports: [50123] })); // SWARM_PORT=0, once it listens
+    writeHelpers();
+    expect(fs.readFileSync(program, 'utf8')).toBe(codexHookSource([50123]));
   });
 
   it("is taken back when that program can't be written, which the office's log says", async () => {
@@ -1102,7 +1119,7 @@ describe('an OpenCode agent in a terminal', () => {
     };
     await officeStarts();
     expect(fs.existsSync(path.join(bin, 'opencode-plugin.mjs'))).toBe(false);
-    for (const [name, text] of Object.entries(OPENCODE_PLUGIN_FILES)) expect(fs.readFileSync(path.join(bin, 'opencode-plugin', name), 'utf8')).toBe(text);
+    for (const [name, text] of Object.entries(openCodePluginFiles([]))) expect(fs.readFileSync(path.join(bin, 'opencode-plugin', name), 'utf8')).toBe(text);
     const written = vi.spyOn(fs, 'writeFileSync');
     await officeStarts();
     expect(written.mock.calls.map(([file]) => String(file)).filter((file) => file.includes('opencode-plugin'))).toEqual([]);

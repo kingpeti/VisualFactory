@@ -58,6 +58,9 @@ export function envPort(value: string | undefined, fallback: number): number {
   return value && Number.isInteger(n) && n >= 1024 && n <= 65_000 ? n : fallback;
 }
 
+/** Vite's port with `npm run dev`, which passes calls on to the office; 0 without it (scripts/officeSteps.mjs). */
+export const CLIENT_PORT = Number(process.env.SWARM_CLIENT_PORT) || 0;
+
 /** Whether a listen address only takes connections from this machine. */
 export function isLoopback(host: string): boolean {
   const h = host.replace(/^\[|\]$/g, '').toLowerCase();
@@ -82,6 +85,9 @@ export function networkUrls(host: string, port: number, ifaces = os.networkInter
     .filter((i) => i && i.family === 'IPv4' && !i.internal)
     .map((i) => `http://${i!.address}:${port}`);
 }
+
+/** Every address this computer has. */
+export const ownAddresses = (): string[] => Object.values(os.networkInterfaces()).flatMap((addresses) => (addresses ?? []).map(({ address }) => address));
 
 /** Minutes from the environment (fractions allowed, so a test can make them seconds), or the fallback. */
 export function envMinutes(value: string | undefined, fallback: number): number {

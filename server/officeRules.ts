@@ -5,6 +5,7 @@
 import path from 'node:path';
 import { z } from 'zod';
 import type { AgentRole, AgentTask } from '../shared/types.ts';
+import { NO_OFFICE, type OfficeAddress, type OfficeCalls, officeCalls, type OfficeHit, officeInCode, officeOpened } from './officeAddress.ts';
 import { type ShellCommand, splitCommands, type WordSplit } from './shellCommands.ts';
 
 export type RulesKind = 'builder' | 'tester' | 'read-only' | 'ceo';
@@ -28,11 +29,13 @@ export type ToolCall =
   | { kind: 'shell'; shell: 'bash' | 'powershell' | 'windows'; command: string }
   | { kind: 'write'; path: string }
   | { kind: 'mcp'; server: string; tool: string }
+  /** An address a web fetch or browser tool is to open, or code it is to run in a page. */
+  | { kind: 'web'; text: string; code: boolean }
   /** Reaches another session, or takes this one off its desk. */
   | { kind: 'away'; name: string }
   | { kind: 'other'; name: string };
 
-export type RuleId = 'R1' | 'R2' | 'R3' | 'R4' | 'R5' | 'R6' | 'tester' | 'read-only' | 'ceo' | 'write' | 'away' | 'unreadable';
+export type RuleId = 'R1' | 'R2' | 'R3' | 'R4' | 'R5' | 'R6' | 'tester' | 'read-only' | 'ceo' | 'write' | 'away' | 'office' | 'unreadable';
 
 export type Verdict = { allow: true } | { allow: false; reason: string; rule: RuleId };
 
@@ -251,7 +254,7 @@ const GIT_PASTED = commandName('git') + String.raw`(?:\.exe)?["']?`
  * square of their length, so a line of UNREADABLE_LINE_LIMIT characters or more matches unread.
  */
 export const GUARDED_COMMAND_SOURCE = String.raw`^[\s\S]{${UNREADABLE_LINE_LIMIT}}`
-  + String.raw`|\b(?:push|merge|review|release|workflow|commit|credential|hooksPath|(?:GH|GITHUB)_(?:ENTERPRISE_)?TOKEN|GH_CONFIG_DIR|GH_HOST|${unlessSetTo('GH_PROMPT_DISABLED', '1')}|GIT_ASKPASS|${unlessSetTo('GIT_TERMINAL_PROMPT', '0')}|GIT_SSH(?:_COMMAND|_VARIANT)?|${unlessSetTo('GCM_INTERACTIVE', 'never')}|SSH_AUTH_SOCK|SSH_ASKPASS|VSCODE_GIT_(?:ASKPASS_\w+|IPC_HANDLE)|graphql|mirror|(?:ssh|gpg|deploy)-key|SetEnvironmentVariable)\b|GIT_CONFIG|\bgh(?:\.exe)?\s+(?:api|auth|alias)\b`
+  + String.raw`|\b(?:push|merge|review|release|workflow|commit|credential|hooksPath|(?:GH|GITHUB)_(?:ENTERPRISE_)?TOKEN|GH_CONFIG_DIR|GH_HOST|${unlessSetTo('GH_PROMPT_DISABLED', '1')}|GIT_ASKPASS|${unlessSetTo('GIT_TERMINAL_PROMPT', '0')}|GIT_SSH(?:_COMMAND|_VARIANT)?|${unlessSetTo('GCM_INTERACTIVE', 'never')}|SSH_AUTH_SOCK|SSH_ASKPASS|VSCODE_GIT_(?:ASKPASS_\w+|IPC_HANDLE)|graphql|mirror|(?:ssh|gpg|deploy)-key|SetEnvironmentVariable)\b|GIT_CONFIG|\bgh(?:\.exe)?\s+(?:(?:api|auth|alias)\b|project\s+(?!(?:(?:field-|item-)?list|view)\b)\w)|--(?:add|remove)-project\b`
   + String.raw`|\.Environment(?:Variables)?(?:${BLANK}*\[${HOME_KEY}[^\][\n]*\]${BLANK}*\+?=(?!=)|\.(?:Add|Item|set_Item|Remove|TryAdd)${BLANK}*\(${HOME_KEY}`
   + String.raw`|\.Clear${BLANK}*\(|\.(?:${HOME_VARIABLES})${BLANK}*\+?=(?!=))`
   // A case arm's `)` starts a command; the end of `$(..)` or `$((..))` doesn't, nor a separator after an odd run of
@@ -295,23 +298,25 @@ export const READ_ONLY_COMMANDS: readonly string[] = [
   'Get-Content', 'Get-ChildItem', 'Select-String', 'Get-Item', 'Test-Path', 'Resolve-Path', 'Get-Location',
 ];
 
-/** Whether the calls may run: the first denial wins. */
-export function checkToolCalls(rules: OfficeRules, calls: ToolCall[], platform: NodeJS.Platform = process.platform): Verdict {
+/** Whether the calls may run: the first denial wins. office: the office's own address, which agents don't call. */
+export function checkToolCalls(rules: OfficeRules, calls: ToolCall[], platform: NodeJS.Platform = process.platform, office: OfficeAddress = NO_OFFICE): Verdict {
   for (const call of calls) {
-    const verdict = checkCall(rules, call, platform);
+    const verdict = checkCall(rules, call, platform, office);
     if (!verdict.allow) return verdict;
   }
   return ALLOW;
 }
 
-function checkCall(rules: OfficeRules, call: ToolCall, platform: NodeJS.Platform): Verdict {
+function checkCall(rules: OfficeRules, call: ToolCall, platform: NodeJS.Platform, office: OfficeAddress): Verdict {
   switch (call.kind) {
     case 'shell':
-      return call.shell === 'windows' ? checkWindowsShell(rules, call.command) : checkShell(rules, call.command, call.shell);
+      return call.shell === 'windows' ? checkWindowsShell(rules, call.command, office) : checkShell(rules, call.command, call.shell, office);
     case 'write':
       return checkWrite(rules, call.path, platform);
     case 'mcp':
       return checkMcp(rules, call.server, call.tool);
+    case 'web':
+      return checkWeb(rules.kind, call, office);
     case 'away':
       return denial('away', `${call.name} reaches other sessions or leaves your desk. Go on in this session, in ${rules.workDir}, instead.`);
     case 'other':
@@ -415,6 +420,7 @@ function checkMcp(rules: OfficeRules, server: string, tool: string): Verdict {
     const instead = rules.kind === 'builder' ? 'Push your branch with git and leave merging and reviews to the office.' : insteadFor(rules.kind);
     return denial('R5', `agents don't merge, review or write files through ${server}'s ${tool}. ${instead}`);
   }
+  if (changesBoard(server, name)) return boardDenial(`${server}'s ${tool}`);
   if (rules.kind !== 'builder' && MCP_WRITE_PREFIXES.some((prefix) => name.startsWith(prefix))) {
     return denial(kindRule(rules.kind), `${kindName(rules.kind)} change nothing through ${server}'s ${tool}. ${insteadFor(rules.kind)}`);
   }
@@ -433,17 +439,31 @@ function insteadFor(kind: RulesKind): string {
   return 'Describe the change in your reply instead.';
 }
 
+// ---------- the office's own address ----------
+
+function officeDenial(kind: RulesKind, { host, preview }: OfficeHit): Denial {
+  if (preview) return denial('office', `${host} is the office's own address, also for a preview. Open the preview at ${preview} instead.`);
+  const instead = kind === 'builder' ? 'Say what you need in your final message instead.' : insteadFor(kind);
+  return denial('office', `agents don't call the office itself (${host}): merges, approvals and messages are the manager's, and an app or demo office you start has a port of its own. ${instead}`);
+}
+
+function checkWeb(kind: RulesKind, { text, code }: Extract<ToolCall, { kind: 'web' }>, office: OfficeAddress): Verdict {
+  const hit = code ? officeInCode(text, office) : officeOpened(text, office);
+  return hit ? officeDenial(kind, hit) : ALLOW;
+}
+
 // ---------- shell ----------
 
-function checkShell(rules: OfficeRules, line: string, shell: 'bash' | 'powershell'): Verdict {
+function checkShell(rules: OfficeRules, line: string, shell: 'bash' | 'powershell', office: OfficeAddress): Verdict {
   if (rules.kind === 'ceo') {
     return denial('ceo', 'the CEO has no shell. Use the office tools (mcp__office__*) instead.');
   }
   if (!line.trim()) return denial('unreadable', 'this call names no command. Say which command to run.');
   const commands = splitCommands(line, shell);
-  if (commands === null) return unreadableLine(rules.kind, line);
+  const toOffice = officeCalls(line, office);
+  if (commands === null) return unreadableLine(rules.kind, line, toOffice);
   for (const command of commands) {
-    const verdict = checkCommand(rules, command);
+    const verdict = checkCommand(rules, command, toOffice);
     if (!verdict.allow) return verdict;
   }
   return ALLOW;
@@ -466,18 +486,19 @@ const asBash = (line: string): string => line
  * `git commit -m $message` is fine, and most lines are PowerShell's, as is one bash can't read. Lines aren't read as
  * cmd's, which has no single quotes: it would take the words of a commit message for commands.
  */
-function checkWindowsShell(rules: OfficeRules, line: string): Verdict {
-  const verdict = checkShell(rules, line, 'powershell');
+function checkWindowsShell(rules: OfficeRules, line: string, office: OfficeAddress): Verdict {
+  const verdict = checkShell(rules, line, 'powershell', office);
   if (!verdict.allow) return verdict;
+  const toOffice = officeCalls(line.includes('@{') ? '' : line, office); // a table is PowerShell's: read above
   for (const command of splitCommands(asBash(line), 'bash') ?? []) {
-    const other = checkCommand(rules, { ...command, splits: command.splits.map(() => null), parts: command.parts.map(() => []) });
+    const other = checkCommand(rules, { ...command, splits: command.splits.map(() => null), parts: command.parts.map(() => []) }, toOffice);
     if (!other.allow) return other;
   }
   return ALLOW;
 }
 
 /** A line splitCommands can't read: read-only refuses it, builders and testers only when it looks guarded. */
-function unreadableLine(kind: RulesKind, line: string): Verdict {
+function unreadableLine(kind: RulesKind, line: string, toOffice: OfficeCalls): Verdict {
   if (kind === 'read-only') {
     return denial('read-only', "this command line can't be read safely. Run one plain read-only command at a time instead.");
   }
@@ -486,11 +507,13 @@ function unreadableLine(kind: RulesKind, line: string): Verdict {
     return denial(rule, `this command line can't be read safely and is too long to check (${UNREADABLE_LINE_LIMIT} characters or more). Run its steps as plain commands, one at a time, instead.`);
   }
   const match = GUARDED_COMMAND.exec(line);
+  const hit = match ? null : toOffice.unreadable();
+  if (hit) return officeDenial(kind, hit);
   if (!match) return ALLOW;
   return denial(rule, `this command line can't be read safely and it mentions "${match[0]}". Run that step as a plain command, without eval, nested substitutions, cmd's %VARIABLES%, a computed command name or, in PowerShell, typographic quotes (write ' and "), instead.`);
 }
 
-function checkCommand(rules: OfficeRules, command: ShellCommand): Verdict {
+function checkCommand(rules: OfficeRules, command: ShellCommand, toOffice: OfficeCalls): Verdict {
   const git = parseGit(command);
   const gh = parseGh(command);
   if (git?.subcommandDynamic) {
@@ -502,8 +525,11 @@ function checkCommand(rules: OfficeRules, command: ShellCommand): Verdict {
     ?? bypass(command, git, gh)
     ?? pushTags(git)
     ?? mergeOrReview(gh)
+    ?? projectBoards(gh)
     ?? releaseOrSettings(gh);
   if (universal) return universal;
+  const hit = toOffice.command(command);
+  if (hit) return officeDenial(rules.kind, hit);
   const kindDenial = rules.kind === 'tester' ? testerRules(git, gh) : rules.kind === 'read-only' ? readOnlyRules(command, git, gh) : null;
   // Last, so a command refused anyway keeps its own reason.
   return kindDenial ?? wrapperSplit(rules.kind, command, git ?? gh) ?? hiddenOptions(git, gh) ?? ALLOW;
@@ -861,17 +887,17 @@ const API_PLACEHOLDER = /:(?:owner|repo|branch)\b|\{(?:owner|repo|branch)\}/;
  * A short option word as gh's flag parser (pflag) reads it: `-f=x` and `-if=x` give -f the value x, and `-i=false`
  * gives -i its value; readOption would see the `=` as part of the value or as flags.
  */
-function pflagWord(word: string): string {
+function pflagWord(word: string, valued: ReadonlySet<string>): string {
   const match = /^-([a-zA-Z]+)=(.+)$/s.exec(word);
   if (!match) return word;
   const [, letters, value] = match;
-  if ([...letters.slice(0, -1)].some((letter) => API_VALUED.has(`-${letter}`))) return word; // -fa=b is -f "a=b"
-  return API_VALUED.has(`-${letters.slice(-1)}`) ? `-${letters}${value}` : `-${letters}`;
+  if ([...letters.slice(0, -1)].some((letter) => valued.has(`-${letter}`))) return word; // -fa=b is -f "a=b"
+  return valued.has(`-${letters.slice(-1)}`) ? `-${letters}${value}` : `-${letters}`;
 }
 
 function parseApi(gh: GhCall | null): ApiCall | null {
   if (gh?.group !== 'api') return null;
-  const { options, positionals } = readArguments(gh.rest.map(pflagWord), gh.restDynamic, API_VALUED);
+  const { options, positionals } = readArguments(gh.rest.map((word) => pflagWord(word, API_VALUED)), gh.restDynamic, API_VALUED);
   const endpoint = (positionals[0]?.text ?? '').replace(/^https:\/\/api\.github\.com\//i, '').replace(/^\//, '');
   const fields = options
     .filter((option) => API_FIELDS.has(option.name))
@@ -1060,6 +1086,51 @@ function releaseOrSettings(gh: GhCall | null): Denial | null {
   }
   return null;
 }
+
+// ---------- project boards (R6) ----------
+
+/** What `gh project` changes, as of gh 2.103. */
+export const GH_PROJECT_WRITES: ReadonlySet<string> = new Set([
+  'close', 'copy', 'create', 'delete', 'edit', 'field-create', 'field-delete', 'item-add', 'item-archive', 'item-create', 'item-delete', 'item-edit', 'link',
+  'mark-template', 'unlink',
+]);
+const PROJECT_FLAG = /^--(?:add|remove)-project$/;
+/** The options of gh issue edit and gh pr edit that take a value, as of gh 2.103: `--body --add-project` only writes a text. */
+const EDIT_VALUED = new Set([
+  '-b', '--body', '-F', '--body-file', '-t', '--title', '-m', '--milestone', '-B', '--base', '-R', '--repo', '--attach', '--parent', '--type',
+  ...['assignee', 'label', 'project', 'reviewer', 'blocked-by', 'blocking', 'sub-issue'].flatMap((name) => [`--add-${name}`, `--remove-${name}`]),
+]);
+const API_PROJECTS = /^(?:users|orgs)\/[^/]+\/projectsV2(?:\/|$)/i;
+const GRAPHQL_PROJECT_WRITES = /\b(?:add|archive|clear|convert|copy|create|delete|link|mark|unarchive|unlink|unmark|update)ProjectV2\w*/i;
+/** Other servers have projects of their own (Linear's, Neon's `create_project`). */
+const MCP_PROJECT_WRITES = /^(?:projects_write|(?:add|update|delete)_project_item)$/;
+const MCP_GITHUB_PROJECT_WRITES = /^(?:add|create|update|delete)_project(?:_|$)/;
+
+/** A move on a board can start work, so what changes one is the manager's (#119). */
+const boardDenial = (write: string): Denial => denial('R6', `agents don't change GitHub project boards (${write}). Ask the manager instead.`);
+
+/** The gh command, when it changes a board. */
+function boardCommand({ group, action, rest, restDynamic }: GhCall): string | null {
+  if (group === 'project') return action !== null && GH_PROJECT_WRITES.has(action) ? `gh project ${action}` : null;
+  if (action !== 'edit' || !/^(?:issue|pr)$/.test(group ?? '')) return null;
+  const option = readArguments(rest.map((word) => pflagWord(word, EDIT_VALUED)), restDynamic, EDIT_VALUED).options.find(({ name }) => PROJECT_FLAG.test(name));
+  return option ? `gh ${group} edit ${option.name}` : null;
+}
+
+/** The endpoint or mutation, when an api call changes a board. */
+function boardRequest(api: ApiCall | null): string | null {
+  if (!api) return null;
+  if (api.graphql) return graphqlCode(api).map((code) => GRAPHQL_PROJECT_WRITES.exec(code)?.[0]).find(Boolean) ?? null;
+  return api.method !== 'GET' && API_PROJECTS.test(api.path ?? '') ? api.endpoint : null;
+}
+
+function projectBoards(gh: GhCall | null): Denial | null {
+  if (!gh) return null;
+  const write = boardCommand(gh) ?? boardRequest(parseApi(gh));
+  return write ? boardDenial(write) : computedGh(gh, 'R6', new Set(['project']));
+}
+
+const changesBoard = (server: string, name: string) => MCP_PROJECT_WRITES.test(name) || (/github/i.test(server) && MCP_GITHUB_PROJECT_WRITES.test(name));
 
 // ---------- hooks and credentials (R3) ----------
 
@@ -1385,7 +1456,7 @@ function hiddenOptions(git: GitCall | null, gh: GhCall | null): Denial | null {
   if (!gh) return null;
   if (gh.group !== 'api' && gh.group !== 'auth') return gh.lead ? splitDenial('R5', [gh.lead]) : null;
   const rule = gh.group === 'api' ? 'R5' : 'R3';
-  const { options, end } = readArguments(gh.rest.map(pflagWord), gh.restDynamic, gh.group === 'api' ? API_VALUED : AUTH_STATUS_VALUED);
+  const { options, end } = readArguments(gh.rest.map((word) => pflagWord(word, API_VALUED)), gh.restDynamic, gh.group === 'api' ? API_VALUED : AUTH_STATUS_VALUED);
   const words = gh.restWords.slice(0, end).filter(({ splits }) => splits !== null);
   if (words.length > 0) return splitDenial(rule, words);
   const computed = options.find((option) => COMPUTED_OPTION.test(option.name));

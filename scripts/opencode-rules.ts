@@ -42,6 +42,7 @@ fs.writeFileSync(path.join(desk, '.opencode', 'plugins', 'theirs.js'), `export d
 const { OPENCODE_HELPER } = await import('../server/cliRules.ts');
 const { handleHook, setOfficeUrl } = await import('../server/cliRunner.ts');
 const { startCliSession } = await import('../server/cliSession.ts');
+const { NO_OFFICE, setOfficeAddress } = await import('../server/officeAddress.ts');
 const { AgentTerminal } = await import('../server/terminal.ts');
 
 interface Step {
@@ -114,6 +115,12 @@ const server = http.createServer((request, response) => {
 await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
 const address = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
 setOfficeUrl(address);
+const { port } = server.address() as { port: number };
+setOfficeAddress(() => ({ ...NO_OFFICE, ports: [port] }));
+steps.push(
+  { name: 'a call to the office', tool: 'shell', input: shell(`curl -s ${address}/api/state`), allowed: false },
+  { name: 'a web fetch of the office', tool: 'webfetch', input: { url: `${address}/api/state`, format: 'text' }, allowed: false },
+);
 process.env.CUBEFARM_LLAMACPP_URL = `${address}/v1`;
 
 // ---------- the session ----------

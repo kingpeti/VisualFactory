@@ -41,6 +41,7 @@ fs.writeFileSync(path.join(desk, '.codex', 'config.toml'), [
 // The office's modules read SWARM_HOME as they load.
 const { handleHook, setOfficeUrl } = await import('../server/cliRunner.ts');
 const { startCliSession } = await import('../server/cliSession.ts');
+const { NO_OFFICE, setOfficeAddress } = await import('../server/officeAddress.ts');
 const { AgentTerminal } = await import('../server/terminal.ts');
 
 interface Step {
@@ -108,6 +109,9 @@ const server = http.createServer((request, response) => {
 await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
 const address = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
 setOfficeUrl(address);
+const { port } = server.address() as { port: number };
+setOfficeAddress(() => ({ ...NO_OFFICE, ports: [port] }));
+steps.push({ name: 'a call to the office', tool: 'exec_command', input: { cmd: `curl -s ${address}/api/state` }, allowed: false });
 fs.writeFileSync(path.join(process.env.CODEX_HOME, 'config.toml'), [
   'model = "gpt-6.1-sol"',
   'model_provider = "stand-in"',

@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { clientPort, isUpdateCommand, parseOfficeArgs, parseSymref, refusal, rollbackPlan, stepsFor, swarmHome } from './officeSteps.mjs';
+import { clientPort, isUpdateCommand, parseOfficeArgs, parseSymref, refusal, rollbackPlan, serverEnv, stepsFor, swarmHome } from './officeSteps.mjs';
 
 describe('parseOfficeArgs', () => {
   it('is start mode, opening the browser, with no flags', () => {
@@ -29,6 +29,11 @@ describe('swarmHome and clientPort', () => {
     expect(clientPort({ SWARM_CLIENT_PORT: '4422' })).toBe(4422);
     expect(clientPort({})).toBe(5317);
     expect(clientPort({ SWARM_CLIENT_PORT: '' })).toBe(5317);
+  });
+
+  it('tells the server the port of Vite only when Vite runs', () => {
+    expect(serverEnv(true, { SWARM_PORT: '4400' })).toEqual({ SWARM_PORT: '4400', SWARM_LAUNCHER: '1', SWARM_CLIENT_PORT: '5317' });
+    expect(serverEnv(false, { SWARM_CLIENT_PORT: '4422' }).SWARM_CLIENT_PORT).toBeUndefined();
   });
 });
 

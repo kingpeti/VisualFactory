@@ -803,24 +803,29 @@ if (event.type === 'agent-turn-complete') {
 }
 `;
 
-/** What the rules might refuse, where the office can't say: guarded commands, every git and gh, and what can clear the environment, by a computed name too. */
-const MAYBE_REFUSED = JSON.stringify(String.raw`${GUARDED_COMMAND_SOURCE}|\b(?:git|gh|sudo)\b|(?<![\w.-])exec\b|(?<![\w.-]|\$\{?)env\b|\bEnvironment::|\$\{env:[^}]*[*?[]`
-  + String.raw`|(?<![\w.-])(?:export|declare|typeset|local|readonly|unset)(?:\s+[\w-]+(?:=(?:"[^"]*"|'[^']*'|[^\s"';&|])*)?)*\s+["']?[^\s"'=;&|]*[$\x60]`);
+/**
+ * What the rules might refuse, where the office can't say: guarded commands, every git and gh, what can clear the
+ * environment, by a computed name too, and any line with one of the office's ports in it.
+ */
+const maybeRefused = (ports: readonly number[]): string => JSON.stringify(String.raw`${GUARDED_COMMAND_SOURCE}|\b(?:git|gh|sudo)\b|(?<![\w.-])exec\b|(?<![\w.-]|\$\{?)env\b|\bEnvironment::|\$\{env:[^}]*[*?[]`
+  + String.raw`|(?<![\w.-])(?:export|declare|typeset|local|readonly|unset)(?:\s+[\w-]+(?:=(?:"[^"]*"|'[^']*'|[^\s"';&|])*)?)*\s+["']?[^\s"'=;&|]*[$\x60]`
+  + (ports.length ? String.raw`|(?<!\d)(?:${ports.join('|')})(?!\d)|\$\{?(?:env:)?SWARM_(?:CLIENT_)?PORT\b` : ''));
 const NO_ANSWER = JSON.stringify("Office rule: the office didn't answer, so this call was refused. Try it again in a minute.");
 
 /**
  * Codex's hook program: passes what Codex tells a hook on to the office, and a refusal of a tool call or prompt back. Codex takes
  * {} for a yes and fails a hook that says "allow". Without an answer (the terminal keeper gives {} for a call it held too
  * long for an office that is away) only what the rules might refuse is refused: guarded commands, every line that names
- * git or gh or runs env, exec or sudo, MCP calls, a patch in a shell line, and one that leaves the folder it runs in or goes through a link. Agents work on through a
+ * git, gh or one of the office's ports or runs env, exec or sudo, MCP calls, a patch in a shell line, and one that leaves the folder it runs in or goes through a link. Agents work on through a
  * restart with the rest.
  * It always exits with 0: Codex ignores a refusal that comes with another code. What it prints is ASCII, since Windows
  * PowerShell runs it and may read other characters wrong.
  */
-export const CODEX_HOOK_SOURCE = `// cubefarm: Codex's hooks. Tells the office what Codex does, and Codex which tool calls the office refuses.
-const GUARDED = new RegExp(${MAYBE_REFUSED}, 'i');
+export const codexHookSource = (ports: readonly number[]): string => `// cubefarm: Codex's hooks. Tells the office what Codex does, and Codex which tool calls the office refuses.
+const GUARDED = new RegExp(${maybeRefused(ports)}, 'i');
 const NO_ANSWER = ${NO_ANSWER};
-${String.raw`const fs = require('node:fs');
+${CODEX_HOOK}`;
+const CODEX_HOOK = String.raw`const fs = require('node:fs');
 const path = require('node:path');
 const url = process.env.CUBEFARM_HOOK_URL;
 const kind = process.env.CUBEFARM_RULES;
@@ -868,7 +873,7 @@ process.stdin.on('end', async () => {
   else if (asks && verdict?.permissionDecision !== 'allow' && risky(call ?? {})) said = refuse(NO_ANSWER);
   process.stdout.write(JSON.stringify(said).replace(/[\u0080-\uffff]/g, (character) => '\\u' + character.charCodeAt(0).toString(16).padStart(4, '0')));
 });
-`}`;
+`;
 
 /**
  * OpenCode's plugin. No imports: OpenCode loads it from the office's folder. A prompt waits until every plugin is set up,
@@ -881,10 +886,11 @@ process.stdin.on('end', async () => {
  * It asks the office about every tool call. Without an answer (the terminal keeper gives {} for a call it held too long)
  * agents work on with what the rules can't refuse, as on Codex.
  */
-const OPENCODE_PLUGIN_SOURCE = `// cubefarm: tells the office what OpenCode's session does, asks it about every tool call, and puts the session's prompts on the agent and model it was started for.
-const GUARDED = new RegExp(${MAYBE_REFUSED}, 'i');
+const openCodePluginSource = (ports: readonly number[]): string => `// cubefarm: tells the office what OpenCode's session does, asks it about every tool call, and puts the session's prompts on the agent and model it was started for.
+const GUARDED = new RegExp(${maybeRefused(ports)}, 'i');
 const NO_ANSWER = ${NO_ANSWER};
-${String.raw`const READS = ['read', 'glob', 'grep', 'skill', 'todowrite'];
+${OPENCODE_PLUGIN}`;
+const OPENCODE_PLUGIN = String.raw`const READS = ['read', 'glob', 'grep', 'skill', 'todowrite'];
 const EVENTS = ['session.text.ended', 'session.step.started', 'session.execution.started', 'session.execution.succeeded', 'session.execution.failed', 'session.execution.interrupted'];
 const MISSED = { hook_event_name: 'TurnError', error: 'the office missed how this turn ended' };
 // OpenCode sets a plugin up again whenever this file or another plugin changes: what its process has done is kept apart,
@@ -1097,10 +1103,10 @@ export default {
     };
   },
 };
-`}`;
+`;
 
 /** The plugin as the folder OpenCode wants. A file that is written again, even the same, sets it up anew in every CLI at work. */
-export const OPENCODE_PLUGIN_FILES = {
-  'index.js': OPENCODE_PLUGIN_SOURCE,
+export const openCodePluginFiles = (ports: readonly number[]): Record<string, string> => ({
+  'index.js': openCodePluginSource(ports),
   'package.json': JSON.stringify({ name: 'cubefarm-office-plugin', type: 'module', exports: { '.': './index.js' } }),
-};
+});

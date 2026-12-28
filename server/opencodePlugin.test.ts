@@ -4,8 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { OPENCODE_PLUGIN_FILES } from './clis.ts';
-import { OFFICE_RULE_SAMPLES } from './officeRules.samples.ts';
+import { openCodePluginFiles } from './clis.ts';
+import { OFFICE_RULE_SAMPLES, SAMPLE_OFFICE } from './officeRules.samples.ts';
 
 // The office's OpenCode plugin as OpenCode loads it, on a stand-in for its plugin API.
 
@@ -121,7 +121,7 @@ const heard = () => told.map((body) => [body.hook_event_name, body.prompt ?? bod
 
 beforeEach(() => {
   folder = fs.mkdtempSync(path.join(os.tmpdir(), 'opencode plugin-'));
-  for (const [name, text] of Object.entries(OPENCODE_PLUGIN_FILES)) fs.writeFileSync(path.join(folder, name), text);
+  for (const [name, text] of Object.entries(openCodePluginFiles(SAMPLE_OFFICE.ports))) fs.writeFileSync(path.join(folder, name), text);
   told.length = asked.length = ready = gone = 0;
   answers = { ...HEARD };
   cleanUps = [];
@@ -229,7 +229,7 @@ describe("the office's OpenCode plugin", () => {
     for (const tool of ['write', 'edit', 'patch', 'generate_image', 'generate_video', 'my_github_create_issue', 'opencode_session_prompt', 'opencode_session_move', 'execute', 'subagent']) expect(await runs('builder', tool, { path: 'a.ts' }), tool).toBe(false);
     const harmless = [
       'npm test', 'cat .gitignore', 'echo $env:PATH ${env:PATH}', 'NODE_ENV=test npm test', 'cp .env.example .env', 'npx cross-env CI=1 vitest', 'node -p process.env.PORT',
-      'find . -name "*.ts" -exec wc -l {} +', 'export PATH="$PWD/bin:$PATH"; npm test', 'export CI=1 && npm test',
+      'find . -name "*.ts" -exec wc -l {} +', 'export PATH="$PWD/bin:$PATH"; npm test', 'export CI=1 && npm test', 'curl localhost:5201', 'SWARM_PORT=4400 node --import tsx server/index.ts --demo & curl localhost:4400/api/state',
     ];
     for (const command of harmless) expect(await runs('builder', 'shell', { command }), command).toBe(true);
     expect(await runs('tester', 'read', { path: 'a.ts' })).toBe(true);

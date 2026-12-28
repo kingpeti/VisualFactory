@@ -90,10 +90,10 @@ What an agent may do follows from its task, not from who it is. Before each tool
 
 | Kind | Sessions | May not |
 |------|----------|---------|
-| builder | building an issue, fixing a PR | push to the default branch, force-push, push tags, merge, review, release, change repository settings, write files outside its worktree and temp folder |
+| builder | building an issue, fixing a PR | push to the default branch, force-push, push tags, merge, review, release, change repository settings or a GitHub project board, call the office's own address, write files outside its worktree and temp folder |
 | tester | QA | all of that, and commit, push, or open, edit or comment on issues and PRs |
-| read-only | none yet | run anything but reading commands, write files |
-| ceo | the CEO | use a shell, write files (its notes go through `save_notes`) |
+| read-only | none yet | run anything but reading commands, call the office's own address, write files |
+| ceo | the CEO | use a shell, call the office's own address (it has the office's tools), write files (its notes go through `save_notes`) |
 
 A refused call shows as `⛔ Office rule: ...` in the agent's log (in a real terminal, the coding agent shows the same reason in its own words), with what to do instead, and the agent carries on. The rules also hold for what the agent does when you type at its prompt, but not for a command you run there yourself with `!`. A CLI that was already running when the office got these rules can't take them all on, so the office closes it when it starts: work it was doing goes on in a fresh CLI, as after any cut-off (a PR under test goes back in line), and so does the conversation when you send a message. A Codex or OpenCode at work from before the office checked its calls finishes its turn first, unchecked. An older version of the office checks only what it knew then, so stop your agents before you go back to one: those still at work would go on by its rules. See the [safety model](how-it-works.md#safety-model) for what isn't covered.
 

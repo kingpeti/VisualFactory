@@ -6,7 +6,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { HOME_DIR } from './config.ts';
 import { BoxPty, boxHooksReady, finishedTurn, lookAtBoxCli, readFrom, type BoxCliRecord } from './boxCli.ts';
 import { BOX_HOME, boxSessionDir, signInCommand, tmuxKill } from './boxScripts.ts';
-import { cliLabel, CODEX_HOOK_SOURCE, codexThread, isCli, NOTIFY_SOURCE, OPENCODE_PLUGIN_FILES, STATUSLINE_SOURCE } from './clis.ts';
+import { cliLabel, codexHookSource, codexThread, isCli, NOTIFY_SOURCE, openCodePluginFiles, STATUSLINE_SOURCE } from './clis.ts';
 import { adoptPty, discardPty, hooksReady as keeperHooksReady, keeperPid, leaveKeeper, startKeeper, terminalsAvailable, type Pty } from './ptyClient.ts';
 import type { BoxApi } from './box.ts';
 import type { HeldPty } from './ptyProtocol.ts';
@@ -17,6 +17,7 @@ import type { OfficeTools } from './ceo.ts';
 import { CLAUDE_ALLOW, noDecisionAnswer, toolGuard } from './cliRules.ts';
 import { gitGuardMark, hasGitGuard } from './gitGuard.ts';
 import { debugLog } from './log.ts';
+import { officeAddress } from './officeAddress.ts';
 import { officeRulesSchema, type OfficeRules } from './officeRules.ts';
 import { type AgentTerminal } from './terminal.ts';
 import type { AgentCli, AgentRole } from '../shared/types.ts';
@@ -101,22 +102,26 @@ export async function handleMcp(token: string, req: Request, res: Response) {
 
 // ---------- helper scripts ----------
 
-let helpersWritten = false;
+let helpersWritten: string | null = null; // for which ports
 
-/** The status line, notify and plugin scripts the CLIs run. Rewritten once per office start, so updates reach them. */
+/**
+ * The status line, notify and plugin scripts the CLIs run. Rewritten once per office start, so updates reach them, and
+ * again once an office on any free port (SWARM_PORT=0) knows which one it got.
+ */
 export function writeHelpers() {
-  if (helpersWritten) return;
+  const { ports } = officeAddress();
+  if (helpersWritten === ports.join()) return;
   fs.mkdirSync(BIN_DIR, { recursive: true });
   fs.writeFileSync(path.join(BIN_DIR, 'statusline.cjs'), STATUSLINE_SOURCE);
   fs.writeFileSync(path.join(BIN_DIR, 'notify.cjs'), NOTIFY_SOURCE);
-  fs.writeFileSync(path.join(BIN_DIR, 'codex-hook.cjs'), CODEX_HOOK_SOURCE);
+  fs.writeFileSync(path.join(BIN_DIR, 'codex-hook.cjs'), codexHookSource(ports));
   fs.mkdirSync(OPENCODE_PLUGIN, { recursive: true });
-  for (const [name, text] of Object.entries(OPENCODE_PLUGIN_FILES)) {
+  for (const [name, text] of Object.entries(openCodePluginFiles(ports))) {
     const file = path.join(OPENCODE_PLUGIN, name);
     if (!fs.existsSync(file) || fs.readFileSync(file, 'utf8') !== text) fs.writeFileSync(file, text);
   }
   fs.rmSync(path.join(BIN_DIR, 'opencode-plugin.mjs'), { force: true, maxRetries: 3 }); // OpenCode 1's
-  helpersWritten = true;
+  helpersWritten = ports.join();
 }
 
 // ---------- plumbing ----------
