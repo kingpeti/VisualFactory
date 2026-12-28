@@ -134,9 +134,21 @@ describe('Cloud', () => {
     await expect(cloud.setKey('good-key-2')).rejects.toThrow();
     expect(changes).toEqual([first, cloud.account()?.id]);
     expect(changes[1]).not.toBe(first);
-    vi.spyOn(cloud, 'count').mockReturnValue(new Promise(() => undefined));
-    void cloud.setKey('').catch(() => undefined);
-    await vi.waitFor(() => expect(changes).toEqual([first, changes[1], undefined]));
+  });
+
+  it.each([
+    ['takes long', () => new Promise<never>(() => undefined)],
+    ['fails', () => Promise.reject(new Error('no count'))],
+  ])('says that another account is in use, there and back, when counting its Boxes %s', async (_what, count) => {
+    const { cloud, changes } = await setup();
+    await cloud.setKey('good-key');
+    const counted = vi.spyOn(cloud, 'count').mockImplementation(count);
+    for (const [times, key] of [[1, 'good-key-2'], [2, 'good-key']] as const) {
+      void cloud.setKey(key).catch(() => undefined);
+      await vi.waitFor(() => expect(counted).toHaveBeenCalledTimes(times));
+      expect(changes).toHaveLength(times + 1);
+    }
+    expect([changes[0] === changes[1], changes[0] === changes[2]]).toEqual([false, true]);
   });
 
   it('checks a key before saving it, and keeps it out of the view', async () => {
