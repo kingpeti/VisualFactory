@@ -1,0 +1,33 @@
+server/cliRules.test.ts
+  s_2b04177b47c46a::t_ec1475574ac3a0 639
+  s_2b04177b47c46a::t_cbc099e19c8087 5,22-24,416,466,571,588,604,624,630
+server/cliRules.ts
+  s_2b04177b47c46a::t_cbc099e19c8087 128-132,139,534,541
+server/demo.ts
+  s_2b04177b47c46a::t_cbc099e19c8087 211,217,221
+server/officeRules.ts
+  s_2b04177b47c46a::t_cbc099e19c8087 416-417,422
+server/officeAddress.test.ts
+  s_2b04177b47c46a::t_5fc66fb57f7fd1 172
+  s_2b04177b47c46a::t_cbc099e19c8087 114-115,129-130,148
+server/officeAddress.ts
+  s_2b04177b47c46a::t_5fc66fb57f7fd1 408-409
+  s_2b04177b47c46a::t_45a2cd24230b13 410
+  s_2b04177b47c46a::t_cbc099e19c8087 184,188-189,244-256,275,350-352,411-412,429,434
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3ce28a6166d97def8ec27be048d2a77ca1683368",
+  "prompts": {},
+  "sessions": {
+    "s_2b04177b47c46a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "23326b94-69a1-40d9-887d-ac86b5b528d8",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Peter Szabó <peti@msoft.hu>"
+    }
+  }
+}
