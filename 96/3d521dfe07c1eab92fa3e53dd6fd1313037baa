@@ -1,0 +1,21 @@
+scripts/smoke-package.mjs
+  s_ada5569ba15454::t_6d5a46412193b6 53
+server/stateRecovery.test.ts
+  s_ada5569ba15454::t_6d5a46412193b6 131-143,889-890,935
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "963d521dfe07c1eab92fa3e53dd6fd1313037baa",
+  "prompts": {},
+  "sessions": {
+    "s_ada5569ba15454": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e42ce16a-0400-43f0-9624-24495c91dbe5",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Peter Szabó <peti@msoft.hu>"
+    }
+  }
+}
