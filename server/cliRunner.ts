@@ -59,6 +59,7 @@ export let officeUrl = '';
 /** The office's own address, for the hook and MCP endpoints the CLIs call back on. Set once the server listens. */
 export function setOfficeUrl(url: string) {
   officeUrl = url;
+  if (helpersWritten !== null) renewHelpers(); // for CLIs taken back before an office on any free port knew which
 }
 
 interface Route {
@@ -122,6 +123,15 @@ export function writeHelpers() {
   }
   fs.rmSync(path.join(BIN_DIR, 'opencode-plugin.mjs'), { force: true, maxRetries: 3 }); // OpenCode 1's
   helpersWritten = ports.join();
+}
+
+/** For the CLIs that run already. A failure is tried again for the next new CLI: these go on with what is there, most often the same programs. */
+function renewHelpers() {
+  try {
+    writeHelpers();
+  } catch (error) {
+    console.warn(`could not write the programs CLIs report through to ${BIN_DIR}: those kept running may use older ones`, error);
+  }
 }
 
 // ---------- plumbing ----------
@@ -350,12 +360,7 @@ function dropHeld(heldCli: HeldPty) {
 export async function reconnectClis(terminalFor: (agentId: string) => AgentTerminal | null): Promise<ReconnectedCli[]> {
   const held = await startKeeper(HOME_DIR, handleHook);
   // The CLIs it kept run these too, and an office of another version may have written its own.
-  try {
-    writeHelpers();
-  } catch (error) {
-    // Tried again for the next new CLI. The kept ones go on with what is there, most often the same programs.
-    console.warn(`could not write the programs CLIs report through to ${BIN_DIR}: those kept running may use older ones`, error);
-  }
+  renewHelpers();
   const back: ReconnectedCli[] = [];
   const closing: Promise<void>[] = [];
   for (const heldCli of held) {

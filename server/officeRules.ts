@@ -413,12 +413,13 @@ const MCP_MERGE_OR_REVIEW = /^(?!(?:get|list|search|read)_).*(?:merge_pull_reque
 const MCP_CONTENT_WRITES = new Set(['push_files', 'create_or_update_file', 'delete_file']);
 const MCP_WRITE_PREFIXES = ['create_', 'update_', 'delete_', 'merge_', 'push_', 'add_', 'submit_', 'request_', 'fork_'];
 
+const insteadOfMerging = (kind: RulesKind) => (kind === 'builder' ? 'Push your branch with git and leave merging and reviews to the office.' : insteadFor(kind));
+
 function checkMcp(rules: OfficeRules, server: string, tool: string): Verdict {
   if (server === 'office' && rules.kind === 'ceo') return ALLOW; // nobody else gets the office's: one by that name is the manager's own
   const name = tool.toLowerCase();
   if (MCP_MERGE_OR_REVIEW.test(name) || MCP_CONTENT_WRITES.has(name)) {
-    const instead = rules.kind === 'builder' ? 'Push your branch with git and leave merging and reviews to the office.' : insteadFor(rules.kind);
-    return denial('R5', `agents don't merge, review or write files through ${server}'s ${tool}. ${instead}`);
+    return denial('R5', `agents don't merge, review or write files through ${server}'s ${tool}. ${insteadOfMerging(rules.kind)}`);
   }
   if (changesBoard(server, name)) return boardDenial(`${server}'s ${tool}`);
   if (rules.kind !== 'builder' && MCP_WRITE_PREFIXES.some((prefix) => name.startsWith(prefix))) {

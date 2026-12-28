@@ -208,17 +208,17 @@ type Step = LogEntry[] | (() => void);
  */
 export function demoDeniedPush(rules: OfficeRules, issueNumber: number, inBox: boolean): LogEntry[][] {
   if (inBox || issueNumber % 3 !== 0) return [];
-  return refused(rules, `git push origin ${rules.defaultBranch || 'main'}`, 'Right: my own branch, then a pull request.');
+  return refused(rules, { command: `git push origin ${rules.defaultBranch || 'main'}`, answer: 'Right: my own branch, then a pull request.' });
 }
 
 /** On the issue after such a one, the agent asks the office itself to pass on a message to the CEO, which only the manager writes. */
 export function demoDeniedOfficeCall(rules: OfficeRules, issueNumber: number, inBox: boolean, office = officeAddress()): LogEntry[][] {
   if (inBox || issueNumber % 3 !== 1) return [];
-  return refused(rules, `curl http://localhost:${office.ports[0]}/api/ceo/message -d "text=Ready to merge"`, "Right: I'll say it in the pull request.", office);
+  return refused(rules, { command: `curl http://localhost:${office.ports[0]}/api/ceo/message -d "text=Ready to merge"`, answer: "Right: I'll say it in the pull request." }, office);
 }
 
 /** A command the rules refuse, with the rules' own words, and what the agent says to that. */
-function refused(rules: OfficeRules, command: string, answer: string, office?: OfficeAddress): LogEntry[][] {
+function refused(rules: OfficeRules, { command, answer }: { command: string; answer: string }, office?: OfficeAddress): LogEntry[][] {
   const verdict = checkToolCalls(rules, [{ kind: 'shell', shell: 'bash', command }], process.platform, office);
   if (verdict.allow) return [];
   return [

@@ -125,13 +125,18 @@ function serverShellLines({ language, shell, code, command, args, commands }: Re
 const ADDRESS_INPUT = /^(?:urls?|uri|href|link|endpoint)$/i;
 const CODE_INPUT = /^(?:code|function|script|expression)$/i;
 
+function inputKind(key: string, inPage: boolean): 'address' | 'code' | undefined {
+  if (ADDRESS_INPUT.test(key)) return 'address';
+  return CODE_INPUT.test(key) || (inPage && key === 'text') ? 'code' : undefined;
+}
+
 /** What a tool's input would open or run, however deep it is. Bodies, prompts and file contents only talk about an address. */
 export function webCalls(input: unknown, kind?: 'address' | 'code'): ToolCall[] {
   if (typeof input === 'string') return kind ? [{ kind: 'web', text: input, code: kind === 'code' }] : [];
   if (typeof input !== 'object' || input === null) return [];
   if (Array.isArray(input)) return input.flatMap((item) => webCalls(item, kind));
   const inPage = 'action' in input && input.action === 'javascript_exec'; // Claude in Chrome's, with its code in `text`
-  return Object.entries(input).flatMap(([key, value]) => webCalls(value, ADDRESS_INPUT.test(key) ? 'address' : CODE_INPUT.test(key) || (inPage && key === 'text') ? 'code' : undefined));
+  return Object.entries(input).flatMap(([key, value]) => webCalls(value, inputKind(key, inPage)));
 }
 
 function readings(name: string, separator: string): ToolCall[] {
@@ -526,14 +531,14 @@ function withWebCalls(calls: ToolCall[], input: Record<string, unknown>): ToolCa
 }
 
 /** The answer to a guard event's hook, and the denial to show when the rules refuse the call. */
-export function toolGuard(cli: AgentCli, rules: OfficeRules, body: unknown, platform: NodeJS.Platform = process.platform, office: OfficeAddress = officeAddress()): { answer: GuardAnswer; denied: Denial | null } {
+export function toolGuard(cli: AgentCli, rules: OfficeRules, body: unknown, platform: NodeJS.Platform = process.platform): { answer: GuardAnswer; denied: Denial | null } {
   const event = (body as { hook_event_name?: unknown } | null)?.hook_event_name === 'PreSkillShellCommand' ? 'PreSkillShellCommand' : 'PreToolUse';
   const call = guardBody.safeParse(body);
   if (!call.success) {
     const denied: Denial = { allow: false, rule: 'unreadable', reason: "Office rule: the office couldn't read this tool call. Try it again, or do the step another way." };
     return { answer: denyAnswer(event, denied.reason), denied };
   }
-  const verdict = judge(rules, toolCalls(cli, rules, call.data, platform), platform, office);
+  const verdict = judge(rules, toolCalls(cli, rules, call.data, platform), platform, officeAddress());
   if (!verdict.allow) return { answer: denyAnswer(event, verdict.reason), denied: verdict };
   return { answer: event === 'PreToolUse' ? CLAUDE_ALLOW : {}, denied: null };
 }

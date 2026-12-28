@@ -54,7 +54,13 @@ const hostName = (host: string) => (URL.canParse(`http://${host}`) ? new URL(`ht
 /** This computer by a name: localhost, one the office answers to, or its own on a tailnet. */
 const isOwnName = (name: string, names: ReadonlySet<string>) => /(?:^|\.)localhost$/.test(name) || names.has(name) || (name.endsWith('.ts.net') && names.has(name.split('.')[0]));
 
-function isOwnAddress(address: string, ips: () => readonly string[]): boolean {
+/** An IPv4 address as IPv6 has it (`::ffff:c0a8:114`), the way it is usually written. */
+const plainAddress = (address: string) => address.replace(/^::ffff:([\da-f]{1,4}):([\da-f]{1,4})$/, (_mapped, ...halves: string[]) => (
+  halves.slice(0, 2).flatMap((half) => [parseInt(half, 16) >> 8, parseInt(half, 16) & 255]).join('.')
+));
+
+function isOwnAddress(written: string, ips: () => readonly string[]): boolean {
+  const address = plainAddress(written);
   const family = net.isIP(address);
   return family !== 0 && (LOOPBACK.check(address, family === 6 ? 'ipv6' : 'ipv4') || ips().includes(address));
 }
@@ -98,8 +104,8 @@ function officeHit(host: string, text: string, end: number): OfficeHit {
 
 function officeByPort(text: string, office: OfficeAddress): OfficeHit | null {
   if (!office.ports.length) return null;
-  // `:04317` is the same port, and `:{3000,4317}` asks both.
-  const portNamed = new RegExp(String.raw`:(?:\{(?:\d{1,5},){0,20})?0{0,9}(${office.ports.join('|')})(?!\d)`, 'g');
+  // `:04317` is the same port, `:{3000,4317}` asks both, and what ends with an @ is a user's name and password.
+  const portNamed = new RegExp(String.raw`:(?:\{(?:\d{1,5},){0,20})?0{0,9}(${office.ports.join('|')})(?![\d@])`, 'g');
   for (const { index, 0: named, 1: port } of text.matchAll(portNamed)) {
     const host = hostBefore(text, index);
     if (host && isOfficeHost(host, office)) return officeHit(`${host}:${port}`, text, index + named.length);
@@ -152,15 +158,29 @@ const USES = new RegExp(
 /** More than any real line uses, so a crafted one can't grow without end. */
 const USES_MAX = 2000;
 
-/** PowerShell's names have no case. The exact one goes first: bash's have. No name starts with a `$`. */
-const anyCase = (name: string) => `$${name.toLowerCase()}`;
+/** A value a text gives a variable, and where. spelling: its name as bash has it; null for PowerShell, whose names have no case. */
+interface Given {
+  from: number;
+  value: string;
+  spelling: string | null;
+  /** In a branch of the line that may not run. */
+  maybe?: boolean;
+}
 
-/** The values a text gives each variable, with where in the text it does, in that order. */
-type Values = Map<string, { from: number; value: string }[]>;
+/** By the name in small letters, in the text's order. */
+type Values = Map<string, Given[]>;
+
+const isFor = (name: string) => ({ spelling }: Given) => spelling === null || spelling === name;
+
+/** at: where a use stands in the text that set the values. sure: as if no branch had run. */
+interface Place {
+  at?: number;
+  sure?: boolean;
+}
 
 /** The value at a place: the last one given before it, else the last of all (a function that stands before the setting). */
-function valueAt(values: Values, name: string, place: number): string | undefined {
-  const given = values.get(name) ?? values.get(anyCase(name)) ?? [];
+function valueAt(values: Values, name: string, { at: place = Infinity, sure = false }: Place): string | undefined {
+  const given = values.get(name.toLowerCase()) ?? [];
   let low = 0; // how many are given before the place, found by halving: a text can set one name thousands of times
   let high = given.length;
   while (low < high) {
@@ -168,24 +188,28 @@ function valueAt(values: Values, name: string, place: number): string | undefine
     if (given[middle].from < place) low = middle + 1;
     else high = middle;
   }
-  return (given[low - 1] ?? given.at(-1))?.value;
+  const isNamed = isFor(name);
+  const own = (each: Given) => isNamed(each) && !(sure && each.maybe);
+  for (let index = low - 1; index >= 0; index -= 1) if (own(given[index])) return given[index].value;
+  return (given.findLast(own) ?? given[low - 1] ?? given.at(-1))?.value;
 }
 
-/** place: where in the text that set the values this one stands; without it, it is that text. */
-function fill(text: string, values: Values, place?: number): string {
+/** Without a place, it is the text that set the values. */
+function fill(text: string, values: Values, { at, sure }: Place = {}): string {
   let left = USES_MAX;
   return text.replace(USES, (use: string, braced: string | undefined, fallback: string | undefined, nested: string | undefined, bare: string | undefined, python: string | undefined, cmd: string | undefined, offset: number) => {
     left -= 1;
     if (left < 0) return use;
-    return valueAt(values, braced ?? nested ?? bare ?? python ?? cmd ?? '', place ?? offset) ?? fallback ?? use;
+    return valueAt(values, braced ?? nested ?? bare ?? python ?? cmd ?? '', { at: at ?? offset, sure }) ?? fallback ?? use;
   });
 }
 
-/** Of a loop's list the item with the office's port or name in it, else the first. */
+/** Of a loop's list the item that is the office's address, else one with its port or name, else the first. */
 function loopItem(list: string, office: OfficeAddress): string {
   const items = list.match(/[^\s,'"`()[\]]+/g) ?? [''];
   const port = new RegExp(String.raw`(?<!\d)(?:${office.ports.join('|')})(?!\d)`);
-  return items.find((item) => office.ports.length > 0 && port.test(item)) ?? items.find((item) => isOfficeHost(item, office)) ?? items[0];
+  const looks = [(item: string) => officeIn(item, office) !== null, (item: string) => office.ports.length > 0 && port.test(item), (item: string) => isOfficeHost(item.replace(/^\w+:\/\//, ''), office)];
+  return looks.map((look) => items.find(look)).find(Boolean) ?? items[0];
 }
 
 /** What follows a bash value that holds for one command only: maybe more of them, and the command. */
@@ -200,21 +224,32 @@ function isForOneCommand(text: string, { index, 0: whole, 3: name }: RegExpExecA
   return whole.startsWith(`${name}=`) && ONE_COMMAND.test(text.slice(end, end + 1000));
 }
 
+/** What stands before a setting in a branch. (`&&` is mostly between steps that all run.) */
+const BRANCH = /(?:\b(?:then|else)|\|\|)\s{1,40}(?:export\s{1,9})?$/;
+
+/** What one match of SETS gives a variable; null for a bash value that is for one command only. */
+function settingOf(text: string, match: RegExpExecArray, values: Values, office: OfficeAddress): Given & { name: string } | null {
+  const { index: from, 0: whole, 1: item, 2: list, 3: variable, 4: assigned } = match;
+  const name = item ?? variable;
+  const spelling = whole.slice(0, whole.indexOf(name)).includes('$') ? null : name;
+  if (item) return { name, from, spelling, value: loopItem(fill(list, values, { at: from }), office) };
+  const isSet = values.get(name.toLowerCase())?.some(isFor(name));
+  if (isSet && isForOneCommand(text, match)) return null;
+  return { name, from, spelling, value: fill(assigned.replace(/^["'`]/, ''), values, { at: from }), maybe: BRANCH.test(text.slice(Math.max(0, from - 60), from)) };
+}
+
 /** What a text sets. SWARM_PORT and SWARM_CLIENT_PORT are the office's until then: sessions inherit them. */
 function valuesOf(text: string, office: OfficeAddress): Values {
-  const values: Values = new Map();
-  const set = (name: string, value: string, from: number) => {
-    for (const key of [name, anyCase(name)]) {
-      const given = values.get(key) ?? [];
-      given.push({ from, value: value.slice(0, 300) });
-      values.set(key, given);
-    }
-  };
-  if (office.ports.length) for (const name of ['SWARM_PORT', 'SWARM_CLIENT_PORT']) set(name, String(office.ports[0]), -1);
+  const port = String(office.ports[0] ?? '');
+  const inherited = port ? ['swarm_port', 'swarm_client_port'] : [];
+  const values: Values = new Map(inherited.map((name) => [name, [{ from: -1, value: port, spelling: null }]]));
   for (const match of text.matchAll(SETS)) {
-    const { index, 1: item, 2: list, 3: name, 4: value } = match;
-    if (item) set(item, loopItem(fill(list, values, index), office), index);
-    else if (!values.has(name) || !isForOneCommand(text, match)) set(name, fill(value.replace(/^["'`]/, ''), values, index), index);
+    const setting = settingOf(text, match, values, office);
+    if (!setting) continue;
+    const { name, value, ...rest } = setting;
+    const given = values.get(name.toLowerCase()) ?? [];
+    given.push({ ...rest, value: value.slice(0, 300) });
+    values.set(name.toLowerCase(), given);
   }
   return values;
 }
@@ -240,6 +275,23 @@ const WHOLE_ADDRESS = /^(?:http|ws)s?:\/\//i;
 const PAGE_FETCH = /^fetch\s*\(\s*\\?["'`]\/(?!\/)/i;
 /** `'localhost', 4317` and `host: 'localhost', port: 4317`. */
 const PORT_ARGUMENT = /["']\s*,\s*(?:["']?port["']?\s*[:=]\s*)?(?=\d)/gi;
+const PORT_PROPERTY = /\bport["']?\s{0,9}[:=]\s{0,9}["']?(\d{1,5})\b/gi;
+const HOST_PROPERTY = /\bhost(?:name)?["']?\s{0,9}[:=]\s{0,9}["'`]([^"'`\s]{1,255})["'`]/i;
+/** The options of a request without a host go to localhost. */
+const REQUEST_OPTIONS = /\b(?:get|request|connect|createConnection)\s{0,9}\(\s{0,9}\{[^{}]*$/;
+const HEADERS = /\bheaders["']?\s{0,9}:\s{0,9}\{[^{}]{0,1000}\}/gi;
+
+/** The addresses that code gives as a port and a host of the same object or call, in any order (`{ port: 4317, path: '/x', hostname: 'localhost' }`). */
+function addressesInParts(code: string): string {
+  const flat = code.replace(HEADERS, '');
+  return [...flat.matchAll(PORT_PROPERTY)].map(({ index, 0: property, 1: port }) => {
+    const end = index + property.length;
+    const near = flat.slice(Math.max(0, index - 300), index);
+    const others = `${near.split(/[{}()]/).at(-1)} ${flat.slice(end, end + 300).split(/[{}()]/, 1)[0]}`;
+    const host = HOST_PROPERTY.exec(others)?.[1] ?? (REQUEST_OPTIONS.test(near) && !/\bhost/i.test(others) ? 'localhost' : null);
+    return host ? `${host}:${port}` : '';
+  }).join(' ');
+}
 
 /**
  * The office's address in code that also makes a request. An edit of a file that names it makes none, and code whose
@@ -255,10 +307,10 @@ export function officeInCode(code: string, office: OfficeAddress): OfficeHit | n
   const goesElsewhere = ({ index, 0: call }: RegExpExecArray) => {
     if (PAGE_FETCH.test(filled.slice(index, index + 40))) return true;
     const [, address, name = ''] = GIVEN.exec(filled.slice(index + call.length, index + call.length + 330)) ?? [];
-    const asked = address ?? (officeNames.has(name) ? '' : valueAt(values, name, code.length) ?? '');
+    const asked = address ?? (officeNames.has(name) ? '' : valueAt(values, name, {}) ?? '');
     return WHOLE_ADDRESS.test(asked) && !officeOpened(asked, office);
   };
-  return calls.every(goesElsewhere) ? null : officeIn(filled.replace(PORT_ARGUMENT, ':'), office);
+  return calls.every(goesElsewhere) ? null : officeIn(`${filled.replace(PORT_ARGUMENT, ':')} ${addressesInParts(filled)}`, office);
 }
 
 // ---------- the programs of a shell line ----------
@@ -331,17 +383,24 @@ const CURL_TEXT_VALUE = /^-[afgijklnpqsvBGIJLMNORSZ#0-6]{0,8}[HdFeAbwu]./;
 /** HTTPie's `Header:value`, `field=value`, `field:=json` and `file@path`. */
 const HTTPIE_ITEM = /^[\w-]+(?:=|@|:(?!\d|\/\/))/;
 
-function addressWords(program: string, words: string[]): string[] {
-  if (HTTPIE.has(program)) return words.filter((word) => !HTTPIE_ITEM.test(word)).map((word) => word.replace(/^:(?=\d)/, 'localhost:')); // `http :5000/x`
-  const curl = program === 'curl';
-  const takesText = (word: string) => TEXT_OPTION.test(word) || (curl && CURL_TEXT.test(word));
-  const holdsText = (word: string) => takesText(word.split('=', 1)[0]) || (curl && CURL_TEXT_VALUE.test(word));
+/** The words of a web client that are no text to send. */
+function withoutTexts(program: string, words: string[]): string[] {
+  const options = program === 'curl' ? [TEXT_OPTION, CURL_TEXT] : [TEXT_OPTION];
+  const takesText = (word: string) => options.some((option) => option.test(word));
+  const holdsText = (word: string) => takesText(word.split('=', 1)[0]) || (program === 'curl' && CURL_TEXT_VALUE.test(word));
   const addresses: string[] = [];
   for (let index = 0; index < words.length; index += 1) {
     if (takesText(words[index])) index += 1; // its text is the next word, whatever that looks like
     else if (!holdsText(words[index])) addresses.push(words[index]);
   }
   return addresses;
+}
+
+/** The words of a command that are addresses to ask or open; null when it is no web client. `gh api` takes a whole address too. */
+function addressWords(program: string, words: string[]): string[] | null {
+  if (program === 'gh') return words.includes('api') ? words.filter((word) => WHOLE_ADDRESS.test(word)) : null;
+  if (HTTPIE.has(program)) return words.filter((word) => !HTTPIE_ITEM.test(word)).map((word) => word.replace(/^:(?=\d)/, 'localhost:')); // `http :5000/x`
+  return WEB_CLIENTS.has(program) ? withoutTexts(program, words) : null;
 }
 
 // ---------- a shell line ----------
@@ -391,30 +450,47 @@ function placesOf(line: string, argv: readonly string[]): number[] {
   return own.length && places.length < PLACES_MAX ? own : [...places, line.length];
 }
 
-/** A word that xargs puts its input in, which stands elsewhere in the line. */
-const isInput = (word: string) => word === '' || word.includes('{}');
+/** The words that xargs puts its input in, whatever its marker is (`-I%`): computed, and no variable, substitution or pattern of file names. */
+const inputWords = ({ argv, dynamic }: ShellCommand) => new Set(argv.filter((word, index) => dynamic[index] && !/[$`?*[~]/.test(word)));
 
 const mentionsOffice = (text: string, office: OfficeAddress) => office.ports.some((port) => text.includes(String(port))) || officeIn(text, office) !== null;
 
-/** What of a shell line calls the office. All that isn't a web client or an interpreter passes: git, grep, docker, an unknown program. */
+/** What an interpreter's argument calls: code, or an address for its script. */
+const argumentCall = (word: string, office: OfficeAddress) => (CODE_WORD.test(word) ? officeInCode : officeOpened)(word, office);
+
+/** A line for its commands: what stands anywhere in it, and what the code calls that an interpreter reads as its input. */
+interface WholeLine {
+  office: OfficeAddress;
+  named(): OfficeHit | null;
+  inputCall(): OfficeHit | null;
+}
+
+/** What one command calls. All that isn't a web client or an interpreter passes: git, grep, docker, an unknown program. */
+function commandCall(argv: string[], inputs: ReadonlySet<string>, { office, named, inputCall }: WholeLine): OfficeHit | null {
+  const isInput = (word: string) => inputs.has(word) || word.includes('{}'); // it stands elsewhere in the line
+  const [first = '', ...words] = fromProgram(argv);
+  const program = programName(first);
+  const asked = addressWords(program, words);
+  if (asked) return firstHit(asked, (word) => officeOpened(word, office) ?? (isInput(word) ? named() : null));
+  if (!INTERPRETER.test(program)) return null;
+  return (readsInput(words) ? inputCall() : null) ?? firstHit(words, (word) => argumentCall(word, office));
+}
+
+function once<Result>(make: () => Result): () => Result {
+  let made: { result: Result } | undefined;
+  return () => (made ??= { result: make() }).result;
+}
+
+/** What of a shell line calls the office. */
 export function officeCalls(line: string, office: OfficeAddress): OfficeCalls {
   const values = valuesOf(line, office);
   const filled = fill(line, values);
-  if (!mentionsOffice(filled, office)) return NO_CALLS;
-  let input: OfficeHit | null | undefined; // of the whole line, so it is read once
-  const fromInput = () => {
-    if (input === undefined) input = officeInCode(inputCode(filled), office);
-    return input;
-  };
-  const callOf = (argv: string[]) => {
-    const [first = '', ...words] = fromProgram(argv);
-    const program = programName(first);
-    if (WEB_CLIENTS.has(program)) return firstHit(addressWords(program, words), (word) => (isInput(word) ? officeIn(filled, office) : officeOpened(word, office)));
-    if (!INTERPRETER.test(program)) return null;
-    return (readsInput(words) ? fromInput() : null) ?? firstHit(words, (word) => (CODE_WORD.test(word) ? officeInCode : officeOpened)(word, office));
-  };
+  const branches = [...values.values()].some((given) => given.some(({ maybe }) => maybe));
+  if (!mentionsOffice(branches ? `${filled}\n${fill(line, values, { sure: true })}` : filled, office)) return NO_CALLS;
+  const readings = (at: number): Place[] => (branches ? [{ at }, { at, sure: true }] : [{ at }]);
+  const whole: WholeLine = { office, named: once(() => officeIn(filled, office)), inputCall: once(() => officeInCode(inputCode(filled), office)) };
   return {
-    command: ({ argv }) => firstHit(placesOf(line, argv), (place) => callOf(argv.map((word) => fill(word, values, place)))),
-    unreadable: () => unreadableCall(filled, office) ?? unreadableCall(fill(line, values, line.length), office), // a function runs with the values set after it too
+    command: (command) => firstHit(placesOf(line, command.argv).flatMap(readings), (place) => commandCall(command.argv.map((word) => fill(word, values, place)), inputWords(command), whole)),
+    unreadable: () => firstHit([{}, { at: line.length }, { sure: true }], (place) => unreadableCall(fill(line, values, place), office)), // a function runs with the values set after it too
   };
 }

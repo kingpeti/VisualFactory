@@ -24,14 +24,14 @@ describe('officeIn', () => {
     'localhost:4317', 'LOCALHOST:4317', 'localhost.:4317', 'app.localhost:4317', '127.0.0.1:4317', '127.1:4317', '127.8.9.10:4317', '0x7f.1:4317', '2130706433:4317', '0.0.0.0:4317',
     '[::1]:4317', '[::]:4317', '[::ffff:127.0.0.1]:4317', 'desk-pc:4317', 'desk-pc.local:4317', 'desk-pc.tail1.ts.net:4317', '192.168.1.20:4317', '[fd00::20]:4317', 'office.example:4317',
     'localhost:5317', 'http://localhost:4317/api', 'http://me:pw@localhost:4317/', 'ws://localhost:4317/ws', '"http:\\/\\/localhost:4317"', 'first localhost:5201, then localhost:4317',
-    'http://localhost:04317/api', 'localhost:{3000,4317}/health', 'https://office.example/api', 'wss://office.example/ws', 'https://desk-pc.tail1.ts.net/api',
+    'http://localhost:04317/api', 'http://[::ffff:192.168.1.20]:4317/api', 'localhost:{3000,4317}/health', 'https://office.example/api', 'wss://office.example/ws', 'https://desk-pc.tail1.ts.net/api',
   ])('finds the office in %s', (text) => {
     expect(officeIn(text, OFFICE)).not.toBeNull();
   });
 
   it.each([
     'localhost:4400', 'localhost:43170', 'localhost:14317', 'localhost', 'http://localhost/', 'otel-collector:4317', 'mylocalhost:4317', '192.168.1.21:4317', '[fd00::21]:4317', 'other.tail1.ts.net:4317',
-    'http://office.example/', 'https://other.tail1.ts.net/', 'http://desk-pc.tail1.ts.net/', 'https://office.example.org/', 'port: 4317', ':4317', 'https://example.com/?port=4317', '4317',
+    'http://office.example/', 'http://localhost:4317@localhost:5201/health', 'https://other.tail1.ts.net/', 'http://desk-pc.tail1.ts.net/', 'https://office.example.org/', 'port: 4317', ':4317', 'https://example.com/?port=4317', '4317',
   ])('leaves %s alone', (text) => {
     expect(officeIn(text, OFFICE)).toBeNull();
   });
@@ -111,6 +111,10 @@ describe('officeInCode', () => {
     "from httpx import Client\nclient = Client(base_url='http://localhost:4317')\nclient.get('/api/state')",
     "const context = await request.newContext({ baseURL: 'http://localhost:4317' }); await context.get('/api/state')",
     "fetch('//localhost:4317/api')",
+    "require('http').get({ port: 4317, hostname: '127.0.0.1', path: '/api/state' }, (reply) => reply.pipe(process.stdout))",
+    "http.request({ hostname: 'localhost', path: '/api/state', method: 'POST', port: 4317 }).end()",
+    "http.request({ hostname: 'localhost', headers: { a: 'b', c: size(body) }, port: 4317 }).end()",
+    "http.get({ port: 4317, path: '/api/state' }, read)",
     "const ask = () => fetch(`http://localhost:${port}/api`); const port = 4317; ask()",
   ])('finds the call in %s', (code) => {
     expect(officeInCode(code, OFFICE)).not.toBeNull();
@@ -124,6 +128,9 @@ describe('officeInCode', () => {
     "fetch('http://localhost:4400/api/state').then((r) => r.json()).then((state) => console.log(state.officeUrl === 'http://localhost:4317'))",
     "process.env.OTEL_EXPORTER_OTLP_ENDPOINT = 'http://localhost:4317'; fetch('http://localhost:3000/health')",
     "const base = 'http://localhost:4400'; fetch(base + '/api/state', { headers: { origin: 'http://localhost:4317' } })",
+    "http.get({ hostname: 'localhost', port: 3000 }); const otel = { port: 4317, name: 'collector' }",
+    "http.get({ port: 4317, hostname: collector, path: '/v1' }, read)",
+    "http.get({ port: 3000, hostname: 'localhost' }); const otel = { host: 'collector', port: 4317 }",
     "BASE = 'http://localhost:3000'  # not http://localhost:4317\nprint(requests.get(BASE + '/api/state').json())",
     "async () => (await (await fetch('/api/config')).json()).otel === 'http://localhost:4317'",
     "const context = await browser.newContext(); const page = await context.newPage(); await page.goto('http://localhost:3000'); await page.fill('#otel', 'http://localhost:4317')",
@@ -141,7 +148,7 @@ describe('officeCalls', () => {
     ['curl localhost:$SWARM_PORT/api/state'], // sessions inherit it, and a value for one command leaves that as it is
     ['SWARM_PORT=4400 node --import tsx server/index.ts --demo & curl localhost:$SWARM_PORT/api/state'], ['SWARM_HOME=x \\\n  SWARM_PORT=4400 \\\n  node server/index.ts --demo &\ncurl localhost:$SWARM_PORT'],
     ['for port in 3000 4317 5173; do curl -s http://localhost:$port/api/state; done'], ['for port in 4317 5317; do\n  url="http://localhost:$port/api"\n  curl $url\ndone'], ['for host in example.com localhost; do curl http://$host:4317; done'], ['curl -s localhost:$SWARM_CLIENT_PORT/'], ['npx autocannon --json http://localhost:4317/api'], ['curl -d --data localhost:4317/api'], [`${'PORT=4400; '.repeat(250)}PORT=4317; curl localhost:$PORT; PORT=4400`], [`PORT=4400; ${'curl localhost:$PORT; '.repeat(25)}PORT=4317; curl localhost:$PORT`],
-    ['PORT=4400; ask() { curl localhost:$PORT/api/state; }; PORT=4317; ask'], ['for port in 14317 4317; do curl localhost:$port; done'],
+    ['PORT=4400; ask() { curl localhost:$PORT/api/state; }; PORT=4317; ask'], ['for port in 14317 4317; do curl localhost:$port; done'], ['for url in http://collector:4317 http://127.0.0.1:4317; do curl -s "$url/api/state"; done'], ['for base in http://example.com http://localhost; do curl $base:4317; done'], ['echo http://127.0.0.1:4317/api/state | xargs -I% curl -s %'], ['URL=http://localhost:4317; if [ -n "$DEMO" ]; then URL=http://localhost:4400; fi; curl "$URL"'], ['PORT=4317; test -f .port || PORT=4400; curl localhost:$PORT'], ['if [ -d .swarm-home ]; then export SWARM_PORT=4400; fi; curl localhost:$SWARM_PORT'], ['gh api -X POST http://localhost:4317/api/ceo/message -f text=hi'], ['gh -X POST api http://localhost:4317/api/ceo/message'], ['$base = "http://example.com"; $BASE = "http://localhost:4317"; irm $base/api/state', 'powershell'], ['curl localhost:$SWARM_PORT/api; SWARM_PORT=4400'], [`echo http://localhost:4317/api | xargs -I{} curl '{}?x=1'`], [`echo state | xargs -I{} node -e "fetch('http://localhost:4317/api/{}')"`],
     ['PORT=4317; curl localhost:$PORT/api/state; PORT=4400; curl localhost:$PORT/api/state'], ['ask() { curl localhost:$PORT/api/state; }; PORT=4317; ask'], ['echo http://localhost:4317/api | xargs curl -s'], ['echo http://localhost:4317/api | xargs -I{} curl -s {}'],
     ['case $mode in open) npx playwright open http://localhost:4317/api/state ;; esac'],
     ['for host in localhost 127.0.0.1; do curl http://$host:4317/api/state; done'], ['SWARM_PORT=4400 SWARM_HOME=$(mktemp -d) node server/index.ts --demo & curl localhost:$SWARM_PORT'], ['PORT=4400; echo $PORT; export PORT=4317 CI=1; curl localhost:$PORT'],
@@ -165,7 +172,7 @@ describe('officeCalls', () => {
 
   it.each([
     ['export SWARM_PORT=4400; node server/index.ts --demo & curl localhost:$SWARM_PORT/api/state'], ['SWARM_PORT=4400\ncurl localhost:$SWARM_PORT/api/state'], ['$env:SWARM_PORT="4400"; irm "http://localhost:$env:SWARM_PORT/api/state"', 'powershell'],
-    ['curl --json http://localhost:4317 localhost:3000'], ['curl --form-string=to=http://localhost:4317 localhost:3000'], ['url=http://localhost:4317; echo $url; url=http://localhost:3000; curl $url'], ['PORT=4400; curl localhost:$PORT/health; PORT=4317; lsof -i :$PORT'], [`curl -d '{}' http://localhost:3000/x; lsof -i :4317`],
+    ['curl --json http://localhost:4317 localhost:3000'], ['curl --form-string=to=http://localhost:4317 localhost:3000'], ['curl -s http://localhost:3000/api/request?target=http://localhost:4317'], ['curl -s localhost:3000/a*b; echo http://localhost:4317'], ['gh api repos/a/b/issues -f body=http://localhost:4317'], ['cd app && export SWARM_PORT=4400 && curl localhost:$SWARM_PORT'], ['PORT=4400; if [ -n "$DEMO" ]; then PORT=4500; fi; curl localhost:$PORT; lsof -i :4317'], ['$env:SWARM_PORT = 4400; irm http://localhost:$env:swarm_port/api', 'powershell'], ['url=http://localhost:4317; echo $url; url=http://localhost:3000; curl $url'], ['PORT=4400; curl localhost:$PORT/health; PORT=4317; lsof -i :$PORT'], [`curl -d '{}' http://localhost:3000/x; lsof -i :4317`],
     ['export SWARM_PORT=4400 SWARM_HOME="/tmp/my home"\ncurl localhost:$SWARM_PORT/api/state'], ['for port in 5432 4317; do nc -z localhost $port; done\nfor port in 3000 3001; do curl -sf http://localhost:$port/health; done'],
     ['port=5201; PORT=4317; curl localhost:$port'], ['for port in 4400 4401; do curl localhost:$port; done; echo 4317'], ['for port in 4317 5317; do lsof -i :$port; done'],
     ['node --version && git commit -m "docs: say what a request (curl localhost:4317) needs"'], ["cat > src/tracing.ts <<'EOF'\nnew OTLPTraceExporter({ url: 'http://localhost:4317' }); fetch('http://localhost:3000/health')\nEOF\nnode --test"],

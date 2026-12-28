@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { HookCallback } from '@anthropic-ai/claude-agent-sdk';
-import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { CLAUDE_ALLOW, CLAUDE_CEO_DENIED_TOOLS, claudeAddDirs, claudeCanUseTool, claudeDenyRules, claudeHooks, claudeRuleSettings, claudeSdkOptions, claudeToolCalls, codexAgentArgs, codexCeoArgs, codexRulesLine, opencodeCeoPermissions, codexToolCalls, noDecisionAnswer, OPENCODE_HELPER, opencodePermissions, openCodeRulesLine, openCodeToolCalls, sessionRulesOf, staticShellDenials, toolGuard } from './cliRules.ts';
 import { NO_OFFICE, setOfficeAddress } from './officeAddress.ts';
 import { checkToolCalls, officeRulesSchema, sessionRules, type OfficeRules, type RulesKind, type ToolCall } from './officeRules.ts';
@@ -18,6 +18,9 @@ const rulesOf = (kind: RulesKind, overrides: Partial<OfficeRules> = {}): OfficeR
 });
 
 const preToolUse = (tool_name: string, tool_input: object) => ({ hook_event_name: 'PreToolUse', tool_name, tool_input });
+
+beforeEach(() => setOfficeAddress(() => SAMPLE_OFFICE));
+afterEach(() => setOfficeAddress(() => NO_OFFICE));
 
 describe('claudeToolCalls', () => {
   it.each([
@@ -410,7 +413,7 @@ describe("Codex's tool calls", () => {
 
   it('get the verdicts of the sample lines', () => {
     for (const { command, shell, kind, allow, rule } of OFFICE_RULE_SAMPLES) {
-      const { denied } = toolGuard('codex', rulesOf(kind), preToolUse('Bash', { command }), shell === 'powershell' ? 'win32' : 'linux', SAMPLE_OFFICE);
+      const { denied } = toolGuard('codex', rulesOf(kind), preToolUse('Bash', { command }), shell === 'powershell' ? 'win32' : 'linux');
       expect(denied === null, `${kind}: ${command}`).toBe(allow);
       if (denied) expect(denied.rule, `${kind}: ${command}`).toBe(rule);
     }
@@ -460,7 +463,7 @@ describe("OpenCode's tool calls", () => {
   const here = { cwd: '/work/app' };
   /** `more`: what else the call says. */
   const denied = (kind: RulesKind, tool: string, input: object, { platform = 'linux', rules = {}, ...more }: { platform?: NodeJS.Platform; rules?: Partial<OfficeRules>; [more: string]: unknown } = {}) =>
-    toolGuard('opencode', rulesOf(kind, rules), { ...preToolUse(tool, input), cwd: '/work/app', ...more }, platform, SAMPLE_OFFICE).denied;
+    toolGuard('opencode', rulesOf(kind, rules), { ...preToolUse(tool, input), cwd: '/work/app', ...more }, platform).denied;
 
   it('are read as commands, files, server tools and the rest', () => {
     const calls = (tool: string, input: Record<string, unknown>, more = {}) => openCodeToolCalls(tool, input, { ...here, ...more }, 'linux');
@@ -565,13 +568,12 @@ describe("OpenCode's tool calls", () => {
 
 it("Claude Code's lines get the verdicts of the sample lines", () => {
   for (const { command, shell, kind, allow, rule } of OFFICE_RULE_SAMPLES) {
-    const { denied } = toolGuard('claude', rulesOf(kind), preToolUse(shell === 'powershell' ? 'PowerShell' : 'Bash', { command }), 'linux', SAMPLE_OFFICE);
+    const { denied } = toolGuard('claude', rulesOf(kind), preToolUse(shell === 'powershell' ? 'PowerShell' : 'Bash', { command }), 'linux');
     expect([denied === null, denied?.rule], `${kind}: ${command}`).toEqual([allow, rule]);
   }
 });
 
 describe("the office's own address", () => {
-  afterEach(() => setOfficeAddress(() => NO_OFFICE));
   const office = 'http://localhost:4317/api/state';
   /** Each CLI's names for the same step. */
   const TOOLS = {
@@ -583,7 +585,7 @@ describe("the office's own address", () => {
   it.each(Object.keys(TOOLS) as (keyof typeof TOOLS)[])('is no address to fetch or open for %s, whoever asks', (cli) => {
     const { fetch, browser } = TOOLS[cli];
     for (const kind of ['builder', 'tester', 'read-only', 'ceo'] as const) {
-      const denied = (tool: string, input: object, more = {}) => toolGuard(cli, rulesOf(kind), { ...preToolUse(tool, input), ...more }, 'linux', SAMPLE_OFFICE).denied;
+      const denied = (tool: string, input: object, more = {}) => toolGuard(cli, rulesOf(kind), { ...preToolUse(tool, input), ...more }, 'linux').denied;
       const inBrowser = (tool: string, input: object) => denied(browser(tool).tool, input, browser(tool).more);
       expect(denied(fetch, { url: office, prompt: 'What does it say?' }), kind).toMatchObject({ rule: 'office' });
       expect(inBrowser('browser_navigate', { url: office })).toMatchObject({ rule: 'office' });
@@ -599,7 +601,7 @@ describe("the office's own address", () => {
   });
 
   it("is no address for a shell line that a server's tool runs either, and that keeps every other rule too", () => {
-    const ruleOf = (input: object, cli: 'claude' | 'codex' | 'opencode' = 'claude') => toolGuard(cli, rulesOf('builder'), cli === 'opencode' ? { ...preToolUse('box_run', input), mcp: { server: 'box', tool: 'run' } } : preToolUse('mcp__box__run', input), 'linux', SAMPLE_OFFICE).denied?.rule;
+    const ruleOf = (input: object, cli: 'claude' | 'codex' | 'opencode' = 'claude') => toolGuard(cli, rulesOf('builder'), cli === 'opencode' ? { ...preToolUse('box_run', input), mcp: { server: 'box', tool: 'run' } } : preToolUse('mcp__box__run', input), 'linux').denied?.rule;
     for (const cli of ['claude', 'codex', 'opencode'] as const) {
       expect(ruleOf({ language: 'shell', code: `BASE=${office}; curl $BASE` }, cli)).toBe('office');
       expect(ruleOf({ language: 'PowerShell', code: `$u = '${office}'; irm $u` }, cli)).toBe('office');
@@ -619,13 +621,13 @@ describe("the office's own address", () => {
   });
 
   it("is no address for Claude in Chrome's scripts, whose code comes as text", () => {
-    const denied = (tool: string, input: object) => toolGuard('claude', rulesOf('tester'), preToolUse(`mcp__claude-in-chrome__${tool}`, input), 'linux', SAMPLE_OFFICE).denied;
+    const denied = (tool: string, input: object) => toolGuard('claude', rulesOf('tester'), preToolUse(`mcp__claude-in-chrome__${tool}`, input), 'linux').denied;
     expect(denied('javascript_tool', { action: 'javascript_exec', text: `fetch('${office}')`, tabId: 1 })).toMatchObject({ rule: 'office' });
     expect(denied('computer', { action: 'type', text: `fetch('${office}')`, tabId: 1 })).toBeNull();
   });
 
   it('may stand in an issue, a file or a prompt', () => {
-    const allowed = (tool: string, input: object) => expect(toolGuard('claude', rulesOf('builder'), preToolUse(tool, input), 'linux', SAMPLE_OFFICE).denied, tool).toBeNull();
+    const allowed = (tool: string, input: object) => expect(toolGuard('claude', rulesOf('builder'), preToolUse(tool, input), 'linux').denied, tool).toBeNull();
     allowed('mcp__github__create_issue', { title: 'Docs', body: `Open ${office}` });
     allowed('Write', { file_path: '/work/app/README.md', content: `curl ${office}` });
     allowed('Edit', { file_path: '/work/app/a.ts', old_string: `fetch('${office}')`, new_string: "fetch('/api/state')" });
@@ -634,6 +636,7 @@ describe("the office's own address", () => {
 
   it("is the one the office has at that moment, also for Claude Code's permission questions", async () => {
     const ask = (port: number) => toolGuard('codex', rulesOf('builder'), preToolUse('Bash', { command: `curl localhost:${port}/api/state` }), 'linux').denied?.rule;
+    setOfficeAddress(() => NO_OFFICE);
     expect([ask(4317), ask(4400)]).toEqual([undefined, undefined]);
     setOfficeAddress(() => SAMPLE_OFFICE);
     expect([ask(4317), ask(4400)]).toEqual(['office', undefined]);

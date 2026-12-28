@@ -375,7 +375,7 @@ describe('a Codex agent in a terminal', () => {
     const program = path.join(HOME_DIR, 'bin', 'codex-hook.cjs');
     keeper.kept = [];
     vi.resetModules();
-    const { reconnectClis: reconnect, writeHelpers } = await import('./cliRunner.ts');
+    const { reconnectClis: reconnect, setOfficeUrl, writeHelpers } = await import('./cliRunner.ts');
     const { NO_OFFICE, setOfficeAddress } = await import('./officeAddress.ts');
     setOfficeAddress(() => ({ ...NO_OFFICE, ports: [4391] })); // index.ts, before the office takes its kept CLIs back
     await reconnect(() => null);
@@ -384,8 +384,15 @@ describe('a Codex agent in a terminal', () => {
     writeHelpers();
     expect(written).not.toHaveBeenCalled();
     setOfficeAddress(() => ({ ...NO_OFFICE, ports: [50123] })); // SWARM_PORT=0, once it listens
-    writeHelpers();
+    setOfficeUrl('http://localhost:50123');
     expect(fs.readFileSync(program, 'utf8')).toBe(codexHookSource([50123]));
+    const warned = vi.spyOn(console, 'warn').mockReturnValue();
+    written.mockImplementationOnce(() => {
+      throw new Error('EBUSY');
+    });
+    setOfficeAddress(() => ({ ...NO_OFFICE, ports: [50124] }));
+    setOfficeUrl('http://localhost:50124'); // a failure doesn't stop the office
+    expect(warned).toHaveBeenCalledOnce();
   });
 
   it("is taken back when that program can't be written, which the office's log says", async () => {

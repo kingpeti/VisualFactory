@@ -779,7 +779,7 @@ describe("the office's own address", () => {
 });
 
 it('GitHub project boards are read, not changed, through an MCP server', () => {
-  for (const kind of ['builder', 'tester'] as const) {
+  for (const kind of ['builder', 'tester', 'read-only', 'ceo'] as const) {
     for (const tool of ['projects_write', 'update_project_item', 'add_project_item', 'delete_project_item', 'create_project']) expect(mcp(kind, 'github', tool), tool).toMatchObject({ rule: 'R6', reason: expect.stringContaining('project boards') });
     for (const tool of ['projects_get', 'projects_list', 'list_project_items', 'get_project']) expect(mcp(kind, 'github', tool), tool).toEqual({ allow: true });
   }
