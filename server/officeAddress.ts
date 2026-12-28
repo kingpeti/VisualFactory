@@ -105,7 +105,7 @@ function officeHit(host: string, text: string, end: number): OfficeHit {
 function officeByPort(text: string, office: OfficeAddress): OfficeHit | null {
   if (!office.ports.length) return null;
   // `:04317` is the same port, `:{3000,4317}` asks both, and what stands before an @ and a host is a user's name and password.
-  const portNamed = new RegExp(String.raw`:(?:\{(?:\d{1,5},){0,20})?0{0,9}(${office.ports.join('|')})(?!\d|[^\s"'\x60/\\?#;&|<>()]{0,100}@[\w.[-])`, 'g');
+  const portNamed = new RegExp(String.raw`:(?:\{(?:\d{1,5},){0,20})?0{0,9}(${office.ports.join('|')})(?!\d|[^\s"'\x60/\\?#;&|<>(),]{0,100}@[\w.[-])`, 'g');
   for (const { index, 0: named, 1: port } of text.matchAll(portNamed)) {
     const host = hostBefore(text, index);
     if (host && isOfficeHost(host, office)) return officeHit(`${host}:${port}`, text, index + named.length);
@@ -130,9 +130,12 @@ export const officeIn = (text: string, office: OfficeAddress): OfficeHit | null 
 /** The start of a whole address, up to its path. curl and browsers take more slashes, and backslashes, for `//`. */
 const AUTHORITY = /^\s*(?:view-source:)?(?:http|ws)s?:[\\/]*[^\\/]*/i;
 
-/** The same for an address to open: its path, query and hash only name others (`?redirect_uri=...`, a search for the port). */
+/** The user's name and password in a whole address: anything up to its last @. (In braces, curl takes a list of addresses.) */
+const USER = /^(\s*(?:view-source:)?(?:http|ws)s?:[\\/]*)[^\\/\s{}$]*@/i;
+
+/** The same for an address to open: its path, query and hash only name others (`?redirect_uri=...`, a search for the port), as may its password. */
 export function officeOpened(address: string, office: OfficeAddress): OfficeHit | null {
-  const [opened] = address.split(/[?#]/, 1);
+  const opened = address.split(/[?#]/, 1)[0].replace(USER, '$1');
   const authority = AUTHORITY.exec(opened)?.[0];
   return authority && !officeIn(authority, office) ? null : officeIn(opened, office);
 }
@@ -276,7 +279,8 @@ function valuesOf(text: string, settings: Setting[], office: OfficeAddress): Val
   return values;
 }
 
-const BRANCHES_MAX = 40;
+/** How many branches are read on their own: up to 40, and fewer past 10,000 characters, where each reading takes its time. */
+const branchesMax = (line: string) => Math.ceil(Math.min(40, 400_000 / line.length));
 
 /** What a line's variables have, for each way to read it: as if all its branches had run, as if none had, and as if only one had, with those around it. */
 function readingsOf(line: string, office: OfficeAddress): Values[] {
@@ -287,7 +291,7 @@ function readingsOf(line: string, office: OfficeAddress): Values[] {
     for (let branch = one; branch; branch = branch.parent) run.add(branch);
     return settings.filter(({ branch }) => run.has(branch));
   };
-  const ways = branches.length ? [settings, alone(undefined), ...branches.slice(0, BRANCHES_MAX).map(alone)] : [settings];
+  const ways = branches.length ? [settings, alone(undefined), ...branches.slice(0, branchesMax(line)).map(alone)] : [settings];
   return ways.map((way) => valuesOf(line, way, office));
 }
 
