@@ -101,6 +101,8 @@ function fakeApi(boxes: BoxInfo[], ok = true): BoxApi {
   } as unknown as BoxApi;
 }
 
+const idOf = (cloud: Cloud) => cloud.account()?.id;
+
 describe('Cloud', () => {
   const setup = async (boxes: BoxInfo[] = [], ok = true, home?: string) => {
     const dir = home ?? (await fs.mkdtemp(path.join(os.tmpdir(), 'cubefarm-cloud-')));
@@ -164,20 +166,20 @@ describe('Cloud', () => {
 
   it('tells accounts apart by an id that lasts as long as the key, also over a restart, and has none of it', async () => {
     const { cloud, dir } = await setup();
-    const restarted = async () => (await setup([], true, dir)).cloud.account()?.id;
+    const restarted = async () => idOf((await setup([], true, dir)).cloud);
     await cloud.setKey('good-key');
     const first = cloud.account();
     expect(first).toEqual({ id: expect.stringMatching(/^[0-9a-f]{12}$/), api: cloud.boxApi() });
     await cloud.setKey('good-key');
-    expect([cloud.account()?.id, await restarted()]).toEqual([first?.id, first?.id]);
+    expect([idOf(cloud), await restarted()]).toEqual([first?.id, first?.id]);
     await cloud.setKey('good-key-2');
-    expect(cloud.account()?.id).not.toBe(first?.id);
+    expect(idOf(cloud)).not.toBe(first?.id);
     await cloud.setKey('');
     expect(cloud.account()).toBeNull();
     await cloud.setKey('good-key');
     // Back on the first key: whatever the state says of that account is from before.
-    expect(cloud.account()?.id).not.toBe(first?.id);
-    expect(await restarted()).toBe(cloud.account()?.id);
+    expect(idOf(cloud)).not.toBe(first?.id);
+    expect(await restarted()).toBe(idOf(cloud));
   });
 
   it("counts the account's Boxes and finds this office's orphans", async () => {
