@@ -51,6 +51,17 @@ describe('followKeptCli', () => {
     expect(followKeptCli(fixing, { busy: false, resumeId: FIX_SESSION })).toBe(false);
     expect(followKeptCli(fixing, undefined)).toBe(false);
   });
+
+  it("follows, for an agent from an older copy of the state, only a CLI on an issue that is known to be in the copy's conversation", () => {
+    const building = { ...fixing, task: 'issue' as const };
+    expect(followKeptCli(building, { busy: true, resumeId: FIX_SESSION }, true)).toBe(true);
+    expect(followKeptCli(building, { busy: true, resumeId: null }, true)).toBe(false);
+    expect(followKeptCli(building, { busy: true, resumeId: QA_SESSION }, true)).toBe(false);
+    expect(followKeptCli({ ...building, sessionId: null }, { busy: true, resumeId: FIX_SESSION }, true)).toBe(false);
+    expect(followKeptCli({ ...building, sessionId: null }, { busy: true, resumeId: null }, true)).toBe(false);
+    expect(followKeptCli(building, { busy: false, resumeId: FIX_SESSION }, true)).toBe(false);
+    expect(followKeptCli(fixing, { busy: true, resumeId: FIX_SESSION }, true)).toBe(false); // QA looks at its PR again
+  });
 });
 
 describe('sentAgain', () => {

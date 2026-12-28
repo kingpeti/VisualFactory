@@ -25,6 +25,8 @@ export interface ReconcileAgent {
   cliAlive: boolean;
   /** Their session may be resumed (restartRecovery.ts resumesAfterRestart). */
   resumable: boolean;
+  /** The office started from an older copy of its state (stateFile.ts), so their task may be done, or another by now. */
+  recovered: boolean;
 }
 
 /**
@@ -33,18 +35,29 @@ export interface ReconcileAgent {
  */
 export type ReconcileStep = 'none' | 'clear' | 'reattach' | 'resume' | 'requeue' | 'keep';
 
+const atWork = (agent: ReconcileAgent) => ['preparing', 'working'].includes(agent.status);
+
+/** Open work named by an older copy of the state: only a CLI known to be on it goes on. A desk may hold a later task, and a message would resume the old one there. */
+const recoveredStep = (agent: ReconcileAgent): ReconcileStep => (atWork(agent) && agent.deskExists && agent.cliAlive ? 'reattach' : 'requeue');
+
+/** Done (waiting on QA) keeps its card: a fix sets up a desk of its own. A failed or stopped one whose desk is gone could only be picked up again from scratch. */
+const waitingStep = (agent: ReconcileAgent): ReconcileStep => (agent.deskExists || ['done', 'idle'].includes(agent.status) ? 'keep' : 'requeue');
+
+function workingStep(agent: ReconcileAgent): ReconcileStep {
+  if (!agent.deskExists) return 'requeue';
+  if (agent.cliAlive) return 'reattach';
+  return agent.resumable ? 'resume' : 'requeue';
+}
+
+/** Who gives up the task they have left after the closed work was cleared. In a recovery everyone does: clearing a merged PR leaves its tester alone. */
+export const givesUp = (step: ReconcileStep | undefined, recovered: boolean): boolean => step === 'requeue' || (recovered && step === 'clear');
+
 /** What becomes of one agent after a restart. Work GitHub couldn't be asked about counts as still open. */
-export function reconcileStep(a: ReconcileAgent): ReconcileStep {
-  if (a.role === 'ceo' || !a.task) return 'none';
-  if (a.work === 'closed' || a.work === 'merged') return 'clear';
-  if (a.status !== 'preparing' && a.status !== 'working') {
-    // Done (waiting on QA) keeps its card: a fix sets up a desk of its own. A failed or stopped one whose desk is gone
-    // could only be picked up again from scratch.
-    return a.deskExists || a.status === 'done' || a.status === 'idle' ? 'keep' : 'requeue';
-  }
-  if (!a.deskExists) return 'requeue';
-  if (a.cliAlive) return 'reattach';
-  return a.resumable ? 'resume' : 'requeue';
+export function reconcileStep(agent: ReconcileAgent): ReconcileStep {
+  if (agent.role === 'ceo' || !agent.task) return 'none';
+  if (['closed', 'merged'].includes(agent.work)) return 'clear';
+  if (agent.recovered) return recoveredStep(agent);
+  return atWork(agent) ? workingStep(agent) : waitingStep(agent);
 }
 
 /**

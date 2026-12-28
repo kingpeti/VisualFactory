@@ -149,8 +149,10 @@ export function upstashBoxes(apiKey: string): BoxApi {
     get: async (id) => {
       try {
         const b = await box(id);
-        const { status } = await b.getStatus();
-        return { id, name: '', labels: [], status: state(status) };
+        const status = state((await b.getStatus()).status);
+        if (status !== 'deleted') return { id, name: '', labels: [], status };
+        boxes.delete(id);
+        return null;
       } catch (err) {
         const e = cloudError(err, 'look up a Box');
         if (e.kind === 'gone') {

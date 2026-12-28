@@ -5,6 +5,7 @@
 // the one command that needs it. Without one for its CLI, a cloud agent's CLI uses its own login in their Box, which
 // the manager signs in once in the agent's terminal (Swarm's sign-in): the office never sees that login.
 
+import { createHash, randomUUID } from 'node:crypto';
 import { HttpError } from './httpError.ts';
 import { mergeSecrets, readSecrets } from './secrets.ts';
 import { CloudError, type BoxApi, type BoxInfo } from './box.ts';
@@ -17,6 +18,7 @@ export const ANTHROPIC_KEY_ENV = 'CUBEFARM_ANTHROPIC_KEY';
 
 export interface CloudSecrets {
   upstashBoxKey?: string;
+  upstashKeyUse?: string; // another one each time the key changes, in the same write
   cloudGithubToken?: string;
   anthropicApiKey?: string;
   openaiApiKey?: string;
@@ -135,6 +137,8 @@ export interface CloudDeps {
   office: () => string;
   /** The machines that have an agent (a Box of this office for any other machine is an orphan). */
   machines: () => Set<string>;
+  /** Another account is in use than before, or none. */
+  accountChanged: () => void;
   changed: (view: CloudView) => void;
   log: (line: string) => void;
 }
@@ -151,9 +155,18 @@ export class Cloud {
 
   async init() {
     const s = await readSecrets(this.deps.secretsFile);
-    for (const k of ['upstashBoxKey', 'cloudGithubToken', 'anthropicApiKey', 'openaiApiKey'] as const) if (typeof s[k] === 'string' && s[k]) this.secrets[k] = s[k] as string;
+    for (const k of ['upstashBoxKey', 'upstashKeyUse', 'cloudGithubToken', 'anthropicApiKey', 'openaiApiKey'] as const) if (typeof s[k] === 'string' && s[k]) this.secrets[k] = s[k] as string;
     if (this.secrets.upstashBoxKey) this.api = this.deps.boxes(this.secrets.upstashBoxKey);
     await this.refreshGh(true);
+  }
+
+  /**
+   * The account whose key is used now. `id` is another one after each change of the key, also back to an earlier one: nobody
+   * looked after the Boxes there meanwhile. It says nothing of the key, so it can be kept in the state.
+   */
+  account(): { id: string; api: BoxApi } | null {
+    const { upstashBoxKey: key, upstashKeyUse = '' } = this.secrets;
+    return this.api && key ? { id: createHash('sha256').update(key + upstashKeyUse).digest('hex').slice(0, 12), api: this.api } : null;
   }
 
   /** The Box API, or null while no key is saved. */
@@ -200,23 +213,30 @@ export class Cloud {
     return githubEnv(await this.input());
   }
 
+  /** The account behind a key, asked whether it lets the office in. */
+  private async open(key: string): Promise<BoxApi> {
+    if (key.length > 400 || /\s/.test(key)) throw new HttpError(400, "That doesn't look like an Upstash Box API key.");
+    const api = this.deps.boxes(key);
+    try {
+      await api.list();
+    } catch (err) {
+      const refused = err instanceof CloudError ? err : new CloudError((err as Error).message, 'other');
+      throw new HttpError(refused.kind === 'auth' ? 400 : 502, refused.message);
+    }
+    return api;
+  }
+
   /** PUT /api/cloud/key: '' disconnects; anything else must list the account's Boxes first. */
   async setKey(raw: string): Promise<CloudView> {
     const key = raw.trim();
-    if (key) {
-      if (key.length > 400 || /\s/.test(key)) throw new HttpError(400, "That doesn't look like an Upstash Box API key.");
-      const api = this.deps.boxes(key);
-      try {
-        await api.list();
-      } catch (err) {
-        const e = err instanceof CloudError ? err : new CloudError((err as Error).message, 'other');
-        throw new HttpError(e.kind === 'auth' ? 400 : 502, e.message);
-      }
-      this.api = api;
-    } else this.api = null;
+    const api = key ? await this.open(key) : null;
+    const changed = key !== (this.secrets.upstashBoxKey ?? '');
+    if (changed) this.api = api; // the same connection means the same account, all along
     this.secrets.upstashBoxKey = key || undefined;
+    if (changed) this.secrets.upstashKeyUse = key ? randomUUID() : undefined;
     this.keyError = null;
-    await mergeSecrets(this.deps.secretsFile, { upstashBoxKey: key || undefined });
+    if (changed) this.deps.accountChanged(); // it's in use from here on, whatever comes of the rest
+    await mergeSecrets(this.deps.secretsFile, { upstashBoxKey: key || undefined, upstashKeyUse: this.secrets.upstashKeyUse });
     await this.count();
     return this.emit();
   }
@@ -252,12 +272,12 @@ export class Cloud {
       return [];
     }
     try {
-      const all = await this.api.list();
+      const all = (await this.api.list()).filter((b) => b.status !== 'deleted');
       const office = this.deps.office();
       const machines = this.deps.machines();
       const ours = all.filter((b) => b.labels.includes(`cf:${office}`));
       this.boxes = {
-        total: all.filter((b) => b.status !== 'deleted').length,
+        total: all.length,
         running: ours.filter((b) => b.status === 'running' || b.status === 'idle' || b.status === 'creating').length,
         paused: ours.filter((b) => b.status === 'paused').length,
         orphans: ours.filter((b) => !machines.has(machineOfBox(b, office) ?? '')).length,
@@ -274,20 +294,28 @@ export class Cloud {
   }
 
   /** POST /api/cloud/orphans: delete this office's Boxes whose agent is gone. */
-  async deleteOrphans(): Promise<{ deleted: number }> {
-    if (!this.api) throw new HttpError(400, 'Save your Upstash Box API key first.');
-    const office = this.deps.office();
-    const machines = this.deps.machines();
-    const doomed = (await this.count()).filter((b) => b.labels.includes(`cf:${office}`) && !machines.has(machineOfBox(b, office) ?? ''));
+  async deleteOrphans(remove: (machine: string, boxId: string) => Promise<boolean>): Promise<{ deleted: number }> {
+    const { api } = this; // the key may be taken out meanwhile
+    if (!api) throw new HttpError(400, 'Save your Upstash Box API key first.');
     let deleted = 0;
-    for (const b of doomed) {
-      await this.api
-        .remove(b.id)
-        .then(() => deleted++)
-        .catch((err) => this.deps.log(`could not delete the orphan Box ${b.name}: ${(err as Error).message}`));
-    }
+    for (const box of await this.count()) if (await this.deleteOrphan(api, box, remove)) deleted++;
     await this.count().catch(() => undefined);
     return { deleted };
+  }
+
+  /** Whether it's an orphan is asked as its turn comes: saving the others takes a while, and its agent may be back by then. */
+  private async deleteOrphan(api: BoxApi, box: BoxInfo, remove: (machine: string, boxId: string) => Promise<boolean>): Promise<boolean> {
+    const office = this.deps.office();
+    const machine = machineOfBox(box, office);
+    if (!box.labels.includes(`cf:${office}`) || this.deps.machines().has(machine ?? '')) return false;
+    try {
+      if (machine) return await remove(machine, box.id);
+      await api.remove(box.id); // without a machine's label it has no desks of ours
+      return true;
+    } catch (err) {
+      this.deps.log(`could not delete the orphan Box ${box.name}: ${(err as Error).message}`);
+      return false;
+    }
   }
 
   private emit(): CloudView {

@@ -1,7 +1,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs/promises';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ANTHROPIC_KEY_ENV, boxLabels, boxName, Cloud, credentialViews, githubEnv, machineOfBox, redact, resolveCredentials, type CredentialInput } from './cloud.ts';
 import { CloudError, type BoxApi, type BoxInfo } from './box.ts';
 
@@ -101,32 +101,97 @@ function fakeApi(boxes: BoxInfo[], ok = true): BoxApi {
   } as unknown as BoxApi;
 }
 
+const idOf = (cloud: Cloud) => cloud.account()?.id;
+
 describe('Cloud', () => {
-  const setup = async (boxes: BoxInfo[] = [], ok = true) => {
-    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cubefarm-cloud-'));
+  const setup = async (boxes: BoxInfo[] = [], ok = true, home?: string) => {
+    const dir = home ?? (await fs.mkdtemp(path.join(os.tmpdir(), 'cubefarm-cloud-')));
     const views: unknown[] = [];
-    const cloud = new Cloud({
+    const live = new Set(['a1b2c3d4']); // agents' machines
+    const changes: (string | undefined)[] = [];
+    const cloud: Cloud = new Cloud({
       secretsFile: path.join(dir, 'secrets.json'),
       env: { CUBEFARM_CLAUDE_TOKEN: 'sk-ant-oat01-from-env' },
-      boxes: (key) => fakeApi(boxes, ok && key === 'good-key'),
+      boxes: (key) => fakeApi(boxes, ok && key.startsWith('good-key')),
       ghToken: async () => 'gho_login_token',
       office: () => 'k3f9qa',
-      machines: () => new Set(['a1b2c3d4']),
+      machines: () => new Set(live),
+      accountChanged: () => changes.push(cloud.account()?.id),
       changed: (v) => views.push(v),
       log: () => undefined,
     });
     await cloud.init();
-    return { cloud, dir, views };
+    return { cloud, dir, views, live, changes };
   };
+
+  it('keeps its connection while the key stays the same, and makes another one after a change there and back', async () => {
+    const { cloud } = await setup();
+    await cloud.setKey('good-key');
+    const first = cloud.boxApi();
+    await cloud.setKey('good-key');
+    expect(cloud.boxApi()).toBe(first);
+    await cloud.setKey('good-key-2');
+    const second = cloud.boxApi();
+    await cloud.setKey('good-key');
+    expect(new Set([first, second, cloud.boxApi(), null]).size).toBe(4);
+  });
+
+  it('says at once that another account is in use, also when its key cannot be written down', async () => {
+    const { cloud, dir, changes } = await setup();
+    await expect(cloud.setKey('bad-key')).rejects.toThrow();
+    await cloud.setKey('good-key');
+    await cloud.setKey('good-key');
+    const first = cloud.account()?.id;
+    expect(changes).toEqual([first]);
+    await fs.rm(path.join(dir, 'secrets.json'));
+    await fs.mkdir(path.join(dir, 'secrets.json')); // nothing can be renamed over a folder
+    await expect(cloud.setKey('good-key-2')).rejects.toThrow();
+    expect(changes).toEqual([first, cloud.account()?.id]);
+    expect(changes[1]).not.toBe(first);
+  });
+
+  it.each([
+    ['takes long', () => new Promise<never>(() => undefined)],
+    ['fails', () => Promise.reject(new Error('no count'))],
+  ])('says that another account is in use, there and back, when counting its Boxes %s', async (_what, count) => {
+    const { cloud, changes } = await setup();
+    await cloud.setKey('good-key');
+    const counted = vi.spyOn(cloud, 'count').mockImplementation(count);
+    for (const [times, key] of [[1, 'good-key-2'], [2, 'good-key']] as const) {
+      void cloud.setKey(key).catch(() => undefined);
+      await vi.waitFor(() => expect(counted).toHaveBeenCalledTimes(times));
+      expect(changes).toHaveLength(times + 1);
+    }
+    expect(new Set(changes).size).toBe(3);
+  });
 
   it('checks a key before saving it, and keeps it out of the view', async () => {
     const { cloud, dir } = await setup();
     await expect(cloud.setKey('bad-key')).rejects.toThrow(/turned the Box API key away/);
+    expect(cloud.account()).toBeNull();
     expect(cloud.boxApi()).toBeNull();
     const view = await cloud.setKey('good-key');
     expect(view.keySet).toBe(true);
     expect(JSON.stringify(view)).not.toContain('good-key');
-    expect(JSON.parse(await fs.readFile(path.join(dir, 'secrets.json'), 'utf8'))).toEqual({ upstashBoxKey: 'good-key' });
+    expect(JSON.parse(await fs.readFile(path.join(dir, 'secrets.json'), 'utf8'))).toEqual({ upstashBoxKey: 'good-key', upstashKeyUse: expect.any(String) });
+  });
+
+  it('tells accounts apart by an id that lasts as long as the key, also over a restart, and has none of it', async () => {
+    const { cloud, dir } = await setup();
+    const restarted = async () => idOf((await setup([], true, dir)).cloud);
+    await cloud.setKey('good-key');
+    const first = cloud.account();
+    expect(first).toEqual({ id: expect.stringMatching(/^[0-9a-f]{12}$/), api: cloud.boxApi() });
+    await cloud.setKey('good-key');
+    expect([idOf(cloud), await restarted()]).toEqual([first?.id, first?.id]);
+    await cloud.setKey('good-key-2');
+    expect(idOf(cloud)).not.toBe(first?.id);
+    await cloud.setKey('');
+    expect(cloud.account()).toBeNull();
+    await cloud.setKey('good-key');
+    // Back on the first key: whatever the state says of that account is from before.
+    expect(idOf(cloud)).not.toBe(first?.id);
+    expect(await restarted()).toBe(idOf(cloud));
   });
 
   it("counts the account's Boxes and finds this office's orphans", async () => {
@@ -135,12 +200,48 @@ describe('Cloud', () => {
       { id: '2', name: 'cubefarm-k3f9qa-deadbeef', labels: boxLabels('k3f9qa', 'deadbeef'), status: 'paused' },
       { id: '3', name: 'cf-other1-12345678', labels: boxLabels('other1', '12345678'), status: 'running' },
       { id: '4', name: 'someone-else', labels: [], status: 'idle' },
+      { id: '5', name: 'odd', labels: ['cf:k3f9qa'], status: 'deleted' },
     ];
     const { cloud } = await setup(boxes);
     await cloud.setKey('good-key');
     expect(cloud.view().boxes).toEqual({ total: 4, running: 1, paused: 1, orphans: 1 });
-    expect(await cloud.deleteOrphans()).toEqual({ deleted: 1 });
-    expect(boxes.map((b) => b.id)).toEqual(['1', '3', '4']);
+    // Through whoever saves their work first; one whose work can't be saved stays.
+    const asked: string[] = [];
+    const remove = (gone: boolean) => async (machine: string, boxId: string) => {
+      asked.push(`${machine} ${boxId}`);
+      if (gone) boxes.splice(boxes.findIndex((box) => box.id === '2'), 1);
+      return gone;
+    };
+    expect(await cloud.deleteOrphans(remove(false))).toEqual({ deleted: 0 });
+    expect(cloud.view().boxes?.orphans).toBe(1);
+    expect(await cloud.deleteOrphans(remove(true))).toEqual({ deleted: 1 });
+    expect(asked).toEqual(['deadbeef 2', 'deadbeef 2']);
+    expect(boxes.map((box) => box.id)).toEqual(['1', '3', '4', '5']);
+  });
+
+  it('deletes an orphan without a machine itself, as it has no desks, also when the key is taken out meanwhile', async () => {
+    const boxes: BoxInfo[] = [{ id: '1', name: 'odd', labels: ['cf:k3f9qa'], status: 'running' }];
+    const { cloud } = await setup(boxes);
+    await cloud.setKey('good-key');
+    const deleting = cloud.deleteOrphans(async () => {
+      throw new Error('it has no machine');
+    });
+    await cloud.setKey('');
+    expect(await deleting).toEqual({ deleted: 1 });
+    expect(boxes).toEqual([]);
+  });
+
+  it('keeps an orphan whose agent came back while the ones before it were saved', async () => {
+    const boxes: BoxInfo[] = ['aaaaaaaa', 'bbbbbbbb'].map((machine) => ({ id: machine, name: machine, labels: boxLabels('k3f9qa', machine), status: 'running' }));
+    const { cloud, live } = await setup(boxes);
+    await cloud.setKey('good-key');
+    const asked: string[] = [];
+    await cloud.deleteOrphans(async (machine) => {
+      asked.push(machine);
+      live.add('bbbbbbbb');
+      return true;
+    });
+    expect(asked).toEqual(['aaaaaaaa']);
   });
 
   it('reads the subscription token from the environment and lists every secret to scrub', async () => {

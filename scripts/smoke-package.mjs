@@ -1,6 +1,7 @@
 // Checks the npm package the way a user gets it: packs it, installs it into an empty folder, runs the command
 // and boots the office in demo mode (no GitHub, no Claude). Run `npm run build` first.
 import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
@@ -47,6 +48,20 @@ try {
   const page = await fetch(`http://127.0.0.1:${PORT}/`).then((r) => r.text());
   if (!page.includes('<title>cubefarm</title>')) throw new Error('the office does not serve the client');
   console.log(`demo office up: ${state.repos.length} floors, ${state.agents.length} agents, client served`);
+
+  // A state file that can't be loaded stops the start: an office that went on would save an empty one over it.
+  if (server.exitCode !== null || server.signalCode) throw new Error(`the office exited with ${server.signalCode ?? `code ${server.exitCode}`}`);
+  const stopped = once(server, 'exit', { signal: AbortSignal.timeout(30_000) });
+  server.kill();
+  await stopped; // the command only opens an office that already runs on the port
+  const damagedHome = path.join(tmp, 'damaged-home');
+  const damaged = path.join(damagedHome, 'demo-state.json');
+  fs.mkdirSync(damagedHome);
+  fs.writeFileSync(damaged, '{"repos":[');
+  const refused = spawnSync(process.execPath, [bin, '--demo', '--no-open', '--port', String(PORT)], { env: { ...process.env, SWARM_HOME: damagedHome }, encoding: 'utf8', timeout: 60_000 });
+  if (refused.status !== 1 || !refused.stderr.includes('The office did not start')) throw new Error(`an office with a damaged state file did not refuse to start (exit ${refused.status}):\n${refused.stdout}\n${refused.stderr}`);
+  if (fs.readFileSync(damaged, 'utf8') !== '{"repos":[') throw new Error('the office changed a damaged state file');
+  console.log('a damaged state file stops the start and stays as it is');
 } finally {
   server?.kill();
   // Windows keeps the folder locked until the office has exited.

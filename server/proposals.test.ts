@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createDemoBackend } from './demo.ts';
 import { HttpError } from './httpError.ts';
 import { Swarm } from './swarm.ts';
@@ -10,6 +10,9 @@ type Internals = {
   applyTeamChanges(): void;
   state: { agents: { id: string; status: string; repoId: string }[] };
 };
+
+// These offices go on after the last test, and a line one logs as vitest closes the file fails the whole run.
+vi.spyOn(console, 'log').mockImplementation(() => undefined);
 
 async function office() {
   const swarm = new Swarm(createDemoBackend());

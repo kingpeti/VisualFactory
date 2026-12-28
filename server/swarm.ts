@@ -4,12 +4,12 @@ import crypto from 'node:crypto';
 import type { WebSocket } from 'ws';
 import type { Backend } from './backend.ts';
 import type { LogEntry, SessionHandle, SessionResult } from './agentRunner.ts';
-import { BoxMachines } from './boxMachines.ts';
+import { BoxMachines, UnsavedBox, type OwnClis } from './boxMachines.ts';
 import type { BoxCliRecord, BoxTarget } from './boxCli.ts';
 import type { BoxSignIn, ReconnectedCli } from './cliRunner.ts';
 import { boxLinkedDir } from './boxScripts.ts';
 import { CloudError } from './box.ts';
-import { Cloud, officeId, redact } from './cloud.ts';
+import { boxName, Cloud, officeId, redact } from './cloud.ts';
 import type { PrDetails } from './github.ts';
 import { CEO_DIR, defaultProjectsDir, DESK_SWEEP_INTERVAL_MS, HOME_DIR, LOG_BUFFER, SCHEDULER_INTERVAL_MS, STATE_FILE, SYNC_INTERVAL_MS, VERSION } from './config.ts';
 import { askedFor, ceoJobPrompt, ceoSystemPrompt, checkCloseIssue, createOfficeTools, floorCapacity, IssueCap, jobLabel, NOT_ASKED, planDependencies, plannedSize, scalePlan, type CeoJob, type OfficeTools, type TeamNow } from './ceo.ts';
@@ -28,7 +28,7 @@ import { catchUp, failedRunId, logTail, noChangeReason, PR_LIMITS_VERSION, QA_ST
 import { conflictFixInstructions, MAX_QA_ROUNDS, qaGate, qaOutcome, type PreQa, type QaNext } from './qaOutcome.ts';
 import { linkedIssuesText, qaInstructions } from './qaPrompt.ts';
 import { followKeptCli, resumeNote, resumesAfterRestart, sentAgain } from './restartRecovery.ts';
-import { reconcileStep, restartMessage, sessionStart, workState, type ReconcileStep, type RestartCounts, type WorkState } from './reconcile.ts';
+import { givesUp, reconcileStep, restartMessage, sessionStart, workState, type ReconcileStep, type RestartCounts, type WorkState } from './reconcile.ts';
 import { diagnose, finding, forget, NUDGE_WAIT_MS, nudgeText, QUIET_MS, triage, unclosedIssues, type Problem, type Remedy, type WatchAgent, type WatchMemory } from './watchdog.ts';
 import { sendBackPatch } from './sendBack.ts';
 import { checkQaRetry, checkTriageTarget, triageStep, type TriagePr } from './triage.ts';
@@ -44,6 +44,7 @@ import { emptyHistory, loadHistory, opsView, recordChecks, recordCost, recordMer
 import { clampTrimIdleMin, DEFAULT_TRIM_IDLE_MIN, desksToTrim, formatBytes, freedMessage, idleSince, TRIM_SWEEP_MS } from './deskTrim.ts';
 import { boxVersions, ceoCliChoice, cliLabel, cliProblem, conversationCli, isCli, nextSession } from './clis.ts';
 import { machineName, type MachineProvider } from './machines.ts';
+import { keepStateCopy, loadStateFile, stateCopyFile, StateFileError, type StateLoad } from './stateFile.ts';
 import { MACHINES_DIR, type DeskTrim } from './workspace.ts';
 import { envSecrets, Journal, writeAtomic } from './journal.ts';
 import { officeReader } from './ceoFiles.ts';
@@ -154,6 +155,7 @@ interface PersistedAgent {
   host?: MachineHost; // 'box': their machine is an Upstash Box (docs/cloud.md); absent: a folder on this computer
   boxCli?: BoxCliRecord | null; // a cloud agent's live CLI in their Box, to pick up again after a restart
   needsSignIn?: boolean; // a cloud agent whose CLI waits for the manager to sign it in, in their terminal (docs/cloud.md)
+  savedOn?: { account: string; box: string | null }; // the Upstash account (Cloud.account) and the Box there with no work left to save before a desk resets it (null: they had none). Any other Box, or theirs since a recovery or a move, is saved first
   status: AgentStatus;
   issueNumber: number | null;
   issueTitle: string | null;
@@ -273,6 +275,7 @@ interface AgentRuntime {
   terminal: AgentTerminal | null; // their terminal, once they've run in the terminal runtime
   qaResume?: { cwd: string; systemAppend: string } | null; // the QA run's one resume for a missing report, until used
   halfDesk?: boolean; // the office stopped while their desk was being set up: that is done again before a session starts there
+  starting?: { boxId: string }; // the Box their session is about to start a CLI in, until that has a record (boxCli)
   ran?: { cli: AgentCli; saved: boolean }; // their latest session: its coding agent, and whether sessionId is its own yet (Codex says at a turn's end)
 }
 
@@ -384,6 +387,9 @@ const oneLine = (err: unknown) => (err instanceof Error ? err.message : String(e
 // While a cloud agent signs in, the office looks whether it's done this often (someone watching their terminal), else less.
 const SIGN_IN_POLL_MS = 8_000;
 const SIGN_IN_IDLE_POLL_MS = 60_000;
+/** How long a recovery waits for Upstash before the office opens. */
+const STRAY_BOXES_MS = 30_000;
+const STRAY_BOXES_RETRY_MS = 60_000;
 // What a session that lost its sign-in mid-task is told when it carries on.
 const SIGNED_IN_AGAIN = 'You were signed out in the middle of your task and are signed in again. Carry on where you left off.';
 
@@ -402,6 +408,9 @@ class SignInNeeded extends Error {
     super(`${cliLabel(cli)} isn't signed in in their cloud machine.`);
   }
 }
+
+/** The first three, and how many more. */
+const firstOf = (names: string[]) => `${names.slice(0, 3).join(', ')}${names.length > 3 ? ` and ${names.length - 3} more` : ''}`;
 
 /** A cloud agent signing in: the task it holds (started once they're signed in) and the sign-in in their terminal. */
 interface SignIn {
@@ -621,6 +630,11 @@ export class Swarm {
   private ceoIssues = new IssueCap(MAX_ISSUES_PER_JOB); // issues filed during the current CEO job
   private ceoAsked = false; // the manager asked for work in the current CEO job (a plan, or a message): only then are issues filed
   private messageSeq = 1;
+  /** This run started from the copy of the state (startRecovery): what it doesn't know may be wanted again, and stays. */
+  private stateLost = false;
+  /** Starting from the copy of the state (startRecovery), until its old work is dropped and saved. */
+  private recovering = false;
+  private strayLook = 0; // the newest look for stray Boxes (stopStrayBoxes): it goes on, the ones before it don't
   private agentRt = new Map<string, AgentRuntime>();
   private seenActivity = new Map<string, SeenActivity>(); // agent id -> their latest action in the log
   private shownActivity = new Map<string, AgentActivity | null>(); // agent id -> the activity clients last heard
@@ -631,6 +645,7 @@ export class Swarm {
   private repoRt = new Map<string, RepoRuntime>();
   private issueAges = new IssueAges(); // when the issues behind recent merges were filed, for the whiteboard
   private deskAlerts = new Map<string, string>(); // agent id -> the desk setup error the manager was last told about
+  private machinesKept = new Set<string>(); // cloud machines the manager was told stay, as their work can't be saved
   private prepStrikes = new Map<string, PrepStrikes>(); // `${repoId}#${pr}:${task}` -> its desks that couldn't be set up
   private dropping = new Map<string, string>(); // agent id -> why their task's issue or PR closed: the desk clears once the session ends
   // Everything sent to the tabs on /ws: agent and floor changes batched as patches, terminal lines only where shown.
@@ -721,6 +736,9 @@ export class Swarm {
       ghToken: () => backend.cloud.ghToken(),
       office: () => this.state.officeId,
       machines: () => new Set(this.state.agents.filter((a) => a.host === 'box' && a.machine).map((a) => a.machine!)),
+      accountChanged: () => {
+        if (this.cloud.boxApi()) void this.stopStrayBoxes(); // nobody looked after the Boxes there since that key was used last
+      },
       changed: (cloud) => this.broadcast({ type: 'cloud', cloud }),
       log: (line) => console.warn(line),
     });
@@ -732,6 +750,15 @@ export class Swarm {
       git: () => backend.cloud.gitIdentity(this.user),
       githubEnv: () => this.cloud.githubEnv(),
       state: (machine) => this.boxState(machine),
+      resettable: (machine, boxId) => {
+        const savedOn = this.ownerOf(machine, 'box')?.savedOn;
+        return savedOn?.box === boxId && savedOn.account === this.cloud.account()?.id;
+      },
+      made: (machine, boxId) => {
+        const savedOn = this.ownerOf(machine, 'box')?.savedOn;
+        if (savedOn) savedOn.box = boxId;
+        this.save();
+      },
       secrets: () => this.secrets(),
       log: (line) => console.warn(line),
     });
@@ -750,9 +777,7 @@ export class Swarm {
   // ---------- lifecycle ----------
 
   async init() {
-    try {
-      const raw = await fs.readFile(STATE_FILE, 'utf8');
-      const loaded = JSON.parse(raw) as Partial<Persisted>;
+    const cleanUp = (loaded: Partial<Persisted>) => {
       this.state = {
         settings: { ...this.state.settings, ...loaded.settings },
         repos: (loaded.repos ?? []).map((r) => ({
@@ -848,9 +873,18 @@ export class Swarm {
       if (loaded.settings && loaded.settings.setupDone === undefined && this.state.repos.length > 0) {
         Object.assign(this.state.settings, { setupDone: true, tutorialStep: -1 });
       }
-    } catch {
-      // first run
-    }
+    };
+    const fresh = structuredClone(this.state);
+    const startOver = () => {
+      this.state = structuredClone(fresh);
+      this.messageSeq = 1;
+    };
+    const load = await loadStateFile(STATE_FILE, (loaded) => {
+      startOver(); // a file the clean-up tripped over leaves nothing behind for the copy
+      cleanUp(loaded as Partial<Persisted>);
+    });
+    if (load.from === 'copy') this.startRecovery(load);
+    else if (load.from === 'new') startOver();
     await this.voice.init();
     await this.weather.init();
     await this.notifier.init();
@@ -891,8 +925,7 @@ export class Swarm {
           return [];
         })),
       );
-      // A CLI started just before a crash, that no record names, would work the same desk as the one the office starts.
-      await Promise.all(this.state.agents.filter((a) => a.host === 'box' && a.machine).map((a) => this.boxMachines.sweepStrays(a.machine!, a.boxCli ? [a.boxCli.token] : []).catch(() => 0)));
+      if (!this.recovering) await this.sweepOwnBoxes(); // a recovery looks into every Box before it hands out work (endRecovery), and doesn't wait long
     }
     // Which conversation each CLI is in: one that waits at its prompt may not have told, and then takes no typed text.
     for (const { agentId, cli, resumeId } of back) {
@@ -901,8 +934,9 @@ export class Swarm {
       if (agent && rt) rt.ran = { cli, saved: !!resumeId && resumeId === agent.sessionId };
     }
     for (const r of this.state.repos) this.repoRt.set(r.id, { issues: [], pulls: [], lastSync: null, syncing: false, cloneStatus: 'pending', lastMergedAt: null, folderSync: null, merging: false, closedIssues: new Map(), closedPulls: new Map(), openAt: new Map() });
+    if (this.recovering) this.dropOldPlans();
     const keptOf = (agent: PersistedAgent) => back.find(({ agentId }) => agentId === agent.id);
-    const restart = await this.reconcileRestart((agent) => followKeptCli(agent, keptOf(agent)));
+    const restart = await this.reconcileRestart((agent) => followKeptCli(agent, keptOf(agent), this.recovering));
     interrupted.push(...restart.interrupted);
     for (const c of back) if (c.busy && !restart.carryOn.some((a) => a.id === c.agentId)) this.agentRt.get(c.agentId)?.terminal?.releaseIdle?.();
     for (const agent of restart.carryOn) {
@@ -951,10 +985,11 @@ export class Swarm {
       this.previews.clearOrphans(this.state.repos),
     ]);
     for (const r of this.state.repos) void this.previews.refreshDefault(r);
-    void pruneQaShots(QA_SHOTS_DIR, new Set(this.state.qa.map((q) => `${q.repoId}#${q.prNumber}`)));
+    if (!this.stateLost) void pruneQaShots(QA_SHOTS_DIR, new Set(this.state.qa.map((q) => `${q.repoId}#${q.prNumber}`)));
     this.finishRestart(restart);
     // A PR the restart left in "testing" with nobody on it: test it again (the result, if any, was lost).
     for (const rec of orphanedQa(this.state.qa, this.state.agents, BUSY)) this.setQa(rec, { status: 'queued', qaAgentId: null });
+    if (this.recovering) await this.endRecovery();
     if (this.state.prLimits < PR_LIMITS_VERSION) this.catchUpPrs();
     this.officeHead = await this.backend.office.head();
     const updated = await this.backend.office.takeLastUpdate().catch(() => null);
@@ -993,6 +1028,121 @@ export class Swarm {
       this.state.repos.map((r) => this.repoView(r)),
     );
     setTimeout(() => this.schedule(), 1000);
+    // The start is through, so this state works. After a recovery it is the one without the old work.
+    if (load.from !== 'new') await keepStateCopy(STATE_FILE, load.from === 'state' ? load.text : JSON.stringify(this.state, null, 2));
+  }
+
+  /**
+   * The state file was damaged or gone, and the office starts from its copy. The copy says who was at work and what the
+   * CEO was doing when it was made: taking that up would do old work again. So until the old work is dropped and saved
+   * (endRecovery) nothing else is saved or handed out, and an office that stops before that starts from the copy again.
+   */
+  private startRecovery({ copyAt, damaged }: Extract<StateLoad, { from: 'copy' }>) {
+    this.stateLost = true;
+    this.recovering = true;
+    const copy = stateCopyFile(STATE_FILE);
+    const madeAt = new Date(copyAt).toLocaleString();
+    const what = damaged ? `damaged (${damaged.problem})` : 'gone';
+    const kept = damaged
+      ? `The damaged file is kept as ${damaged.aside}.`
+      : `If you removed it to start a new, empty office, stop this one and move both ${STATE_FILE} and ${copy} away.`;
+    console.warn(`the saved state ${STATE_FILE} is ${what}: starting from ${copy}, made ${madeAt}. ${kept}`);
+    this.postMessage(
+      'office',
+      [
+        `⚠️ The office's saved state was ${what}, so it started from its copy ${path.basename(copy)}, made ${madeAt}.`,
+        'People, floors, settings and results from after that are missing.',
+        'Nothing merges by itself on these floors until you turn auto-merge on again: check held paths and auto-assign first. A floor you have to connect again starts with auto-merge on and no held paths.',
+        "Open work starts over from the queue, and QA tests the open pull requests again. The CEO's chats, plans, reviews and team proposals from the copy are dropped: ask again for what you still need.",
+        kept,
+      ].join(' '),
+    );
+  }
+
+  /** An ordinary start: a CLI started just before a crash, that no record names, would work the same desk as the one the office starts. */
+  private async sweepOwnBoxes() {
+    const swept = new Set<string>();
+    const sweep = async (agent: PersistedAgent, machine: string) => {
+      if (await this.boxMachines.sweepStrays(machine, () => this.ownClis(agent)).catch(() => false)) swept.add(machine);
+    };
+    const inCloud = this.state.agents.filter((agent) => agent.host === 'box' && agent.machine);
+    await Promise.all(inCloud.map((agent) => sweep(agent, agent.machine!)));
+    const look = ++this.strayLook;
+    setTimeout(() => void this.stopStrayBoxes(look, swept), STRAY_BOXES_RETRY_MS);
+  }
+
+  /** Recovery, before the floors sync: what the CEO was at goes, merging waits for the manager, and QA looks at the pull requests again. */
+  private dropOldPlans() {
+    // An old chat or plan could file its issues twice. An onboarding files none, and only a triage tells the manager of a stuck PR.
+    const stays = (job: CeoJob) => job.kind === 'onboard' || job.kind === 'triage';
+    const { agents, ceo, qa, repos, requests } = this.state;
+    if (ceo.job && !stays(ceo.job)) ceo.job = null;
+    ceo.queue = ceo.queue.filter(stays);
+    for (const agent of agents) if (agent.role === 'ceo') Object.assign(agent, { sessionId: null, sessionCli: null }); // the next chat would go on with the old plan
+    for (const agent of agents) delete agent.savedOn;
+    for (const request of requests) if (request.status === 'pending') this.decide(request, { status: 'rejected', note: 'Dropped: the office started from an older copy of its state.', decidedBy: 'auto' });
+    // Auto-merge may have been turned off since, or a held path added.
+    for (const repo of repos) repo.autoMerge = false;
+    // What became of a pull request since (new commits, a later round, requested changes) is lost with the file, so an old
+    // verdict sends nobody out. What the manager decided still stands: changes they asked for, a QA they stopped.
+    const decided = ['passed', 'failed', 'fixing', 'needs-human'];
+    for (const rec of qa) {
+      Object.assign(rec, { devSessionId: null, devSessionCli: null }); // the next fix is told everything, in a conversation of its own
+      const theirs = rec.fixReason === 'manager' || (rec.status === 'needs-human' && rec.summary === QA_STOPPED);
+      if (theirs || !decided.includes(rec.status)) continue;
+      this.setQa(rec, { ...retestPatch(rec), sessionFailures: 0, ...(rec.preQa && { fixReason: rec.preQa.fixReason, preQa: null }) }); // QA gets the test it was queued for
+    }
+  }
+
+  /** Recovery, once nobody has old work any more: the first save replaces the damaged file, and only then work goes out. */
+  private async endRecovery() {
+    // Upstash may answer late or never, and the office opens only after this.
+    const inTime = await Promise.race([this.stopStrayBoxes().then(() => true), new Promise<boolean>((resolve) => setTimeout(() => resolve(false), STRAY_BOXES_MS))]);
+    if (!inTime) console.warn('Upstash has not answered yet: cloud machines this office does not know may still be at work');
+    try {
+      await this.writeState(true);
+    } catch (error) {
+      throw new StateFileError(
+        `The office stopped before it handed out any work: it started from the copy of its saved state, and its first save failed (${oneLine(error)}).\n  ${STATE_FILE}\nNothing was saved there. Start the office again once it can write to that folder.`,
+      );
+    }
+    this.recovering = false;
+  }
+
+  /**
+   * A CLI at work in a cloud machine that the copy doesn't know is on an issue somebody else gets now: it is stopped, and a
+   * Box nobody has stays, paused. Tried every minute until each was looked into (`done`), while work is handed out: the
+   * office doesn't stand still for Upstash. An agent at work by then may have a CLI starting that no record names yet:
+   * that Box is left alone and looked into later, another one of theirs isn't. A sign-in that is open is such a session
+   * too, so their machine is looked into after it. An ordinary start goes on with this for the machines it couldn't look
+   * into, as the office may have been stopped before a recovery was through with them, and so does another key. Each new
+   * look (`look`) starts over with every machine, so an earlier one has nothing left to do.
+   */
+  private async stopStrayBoxes(look = ++this.strayLook, done = new Set<string>(), told = new Set<string>()) {
+    if (look !== this.strayLook) return;
+    const failed = (what: string, error: unknown) => {
+      if (!told.has(what)) console.warn(`could not ${what}, trying again every minute: ${oneLine(error)}`);
+      told.add(what);
+    };
+    const machines = await this.boxMachines.list().catch((error) => failed('look for cloud machines at work', error));
+    if (look !== this.strayLook) return;
+    const left = [...new Set(machines ?? [])].filter((machine) => !done.has(machine)); // two Boxes with its label name it twice
+    await Promise.all(
+      left.map(async (machine) => {
+        const owner = this.ownerOf(machine, 'box');
+        const signIn = owner && this.signIns.get(owner.id);
+        if (signIn?.run || signIn?.starting) return;
+        try {
+          if (!owner) await this.boxMachines.putAway(machine);
+          else if (!(await this.boxMachines.sweepStrays(machine, () => this.ownClis(owner)))) return;
+          done.add(machine);
+        } catch (error) {
+          failed(`stop what runs in cloud machine ${machine}`, error);
+        }
+      }),
+    );
+    const answered = machines && (machines.length || this.cloud.boxApi()); // without the key it's empty, and the manager may still add it
+    if (!answered || left.some((machine) => !done.has(machine))) setTimeout(() => void this.stopStrayBoxes(look, done, told), STRAY_BOXES_RETRY_MS);
   }
 
   /**
@@ -1030,6 +1180,7 @@ export class Swarm {
             deskExists: a.host === 'box' || (a.status === 'preparing' && !!a.unsaved) || this.backend.deskExists(this.deskOf(a, repo)),
             cliAlive: alive(a),
             resumable: resumesAfterRestart(a, neverStarted(a), this.backend.demo),
+            recovered: this.recovering,
           }),
         );
       }),
@@ -1037,7 +1188,7 @@ export class Swarm {
     const out: Restart = { carryOn: [], interrupted: [], preparing: new Set(), requeue: new Set(), counts: { cleared: 0, reattached: 0, resumed: 0, requeued: 0 } };
     for (const a of this.state.agents) {
       const step = plan.get(a);
-      if (step === 'requeue') out.requeue.add(a);
+      if (givesUp(step, this.recovering)) out.requeue.add(a);
       if (!BUSY.includes(a.status)) continue;
       if (step === 'reattach' || (step === undefined && alive(a))) {
         out.carryOn.push(a);
@@ -1047,6 +1198,8 @@ export class Swarm {
       this.cutOff(a, 'The swarm server restarted while this agent was working.');
       out.interrupted.push(a);
     }
+    // The first sync may find their pull request, whose fixes would go on with the old conversation.
+    if (this.recovering) for (const agent of out.requeue) Object.assign(agent, { sessionId: null, sessionCli: null });
     for (const r of this.state.repos) this.cleanUpClosed(r);
     for (const [a, step] of plan) if (step === 'clear' && !a.task) out.counts.cleared++;
     out.counts.reattached = out.carryOn.filter((a) => a.role !== 'ceo').length;
@@ -1376,10 +1529,14 @@ export class Swarm {
     this.saveTimer = setTimeout(() => void this.writeState().catch((err) => console.warn('could not save the state', err)), 1500);
   }
 
-  /** Write the state file now, e.g. before the office stops or answers a hold-paths save. Waits for a write in progress. */
-  writeState(): Promise<void> {
+  /**
+   * Write the state file now, e.g. before the office stops or answers a hold-paths save. Waits for a write in progress.
+   * During a recovery only its own first save (recovery) writes: the damaged file stays until then.
+   */
+  writeState(recovery = false): Promise<void> {
     if (this.saveTimer) clearTimeout(this.saveTimer);
     this.saveTimer = null;
+    if (this.recovering && !recovery) return Promise.resolve();
     const next = this.writing.then(() => this.writeStateFile());
     this.writing = next.catch(() => undefined);
     return next;
@@ -1387,10 +1544,7 @@ export class Swarm {
 
   private async writeStateFile() {
     for (const a of this.state.agents) a.logTail = (this.agentRt.get(a.id)?.log ?? []).slice(-200);
-    await fs.mkdir(path.dirname(STATE_FILE), { recursive: true });
-    const tmp = `${STATE_FILE}.tmp`;
-    await fs.writeFile(tmp, JSON.stringify(this.state, null, 2));
-    await fs.rename(tmp, STATE_FILE);
+    await writeAtomic(STATE_FILE, JSON.stringify(this.state, null, 2), true);
   }
 
   // ---------- lookups ----------
@@ -1466,18 +1620,35 @@ export class Swarm {
     }
   }
 
-  /** Remove a machine, saying where its unpushed work went; one still in use is tried again by sweepMachines. */
-  private async removeMachine(machine: string, name: string | null, host: MachineHost = 'local') {
-    const r = await this.machinesFor({ host }).remove(machine).catch(() => ({ removed: false, patches: [] as string[] }));
+  /** Whose machine it is on that host now. */
+  private ownerOf(machine: string, host: MachineHost) {
+    return this.state.agents.find((agent) => agent.role !== 'ceo' && (agent.host ?? 'local') === host && (agent.machine ?? machineName(agent.id)) === machine);
+  }
+
+  /**
+   * Remove a machine, saying where its unpushed work went, or once that it stays; that one, and one still in use, is tried again by sweepMachines.
+   * boxId: only this Box of it.
+   */
+  private async removeMachine(machine: string, name: string | null, host: MachineHost = 'local', boxId?: string) {
+    const keep = () => !!this.ownerOf(machine, host);
+    const r = await this.machinesFor({ host }).remove(machine, { keep, boxId }).catch((): Awaited<ReturnType<MachineProvider['remove']>> => ({ removed: false, patches: [] }));
     if (r.patches.length) this.postMessage('office', `🧳 ${name ?? 'A former agent'} left work that was on no GitHub branch: saved in ${path.dirname(r.patches[0])}.`);
+    if (r.removed && r.leftOut?.length) this.postMessage('office', `⚠️ Some work ${name ?? 'a former agent'} left in their cloud machine is not saved, and went with it: ${firstOf(r.leftOut)}.`);
+    if (r.removed) this.machinesKept.delete(machine);
+    if (r.problem && !this.machinesKept.has(machine)) {
+      this.machinesKept.add(machine);
+      this.postMessage('office', `⚠️ The cloud machine ${name ?? 'a former agent'} left stays: its work could not be saved (${oneLine(r.problem)}). The office tries again ${this.stateLost ? 'at its next start' : 'every now and then'}. If you don't need that work, delete the Box ${boxName(this.state.officeId, machine)} in your Upstash console.`);
+    }
     if (host === 'box' && r.removed) void this.cloud.count().catch(() => undefined);
+    if (host === 'box' && this.stateLost) void this.stopStrayBoxes(); // sweepMachines doesn't try again in this run
+    return r.removed;
   }
 
   /** Machines whose agents are gone (on this computer, or Boxes of this office): removed while still in use, or left by an office that stopped half-way. */
   private async sweepMachines() {
+    if (this.stateLost) return; // people the lost state knows still have theirs if the manager brings it back
     for (const host of ['local', 'box'] as const) {
-      const anyones = (m: string) => this.state.agents.some((a) => a.role !== 'ceo' && (a.host ?? 'local') === host && (a.machine ?? machineName(a.id)) === m);
-      for (const m of await this.machinesFor({ host }).list().catch(() => [])) if (!anyones(m)) await this.removeMachine(m, null, host);
+      for (const machine of await this.machinesFor({ host }).list().catch(() => [])) if (!this.ownerOf(machine, host)) await this.removeMachine(machine, null, host);
     }
   }
 
@@ -1925,6 +2096,7 @@ export class Swarm {
 
   /** Remove the floor's desks, desk folders and swarm/qa branches nobody uses any more; say so when something went. */
   private async sweepFloor(repoId: string) {
+    if (this.stateLost) return; // as in sweepMachines: the lost state may know whose they are
     const repo = this.state.repos.find((r) => r.id === repoId);
     const rt = this.repoRt.get(repoId);
     if (!repo || !rt || rt.cloneStatus !== 'ready') return;
@@ -2515,6 +2687,7 @@ export class Swarm {
     const rt = this.agentRt.get(a.id);
     if (rt) rt.desk = undefined; // one still being set up there is nothing to wait for
     if (a.machine) void this.removeMachine(a.machine, a.name, from);
+    if (from === 'box') delete a.savedOn; // the Box may stay (no key, no answer, a failed save), and is theirs again when they move back
     if (host === 'box') a.host = 'box';
     else delete a.host;
     a.boxCli = null;
@@ -2537,12 +2710,24 @@ export class Swarm {
     if (!api) throw new Error('Cloud agents need your Upstash Box API key: Settings → Cloud agents.');
     const machine = this.machineOf(a);
     const boxId = await this.boxMachines.ensure(machine, (text) => this.appendLog(a, [{ kind: 'system', text: `☁ ${text}` }]));
+    const rt = this.agentRt.get(a.id);
+    const starting = { boxId };
+    if (rt) rt.starting = starting;
     const creds = await this.cloud.credentials(cli);
     if (creds.missing.length) throw new Error(`Cloud agents can't sign in yet. Missing: ${creds.missing.join('; ')}.`);
     if (check && creds.ownLogin && cli !== 'opencode' && (await this.boxMachines.signedIn(machine, cli).catch(() => null)) === false) throw new SignInNeeded(cli);
     // The Box's own Chromium starts with a first tab; Playwright attaches to it.
     const browser = browserTesting ? await api.browser(boxId).catch(() => false) : false;
-    return { api, boxId, env: creds.env, apiKeyHelper: creds.apiKeyHelper, browser, record: (rec) => this.boxCliRecord(a.id, rec), connection: (up) => this.boxMachines.connection(machine, up) };
+    const record = (rec: BoxCliRecord | null) => {
+      if (rec && rt?.starting === starting) rt.starting = undefined;
+      this.boxCliRecord(a.id, rec);
+    };
+    return { api, boxId, env: creds.env, apiKeyHelper: creds.apiKeyHelper, browser, record, connection: (up) => this.boxMachines.connection(machine, up) };
+  }
+
+  private ownClis(agent: PersistedAgent): OwnClis {
+    const starting = BUSY.includes(agent.status) ? this.agentRt.get(agent.id)?.starting : undefined;
+    return { tokens: agent.boxCli ? [agent.boxCli.token] : [], startingIn: starting?.boxId };
   }
 
   /** A cloud agent's live CLI record changed: kept with them, so a restart picks the CLI up. Gone with no task: the Box can pause. */
@@ -2797,7 +2982,8 @@ export class Swarm {
   }
 
   deleteCloudOrphans() {
-    return this.cloud.deleteOrphans();
+    if (this.stateLost) throw new HttpError(409, 'The office started from an older copy of its state, so these Boxes may have work of people it lost. Its next start saves that work and removes them.');
+    return this.cloud.deleteOrphans((machine, boxId) => this.removeMachine(machine, null, 'box', boxId));
   }
 
   /** Every floor has at least one agent. */
@@ -2879,7 +3065,7 @@ export class Swarm {
       const slug = this.agentSlug(a);
       const main = this.backend.mainDir(repo.fullName); // now: a disconnect points the floor elsewhere before this runs
       void this.releaseDesk(a, repo)
-        .then(() => (a.machine ? this.removeMachine(a.machine, a.name, a.host ?? 'local') : this.backend.removeDesk(repo.fullName, slug, main)))
+        .then<unknown>(() => (a.machine ? this.removeMachine(a.machine, a.name, a.host ?? 'local') : this.backend.removeDesk(repo.fullName, slug, main)))
         .catch(() => undefined)
         .then(() => this.sweepFloor(repo.id));
     }
@@ -3124,6 +3310,7 @@ export class Swarm {
     if (!rt) return undefined;
     rt.session = null; // one still winding down takes no more messages, and its result is a late one (lateResult)
     rt.currentTool = null;
+    rt.starting = undefined;
     rt.run = (rt.run ?? 0) + 1;
     return rt.run;
   }
@@ -3171,6 +3358,37 @@ export class Swarm {
     this.setQa(rec, { status: 'needs-human', qaAgentId: null, sessionFailures: rec.sessionFailures + (this.limited() ? 0 : 1), summary: QA_STOPPED, escalated: true });
   }
 
+  /** The Upstash account where a cloud agent's Box, if they have one, isn't known to be saved (savedOn): null when it's fine to reset. Which Box that is, prepareDesk checks. */
+  private unsavedOn(a: PersistedAgent) {
+    const account = a.host === 'box' ? this.cloud.account() : null;
+    return account?.id === a.savedOn?.account ? null : account;
+  }
+
+  /** Saves what a cloud agent's Box on that account still has of work nobody goes on with. Throws while it can't: a new desk would wipe it, so their task waits. */
+  private async saveOldWork(a: PersistedAgent, account: NonNullable<ReturnType<Cloud['account']>>) {
+    const { patches, leftOut, problem, box } = await this.boxMachines.saveWork(this.machineOf(a), account.api);
+    if (patches.length) this.postMessage('office', `🧳 Work in ${a.name}'s cloud machine that was on no GitHub branch is saved in ${path.dirname(patches[0])}.`);
+    if (problem) throw new CloudError(`Old work in ${a.name}'s cloud machine could not be saved, and a new desk would wipe it. The next task they get tries again. To go on without that machine, clear their desk and move them to this computer: it stays. (${oneLine(problem)})`, 'other');
+    if (leftOut.length) this.postMessage('office', `⚠️ Some work in ${a.name}'s cloud machine is not saved, and a new desk there removes it: ${firstOf(leftOut)}.`);
+    a.savedOn = { account: account.id, box };
+    this.save();
+  }
+
+  /** Sets the desk up once the work in the Box it will be in is saved: another one than was saved is saved first. */
+  private async onceSaved(agent: PersistedAgent, run: number | undefined, prepareDesk: () => Promise<string>): Promise<string> {
+    for (;;) {
+      for (let account = this.unsavedOn(agent); account && this.underWay(agent, run); account = this.unsavedOn(agent)) await this.saveOldWork(agent, account);
+      // From here to the desk nothing is awaited: another Upstash key saved in between would be another Box, not saved yet.
+      if (!this.underWay(agent, run)) throw new Error('let go'); // and maybe moved: their machine is another one by now
+      const cwd = await prepareDesk().catch((error) => {
+        if (!(error instanceof UnsavedBox)) throw error;
+        delete agent.savedOn; // theirs is gone, or another key was saved meanwhile
+        return null;
+      });
+      if (cwd !== null) return cwd;
+    }
+  }
+
   /**
    * job: the PR fix or QA run this desk is for; if the desk can't be set up, the PR pays for it, not the agent.
    * base.head: the commit the desk has to be on. The branch may have moved since the office looked (GitHub updates one in
@@ -3187,10 +3405,7 @@ export class Swarm {
         if (!this.underWay(a, run)) return null;
         const cwd = await setUpDesk(rt?.terminal, {
           release: () => this.releaseDesk(a, repo),
-          prepare: async () => {
-            if (!this.underWay(a, run)) throw new Error('let go'); // and maybe moved: their machine is another one by now
-            return this.machinesFor(a).prepareDesk(this.machineOf(a), repo.fullName, { defaultBranch: repo.defaultBranch, pr: base.pr }, branch, note);
-          },
+          prepare: () => this.onceSaved(a, run, () => this.machinesFor(a).prepareDesk(this.machineOf(a), repo.fullName, { defaultBranch: repo.defaultBranch, pr: base.pr }, branch, note)),
         });
         this.deskAlerts.delete(a.id);
         if (rt) rt.halfDesk = false;
@@ -3378,6 +3593,7 @@ export class Swarm {
         })
         .catch((err) => {
           if (!stillOn()) return letGo();
+          rt.starting = undefined; // their task may wait a long time for a sign-in
           if (err instanceof SignInNeeded) return this.holdForSignIn(a, err.cli, () => this.startAgentSession(a, repo, cwd, prompt, systemAppend, resumeSessionId, outputSchema, mode), { goesOn: mode === 'carry-on' && a.sessionCli === err.cli });
           const why = redact(oneLine(err), this.secrets());
           this.appendLog(a, [{ kind: 'error', text: `✗ ${why}` }]);
@@ -3627,7 +3843,7 @@ export class Swarm {
    */
   private noPullRequest(a: PersistedAgent, repo: PersistedRepo) {
     const key = `${repo.id}#${a.issueNumber}`;
-    if (this.nudged.has(key)) return this.releaseIssue(a, repo);
+    if (this.recovering || this.nudged.has(key)) return this.releaseIssue(a, repo); // nothing new starts before a recovery is saved
     this.nudged.add(key);
     // message() starts the session before its first await, so the scheduler can't hand this developer other work first.
     void this.message(
@@ -4664,6 +4880,7 @@ export class Swarm {
    * so no repo can hog the slots.
    */
   private schedule() {
+    if (this.recovering) return; // the old work isn't dropped yet
     this.tickUsage();
     this.progressTick();
     if (this.officeUpdateTick()) return; // draining for the office's own update

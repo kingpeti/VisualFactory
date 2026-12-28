@@ -202,26 +202,62 @@ export function sweepScript(fullName: string, keep: string[]): string {
   ].join('\n');
 }
 
-/** Save the worktree's modified files and unpushed commits to BOX_LEFTOVERS. Prints SAVED or NONE. */
+/** Leaves with `otherwise` when the current folder has no `name`. A folder that can't be read is a failure: `[ -e ]` would say there is none. */
+const orLeave = (name: string, otherwise: string) => `FOUND=$(find . -maxdepth 1 -name ${sq(name)}) || exit 1; [ "$FOUND" ] || { ${otherwise}; }`;
+
+/** A new file over this (25 MB) stays out of a cloud machine's leftovers: a build result or a download. */
+const NEW_FILE_MAX_BYTES = 25 * 1024 * 1024;
+
+/**
+ * Save the worktree's modified files, its new (untracked, non-ignored) files and its unpushed commits to BOX_LEFTOVERS.
+ * Prints SAVED or NONE last; a step that fails ends it with that step's exit code and neither. A new file too big for it
+ * is named on a line of its own (LEFT_OUT, on stderr: stdout goes into the index there).
+ */
 export function leftoversScript(fullName: string): string {
   checkRepo(fullName);
+  // As a desk on this PC is saved (workspace.ts): the real bytes and the prefixes a plain `git apply` expects, whatever git is set to there.
+  const format = '--binary --no-ext-diff --no-textconv --no-color --src-prefix=a/ --dst-prefix=b/';
   return [
-    `cd ${sq(boxDeskDir(fullName))} 2>/dev/null || { echo NONE; exit 0; }`,
-    'git rev-parse --verify -q HEAD >/dev/null || { echo NONE; exit 0; }',
-    'D=$(git status --porcelain --untracked-files=no)',
-    'C=$(git rev-list --count HEAD --not --remotes)',
+    `[ -f ${sq(boxDeskDir(fullName))} ] && { echo NONE; exit 0; }`, // a file beside the desks, such as a backup of one
+    `cd ${sq(boxDeskDir(fullName))} || exit 1`, // worktreesScript just listed it
+    orLeave('.git', 'echo NONE; exit 0'),
+    'set -eo pipefail',
+    'git rev-parse --git-dir >/dev/null', // git can't read the desk: that is not the same as nothing to save
+    `T=; X=; trap 'rm -rf "$T" "$X"' EXIT`,
+    // git only warns of a new folder it can't look into, and goes on without it.
+    'W=$(LC_ALL=C git ls-files -o --exclude-standard 2>&1 >/dev/null)',
+    `case "$W" in *'could not open directory'*) printf '%s\\n' "$W" >&2; exit 1;; esac`,
+    // The desk's own branch, as on this PC: the others are earlier tasks, and a squash-merged one looks as if it was never pushed.
+    // Off any branch (a stopped rebase, a look at another commit) the work is on one of them. A new orphan branch has no commit yet.
+    'BASE=HEAD; TIPS=HEAD',
+    'git symbolic-ref -q HEAD >/dev/null || TIPS="HEAD --branches"',
+    'git rev-parse --verify -q HEAD >/dev/null || { BASE=$(git hash-object -t tree /dev/null); TIPS=--branches; }',
+    'D=$(git status --porcelain --untracked-files=normal)', // whatever the repo's or the agent's git settings hide
+    'C=$(git rev-list --count $TIPS --not --remotes)',
     'if [ -z "$D" ] && [ "$C" = 0 ]; then echo NONE; exit 0; fi',
     'T=$(mktemp -d)',
-    'if [ "$C" != 0 ]; then git format-patch -q -o "$T" HEAD --not --remotes; fi',
-    'if [ -n "$D" ]; then git diff HEAD --binary --output="$T/zz-uncommitted.patch"; fi',
+    // format-patch leaves merges out, and with them a conflict's resolution.
+    'M=$(git rev-list --count --merges $TIPS --not --remotes)',
+    `if [ "$M" != 0 ]; then git -c log.diffMerges=first-parent log --reverse -p ${format} -m --first-parent --format=email $TIPS --not --remotes > "$T/0000-unpushed.patch"`,
+    'elif [ "$C" != 0 ]; then git format-patch -q --src-prefix=a/ --dst-prefix=b/ -o "$T" $TIPS --not --remotes; fi',
+    // The new files are added to a copy of the index: whoever looks at the desk finds it as the agent left it. A checkout that was cut off has none.
+    'I=$(git rev-parse --git-path index)',
+    'X=$(mktemp)',
+    'if [ -f "$I" ]; then cp "$I" "$X"; else rm -f "$X"; fi',
+    'export GIT_INDEX_FILE="$X"',
+    '[ -f "$X" ] || git read-tree "$BASE"',
+    'git add -u',
+    `git ls-files -z -o --exclude-standard | while IFS= read -r -d '' F; do if [ ! -L "$F" ]; then [ -f "$F" ] || continue; S=$(wc -c < "$F") || exit 1; if [ "$S" -gt ${NEW_FILE_MAX_BYTES} ]; then printf 'LEFT_OUT %s\\n' "\${F//[[:cntrl:]]/?}" >&2; continue; fi; fi; printf '%s\\0' "$F"; done | git update-index -z --add --stdin`,
+    `git diff --cached "$BASE" ${format} > "$T/zz-uncommitted.patch"`,
     `cat $(ls "$T"/* | sort) > ${sq(BOX_LEFTOVERS)}`,
-    'rm -rf "$T"',
-    'echo SAVED',
+    `if [ -s ${sq(BOX_LEFTOVERS)} ]; then echo SAVED; else echo NONE; fi`,
   ].join('\n');
 }
 
-/** The repos the Box has worktrees for (owner/repo). */
-export const worktreesScript = () => `ls -1 ${sq(`${BOX_HOME}/work`)} 2>/dev/null | sed 's#__#/#' || true`;
+/** The repos the Box has worktrees for (owner/repo); none without the folder. Fails when it can't be listed: its desks are saved by this list. */
+export function worktreesScript(): string {
+  return `cd ${sq(BOX_HOME)} || exit 1; ${orLeave('work', 'exit 0')}; set -o pipefail; ls -1 ${sq(`${BOX_HOME}/work`)}/ | sed 's#__#/#'`;
+}
 
 /** Start a session's CLI in its own tmux server and attach to it (the launcher reads the command line from a file). */
 export function tmuxStart(token: string, cols: number, rows: number): string {
@@ -232,8 +268,14 @@ export function tmuxStart(token: string, cols: number, rows: number): string {
 export const tmuxAttach = (token: string) => `exec tmux -L ${tmuxSocket(token)} attach -t main`;
 export const tmuxAlive = (token: string) => `tmux -L ${tmuxSocket(token)} has-session -t main 2>/dev/null && echo ALIVE || echo GONE`;
 export const tmuxKill = (token: string) => `tmux -L ${tmuxSocket(token)} kill-server >/dev/null 2>&1; rm -rf ${sq(boxSessionDir(token))}; true`;
-/** The office's tmux servers still running in the Box, by socket name. */
-export const tmuxList = () => `for s in /tmp/tmux-$(id -u)/cf-*; do [ -S "$s" ] && tmux -L "$(basename "$s")" has-session 2>/dev/null && basename "$s"; done; true`;
+/** `server NAME` ends with 0 when that tmux server runs, 1 when there is none, 2 when tmux can't say (its own exit code is 1 for that too). */
+const TMUX_SERVER = `server() { local said; said=$(LC_ALL=C tmux -L "$1" has-session 2>&1) && return 0; case "$said" in *'no server running'*|*'error connecting to '*'(No such file or directory)'*) return 1;; esac; return 2; }`;
+/** The office's tmux servers still running in the Box, by socket name. Fails when tmux can't say. */
+export const tmuxList = () =>
+  `${TMUX_SERVER}; for s in /tmp/tmux-$(id -u)/cf-*; do [ -S "$s" ] || continue; server "$(basename "$s")"; case $? in 0) basename "$s";; 1) ;; *) exit 1;; esac; done; true`;
+/** Stop one of them. Fails unless tmux says it is gone. */
+export const tmuxStop = (socket: string) =>
+  `${TMUX_SERVER}; tmux -L ${sq(socket)} kill-server >/dev/null 2>&1; for n in 1 2 3 4 5; do server ${sq(socket)}; [ $? = 1 ] && exit 0; sleep 1; done; exit 1`;
 
 // ---------- signing a CLI in (its own login, kept in the Box user's home) ----------
 
