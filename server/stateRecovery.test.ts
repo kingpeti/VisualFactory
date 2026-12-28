@@ -541,6 +541,7 @@ describe('the work in the copy', { timeout: 20_000 }, () => {
     const sweep = vi.spyOn(internals.boxMachines, 'sweepStrays').mockResolvedValue(true);
     await swarm.init(); // it looks for the rest in a minute, and by then another key was saved, twice
     sweep.mockClear();
+    const putAway = vi.spyOn(internals.boxMachines, 'putAway').mockResolvedValue(undefined);
     const list = vi.spyOn(internals.boxMachines, 'list').mockRejectedValue(failing('ETIMEDOUT'));
     for (const _key of [1, 2]) await internals.stopStrayBoxes();
     expect(list).toHaveBeenCalledTimes(2);
@@ -548,6 +549,16 @@ describe('the work in the copy', { timeout: 20_000 }, () => {
     await vi.advanceTimersByTimeAsync(300_000);
     expect(list).toHaveBeenCalledTimes(3);
     expect(sweep.mock.calls.map(([machine]) => machine)).toEqual(['11005000']);
+
+    // An answer that comes after another look began is of no use to the one before it.
+    let answer: (machines: string[]) => void = () => undefined;
+    list.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+    const before = internals.stopStrayBoxes();
+    await internals.stopStrayBoxes();
+    answer(['11005000', 'stranger']);
+    await before;
+    expect(sweep).toHaveBeenCalledTimes(2);
+    expect(putAway).not.toHaveBeenCalled();
   });
 
   /** Linus's session is about to start in his Box; an old CLI runs there, and in a second Box with his machine's label. */

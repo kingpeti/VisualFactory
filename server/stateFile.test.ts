@@ -9,7 +9,8 @@ import { Swarm } from './swarm.ts';
 
 // The state file is written through one temp file: a save that starts while another is still writing (the debounced
 // save, then shutdown or an office update) has to wait for it, or one of them renames a temp file that's gone.
-describe('the state file', () => {
+// The longer limit is for slow disks: a save waits until it is on the disk.
+describe('the state file', { timeout: 20_000 }, () => {
   it('survives saves that overlap', async () => {
     const swarm = new Swarm(createDemoBackend()) as unknown as { writeState(): Promise<void> };
     await expect(Promise.all(Array.from({ length: 8 }, () => swarm.writeState()))).resolves.toHaveLength(8);

@@ -1125,6 +1125,7 @@ export class Swarm {
       told.add(what);
     };
     const machines = await this.boxMachines.list().catch((error) => failed('look for cloud machines at work', error));
+    if (look !== this.strayLook) return;
     const left = [...new Set(machines ?? [])].filter((machine) => !done.has(machine)); // two Boxes with its label name it twice
     await Promise.all(
       left.map(async (machine) => {
