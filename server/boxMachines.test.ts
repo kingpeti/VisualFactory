@@ -516,7 +516,7 @@ describe('BoxMachines leftovers', () => {
       current = second.api;
       return list();
     };
-    const provider = machines(() => current);
+    const provider = machines(() => current, [], { resettable: () => current === first.api });
     await expect(provider.prepareDesk('a1b2c3d4', 'acme/leftovers', { defaultBranch: 'main' }, 'b')).rejects.toBeInstanceOf(UnsavedBox);
     expect(second.boxes).toHaveLength(1);
     expect([...first.calls, ...second.calls].filter((call) => call.script?.includes('git worktree add'))).toEqual([]);
@@ -807,6 +807,25 @@ describe('BoxMachines leftovers', () => {
     const account = prunedBox('acme/broken');
     account.boxes[0].status = 'paused';
     expect(await machines(account.api)[method]('a1b2c3d4')).toMatchObject({ problem: 'Upstash is down' });
+    expect(account.boxes.map(({ status }) => status)).toEqual(['paused']);
+  });
+
+  it.each([
+    ['saved', async (provider: BoxMachines) => (await provider.saveWork('a1b2c3d4')).problem],
+    ['deleted', async (provider: BoxMachines) => {
+      const { removed, patches, problem } = await provider.remove('a1b2c3d4');
+      return !removed && !problem && patches.length;
+    }],
+  ])('lets a Box that cannot be %s sleep, also when Upstash cannot say whether it runs', async (what, attempt) => {
+    const account = what === 'saved' ? prunedBox('acme/broken') : boxWith('From abc\n+work\n');
+    account.boxes[0].status = 'paused';
+    const { resume } = account.api;
+    account.api.resume = async (id) => {
+      await resume(id);
+      account.api.get = () => Promise.reject(new Error('Upstash is down'));
+    };
+    account.api.remove = () => Promise.reject(new Error('Upstash is down'));
+    expect(await attempt(machines(account.api))).toBeTruthy();
     expect(account.boxes.map(({ status }) => status)).toEqual(['paused']);
   });
 

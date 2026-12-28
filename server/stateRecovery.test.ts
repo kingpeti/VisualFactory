@@ -315,6 +315,12 @@ describe('the work in the copy', { timeout: 20_000 }, () => {
     expect(handsOut().team[0]).toBe('Ada: qa'); // the only one on the floor
   });
 
+  it('goes to QA without the old conversation of its author when the copy does not know it has QA', async () => {
+    const { headRefName } = heldPull();
+    await start({ state: DAMAGED, copy: withAda({ status: 'done', task: 'issue', issueNumber: 1, branch: headRefName, prNumber: 7 }) });
+    expect((JSON.parse(await readState()) as SavedOffice).qa).toMatchObject([{ prNumber: 7, status: 'queued', devSessionId: null }]);
+  });
+
   // The fix may be pushed by now, or the pass withdrawn: neither old findings nor an old pass decide anything.
   it.each([
     ['failed QA', { status: 'failed', fixReason: 'qa' }],
@@ -839,6 +845,50 @@ describe('the work in the copy', { timeout: 20_000 }, () => {
     await account.remove(twin);
     const anew = await nextTask();
     expect(anew).toEqual([`desk in ${(await inUse())[0]}`]);
+  });
+
+  // The desk was allowed before: what is awaited until its reset is the Box, then GitHub's token.
+  it.each([
+    ['saved again when the key was changed there and back while their Box was looked for', 'get', ['key-b', 'key-a'], 1],
+    ['saved again when the key was changed there and back while the token was asked for', 'githubEnv', ['key-b', 'key-a'], 1],
+    ['not saved again when the same key was saved meanwhile', 'get', ['key-a'], 0],
+  ])('is %s', async (_what, moment, keys, saves) => {
+    const { swarm, internals } = await start({ state: office((state) => Object.assign(state.agents[1], { host: 'box', machine: '11005000' })) });
+    await swarm.setCloudKey('key-a');
+    const { agents, repos } = (swarm as unknown as { state: SavedOffice }).state;
+    const linus = agents[1];
+    const account = internals.backend.cloud.boxes('key-a');
+    const save = vi.spyOn(internals.boxMachines, 'saveWork');
+    let desks = 0;
+    const { run } = account;
+    account.run = (id, script, options) => {
+      if (script.includes('git worktree add')) desks++;
+      return run(id, script, options);
+    };
+    const nextTask = async () => {
+      Object.assign(linus, { status: 'preparing', task: 'issue', issueNumber: 9 });
+      let ready: { cwd: string } | null | undefined;
+      void internals.prepare(linus, repos.find(({ id }) => id === linus.repoId), {}, 'swarm/issue-9-linus').then((desk) => (ready = desk));
+      for (let turn = 0; turn < 2000 && ready === undefined; turn++) {
+        await vi.advanceTimersByTimeAsync(500); // the demo's Upstash takes its time
+        await new Promise(setImmediate);
+      }
+      expect(ready).toMatchObject({ cwd: expect.any(String) });
+    };
+    await nextTask();
+    save.mockClear();
+    const change = async () => {
+      for (const key of keys) await swarm.setCloudKey(key);
+    };
+    if (moment === 'get') {
+      const { get } = account;
+      vi.spyOn(account, 'get').mockImplementationOnce(async (id) => (await change(), get(id)));
+    } else {
+      const githubEnv = swarm.cloud.githubEnv.bind(swarm.cloud);
+      vi.spyOn(swarm.cloud, 'githubEnv').mockImplementationOnce(async () => (await change(), githubEnv()));
+    }
+    await nextTask();
+    expect([save.mock.calls.length, desks]).toEqual([saves, 2]);
   });
 
   it('does not hold up the desk of an agent on this computer, whose Box can wait', async () => {

@@ -248,11 +248,13 @@ export class BoxMachines implements MachineProvider {
   async prepareDesk(machine: string, fullName: string, base: DeskBase, branch: string, note?: (text: string) => void): Promise<string> {
     const api = this.api();
     const id = await this.ensure(machine, note);
-    if (this.deps.api() !== api || !this.deps.resettable(machine, id)) {
+    const env = await this.deps.githubEnv();
+    // From here to the reset nothing is awaited: another key could be saved in between.
+    if (!this.deps.resettable(machine, id)) {
       this.ids.set(machine, id); // so it's this one that saveWork saves next
       throw new UnsavedBox(`the work in ${fullName}'s cloud machine is not saved yet`);
     }
-    const r = await api.run(id, prepareDeskScript(fullName, base, branch), { env: await this.deps.githubEnv(), timeoutMs: 15 * 60_000 });
+    const r = await api.run(id, prepareDeskScript(fullName, base, branch), { env, timeoutMs: 15 * 60_000 });
     const lines = r.output.trim().split('\n');
     if (r.code !== 0) throw failure(`Couldn't set up the desk in ${fullName}'s cloud machine`, r.output, this.deps.secrets());
     for (const l of lines.slice(0, -1)) if (/stale git lock|rebuilt/.test(l)) note?.(l.trim());
@@ -330,7 +332,7 @@ export class BoxMachines implements MachineProvider {
       await this.saveDesks(api, box.id, machine, saved);
     } catch (err) {
       problem = (err as Error).message;
-      await this.sleep(machine, api).catch(() => undefined);
+      await this.putToSleep(machine, api, box.id).catch(() => undefined);
     }
     return { patches: await survivors(saved.patches), leftOut: saved.leftOut, problem };
   }
@@ -340,7 +342,7 @@ export class BoxMachines implements MachineProvider {
       await api.remove(id);
     } catch (err) {
       this.deps.log(`could not delete cloud machine ${machine}: ${(err as Error).message}`);
-      await this.sleep(machine, api).catch(() => undefined); // the next sweep tries again
+      await this.putToSleep(machine, api, id).catch(() => undefined); // the next sweep tries again
       return false;
     }
     this.ids.delete(machine);
@@ -542,7 +544,11 @@ export class BoxMachines implements MachineProvider {
 
   private async sleep(machine: string, api = this.deps.api()): Promise<void> {
     const id = await this.running(machine, api);
-    if (!id || !api) return;
+    if (id && api) await this.putToSleep(machine, api, id);
+  }
+
+  /** Doesn't ask first whether it runs: it may well be paused when Upstash can't say. */
+  private async putToSleep(machine: string, api: BoxApi, id: string): Promise<void> {
     await api.pause(id);
     this.setState(machine, 'paused');
   }

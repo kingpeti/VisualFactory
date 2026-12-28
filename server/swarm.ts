@@ -749,7 +749,10 @@ export class Swarm {
       git: () => backend.cloud.gitIdentity(this.user),
       githubEnv: () => this.cloud.githubEnv(),
       state: (machine) => this.boxState(machine),
-      resettable: (machine, boxId) => this.ownerOf(machine, 'box')?.savedOn?.box === boxId,
+      resettable: (machine, boxId) => {
+        const savedOn = this.ownerOf(machine, 'box')?.savedOn;
+        return savedOn?.box === boxId && savedOn.account === this.cloud.account()?.id;
+      },
       made: (machine, boxId) => {
         const savedOn = this.ownerOf(machine, 'box')?.savedOn;
         if (savedOn) savedOn.box = boxId;
@@ -1179,6 +1182,8 @@ export class Swarm {
       this.cutOff(a, 'The swarm server restarted while this agent was working.');
       out.interrupted.push(a);
     }
+    // The first sync may find their pull request, whose fixes would go on with the old conversation.
+    if (this.recovering) for (const agent of out.requeue) Object.assign(agent, { sessionId: null, sessionCli: null });
     for (const r of this.state.repos) this.cleanUpClosed(r);
     for (const [a, step] of plan) if (step === 'clear' && !a.task) out.counts.cleared++;
     out.counts.reattached = out.carryOn.filter((a) => a.role !== 'ceo').length;
