@@ -223,25 +223,30 @@ const BLOCK = /(?:^|[;\n)}])\s{0,40}(then|elif|else|fi)\b/g;
 /** (`&&` is mostly between steps that all run.) */
 const OR_ELSE = /\|\|\s{1,40}(?:export\s{1,9})?$/;
 
-/** What sets a variable. branch: where in the text the branch starts that it stands in, which may not run; undefined for none. */
+/** A part of a text that may not run, and the one around it. */
+interface Branch {
+  parent: Branch | undefined;
+}
+
+/** What sets a variable, and the branch it stands in. */
 interface Setting {
   match: RegExpExecArray;
-  branch: number | undefined;
+  branch: Branch | undefined;
 }
 
 /** All that sets a variable in a text, in order. */
 function settingsOf(text: string): Setting[] {
   const blocks = [...text.matchAll(BLOCK)];
-  const open: number[] = [];
+  let open: Branch | undefined;
   let passed = 0;
   return [...text.matchAll(SETS)].map((match) => {
     const at = match.index;
     for (; passed < blocks.length && blocks[passed].index < at; passed += 1) {
-      const { index, 1: word } = blocks[passed];
-      if (word !== 'then') open.pop();
-      if (word === 'then' || word === 'else') open.push(index);
+      const [, word] = blocks[passed];
+      if (word !== 'then') open = open?.parent;
+      if (word === 'then' || word === 'else') open = { parent: open };
     }
-    return { match, branch: OR_ELSE.test(text.slice(Math.max(0, at - 60), at)) ? at : open.at(-1) };
+    return { match, branch: OR_ELSE.test(text.slice(Math.max(0, at - 60), at)) ? { parent: open } : open };
   });
 }
 
@@ -271,15 +276,18 @@ function valuesOf(text: string, settings: Setting[], office: OfficeAddress): Val
   return values;
 }
 
-const BRANCHES_MAX = 6;
+const BRANCHES_MAX = 40;
 
-/** What a line's variables have, for each way to read it: as if all its branches had run, as if none had, and as if only one had, for the first of them. */
+/** What a line's variables have, for each way to read it: as if all its branches had run, as if none had, and as if only one had, with those around it. */
 function readingsOf(line: string, office: OfficeAddress): Values[] {
   const settings = settingsOf(line);
   const branches = [...new Set(settings.map(({ branch }) => branch))].filter((branch) => branch !== undefined);
-  const without = settings.filter(({ branch }) => branch === undefined);
-  const only = branches.slice(0, BRANCHES_MAX).map((one) => settings.filter(({ branch }) => branch === undefined || branch === one));
-  const ways = branches.length ? [settings, without, ...(branches.length > 1 ? only : [])] : [settings];
+  const alone = (one: Branch | undefined) => {
+    const run = new Set<Branch | undefined>([undefined]);
+    for (let branch = one; branch; branch = branch.parent) run.add(branch);
+    return settings.filter(({ branch }) => run.has(branch));
+  };
+  const ways = branches.length ? [settings, alone(undefined), ...branches.slice(0, BRANCHES_MAX).map(alone)] : [settings];
   return ways.map((way) => valuesOf(line, way, office));
 }
 
