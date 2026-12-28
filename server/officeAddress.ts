@@ -279,8 +279,8 @@ function valuesOf(text: string, settings: Setting[], office: OfficeAddress): Val
   return values;
 }
 
-/** How many branches are read on their own: up to 40, and fewer past 10,000 characters, where each reading takes its time. */
-const branchesMax = (line: string) => Math.ceil(Math.min(40, 400_000 / line.length));
+/** How many branches are read on their own: up to 40, and fewer past 40,000 characters, where each reading takes its time. */
+const branchesMax = (line: string) => Math.ceil(Math.min(40, 1_600_000 / line.length));
 
 /** What a line's variables have, for each way to read it: as if all its branches had run, as if none had, and as if only one had, with those around it. */
 function readingsOf(line: string, office: OfficeAddress): Values[] {
@@ -350,8 +350,9 @@ export function officeInCode(code: string, office: OfficeAddress): OfficeHit | n
   const goesElsewhere = ({ index, 0: call }: RegExpExecArray) => {
     if (PAGE_FETCH.test(filled.slice(index, index + 40))) return true;
     const given = filled.slice(index + call.length, index + call.length + 1000);
-    const own = addressesInParts(`${call}${OWN_OPTIONS.exec(given.replace(HEADERS, ''))?.[0] ?? ''}`);
-    if (own) return !officeIn(own, office);
+    const options = OWN_OPTIONS.exec(given.replace(HEADERS, ''))?.[0] ?? '';
+    const own = addressesInParts(`${call}${options}`);
+    if (own) return !officeIn(`${options} ${own}`, office);
     const [, address, name = ''] = GIVEN.exec(given.slice(0, 330)) ?? [];
     const asked = address ?? (officeNames.has(name) ? '' : valueAt(values, name, Infinity) ?? '');
     return WHOLE_ADDRESS.test(asked) && !officeOpened(asked, office);
@@ -502,16 +503,8 @@ function placesOf(line: string, argv: readonly string[]): number[] {
   return own.length && places.length < PLACES_MAX ? own : [...places, line.length];
 }
 
-const XARGS_MARKER = /\bxargs\b(?:\\\r?\n|[^\n;|&]){0,200}?\s(?:-[0rtx]{0,4}I\s{0,9}|--replace=)(["']?)([^\s"']{1,20})\1/g;
-
-/** The markers a line gives xargs, for the input it puts there. */
-const markersOf = (line: string): string[] => ['{}', ...[...line.matchAll(XARGS_MARKER)].map(([, , marker]) => marker)];
-
-/** What stands in a command for a value from elsewhere in the line: xargs' marker, and a computed word that is no variable, substitution or pattern of file names (cmd's `%i`). */
-function inputsOf({ argv, dynamic }: ShellCommand, markers: string[]): string[] {
-  const computed = argv.filter((word, index) => word && dynamic[index]);
-  return [...markers.filter((marker) => computed.some((word) => word.includes(marker))), ...computed.filter((word) => !/[$`?*[~]/.test(word))];
-}
+/** What stands in a command for a value from elsewhere in the line: xargs' input, and a computed word that is no variable, substitution or pattern of file names (cmd's `%i`). */
+const inputsOf = ({ argv, dynamic, inputs }: ShellCommand): string[] => [...inputs, ...argv.filter((word, index) => dynamic[index] && !/[$`?*[~]/.test(word))].filter(Boolean);
 
 const mentionsOffice = (text: string, office: OfficeAddress) => office.ports.some((port) => text.includes(String(port))) || officeIn(text, office) !== null;
 
@@ -549,7 +542,6 @@ export function officeCalls(line: string, office: OfficeAddress): OfficeCalls {
   const readings = readingsOf(line, office);
   const texts = [...new Set(readings.map((values) => fill(line, values)))];
   if (!texts.some((text) => mentionsOffice(text, office))) return NO_CALLS;
-  const markers = markersOf(line);
   const whole: WholeLine = {
     office,
     named: once(() => firstHit(texts, (text) => officeIn(text, office))),
@@ -561,7 +553,7 @@ export function officeCalls(line: string, office: OfficeAddress): OfficeCalls {
     return [...new Map(filled.map((words) => [words.join('\0'), words])).values()];
   };
   return {
-    command: (command) => firstHit(read(command), (words) => commandCall(words, inputsOf(command, markers), whole)),
+    command: (command) => firstHit(read(command), (words) => commandCall(words, inputsOf(command), whole)),
     // A function runs with the values set after it too.
     unreadable: () => firstHit([...texts, fill(line, readings[0], line.length)], (text) => unreadableCall(text, office)),
   };
