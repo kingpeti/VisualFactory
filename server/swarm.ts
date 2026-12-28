@@ -409,10 +409,10 @@ class SignInNeeded extends Error {
   }
 }
 
-/** A cloud agent signing in: the task it holds (started once they're signed in) and the sign-in in their terminal. */
 /** The first three, and how many more. */
 const firstOf = (names: string[]) => `${names.slice(0, 3).join(', ')}${names.length > 3 ? ` and ${names.length - 3} more` : ''}`;
 
+/** A cloud agent signing in: the task it holds (started once they're signed in) and the sign-in in their terminal. */
 interface SignIn {
   cli: BoxCliId;
   held: (() => void) | null;
@@ -634,6 +634,7 @@ export class Swarm {
   private stateLost = false;
   /** Starting from the copy of the state (startRecovery), until its old work is dropped and saved. */
   private recovering = false;
+  private strayLook = 0; // the newest look for stray Boxes (stopStrayBoxes): it goes on, the ones before it don't
   private agentRt = new Map<string, AgentRuntime>();
   private seenActivity = new Map<string, SeenActivity>(); // agent id -> their latest action in the log
   private shownActivity = new Map<string, AgentActivity | null>(); // agent id -> the activity clients last heard
@@ -1066,7 +1067,8 @@ export class Swarm {
     };
     const inCloud = this.state.agents.filter((agent) => agent.host === 'box' && agent.machine);
     await Promise.all(inCloud.map((agent) => sweep(agent, agent.machine!)));
-    setTimeout(() => void this.stopStrayBoxes(swept), STRAY_BOXES_RETRY_MS);
+    const look = ++this.strayLook;
+    setTimeout(() => void this.stopStrayBoxes(look, swept), STRAY_BOXES_RETRY_MS);
   }
 
   /** Recovery, before the floors sync: what the CEO was at goes, merging waits for the manager, and QA looks at the pull requests again. */
@@ -1113,9 +1115,11 @@ export class Swarm {
    * office doesn't stand still for Upstash. An agent at work by then may have a CLI starting that no record names yet:
    * that Box is left alone and looked into later, another one of theirs isn't. A sign-in that is open is such a session
    * too, so their machine is looked into after it. An ordinary start goes on with this for the machines it couldn't look
-   * into, as the office may have been stopped before a recovery was through with them, and so does another key.
+   * into, as the office may have been stopped before a recovery was through with them, and so does another key. Each new
+   * look (`look`) starts over with every machine, so an earlier one has nothing left to do.
    */
-  private async stopStrayBoxes(done = new Set<string>(), told = new Set<string>()) {
+  private async stopStrayBoxes(look = ++this.strayLook, done = new Set<string>(), told = new Set<string>()) {
+    if (look !== this.strayLook) return;
     const failed = (what: string, error: unknown) => {
       if (!told.has(what)) console.warn(`could not ${what}, trying again every minute: ${oneLine(error)}`);
       told.add(what);
@@ -1137,7 +1141,7 @@ export class Swarm {
       }),
     );
     const answered = machines && (machines.length || this.cloud.boxApi()); // without the key it's empty, and the manager may still add it
-    if (!answered || left.some((machine) => !done.has(machine))) setTimeout(() => void this.stopStrayBoxes(done, told), STRAY_BOXES_RETRY_MS);
+    if (!answered || left.some((machine) => !done.has(machine))) setTimeout(() => void this.stopStrayBoxes(look, done, told), STRAY_BOXES_RETRY_MS);
   }
 
   /**

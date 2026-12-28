@@ -534,6 +534,22 @@ describe('the work in the copy', { timeout: 20_000 }, () => {
     await vi.waitFor(() => expect(open).toBe(true), { timeout: 5000 });
   });
 
+  it('is looked for by one loop, the newest, which looks into every machine again', async () => {
+    const { swarm, internals } = await prepare({ state: office((state) => Object.assign(state.agents[1], { host: 'box', machine: '11005000' })), backend: { listPulls: async () => [] } });
+    vi.spyOn(internals.cloud, 'boxApi').mockReturnValue({});
+    vi.spyOn(internals.backend.cloud, 'reconnect').mockResolvedValue([]);
+    const sweep = vi.spyOn(internals.boxMachines, 'sweepStrays').mockResolvedValue(true);
+    await swarm.init(); // it looks for the rest in a minute, and by then another key was saved, twice
+    sweep.mockClear();
+    const list = vi.spyOn(internals.boxMachines, 'list').mockRejectedValue(failing('ETIMEDOUT'));
+    for (const _key of [1, 2]) await internals.stopStrayBoxes();
+    expect(list).toHaveBeenCalledTimes(2);
+    list.mockResolvedValue(['11005000']);
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(list).toHaveBeenCalledTimes(3);
+    expect(sweep.mock.calls.map(([machine]) => machine)).toEqual(['11005000']);
+  });
+
   /** Linus's session is about to start in his Box; an old CLI runs there, and in a second Box with his machine's label. */
   async function twoBoxes() {
     const { swarm, internals } = await start({ state: office((state) => Object.assign(state.agents[1], { host: 'box', machine: '11005000' })) });
