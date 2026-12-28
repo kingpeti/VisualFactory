@@ -1,6 +1,7 @@
 // Checks the npm package the way a user gets it: packs it, installs it into an empty folder, runs the command
 // and boots the office in demo mode (no GitHub, no Claude). Run `npm run build` first.
 import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
@@ -49,7 +50,8 @@ try {
   console.log(`demo office up: ${state.repos.length} floors, ${state.agents.length} agents, client served`);
 
   // A state file that can't be loaded stops the start: an office that went on would save an empty one over it.
-  const stopped = new Promise((resolve) => server.once('exit', resolve));
+  if (server.exitCode !== null) throw new Error(`the office exited with code ${server.exitCode}`);
+  const stopped = once(server, 'exit', { signal: AbortSignal.timeout(30_000) });
   server.kill();
   await stopped; // the command only opens an office that already runs on the port
   const damagedHome = path.join(tmp, 'damaged-home');
