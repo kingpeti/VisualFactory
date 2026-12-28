@@ -1,0 +1,23 @@
+server/stateRecovery.test.ts
+  s_2b04177b47c46a::t_4e1e0221f42570 544,552-561
+server/swarm.ts
+  s_2b04177b47c46a::t_4e1e0221f42570 1128
+server/stateFile.test.ts
+  s_2b04177b47c46a::t_24e1b086dec118 12-13
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "818a9d490ee1171ea3a4761abb9cc00588336700",
+  "prompts": {},
+  "sessions": {
+    "s_2b04177b47c46a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "23326b94-69a1-40d9-887d-ac86b5b528d8",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Peter Szabó <peti@msoft.hu>"
+    }
+  }
+}
