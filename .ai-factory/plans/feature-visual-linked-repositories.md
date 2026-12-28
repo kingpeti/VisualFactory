@@ -335,7 +335,8 @@ covers install and build only): the office stops with the message, and the state
     issues twice; an onboarding files none and nothing else would study that floor; a stuck pull request that isn't
     `escalated` yet has only its triage job to reach the manager.
   - `sweepMachines()` returns at once (`stateLost`), so machines of people hired after the copy are still there if the
-    manager repairs the file, and `pruneQaShots` waits too. The next start sweeps as usual; unpushed work is saved to
+    manager repairs the file, and `sweepFloor()` (desks and finished branches) and `pruneQaShots` wait too. In a Box no
+    branch is swept before its work is saved (`savedOn`). The next start sweeps as usual; unpushed work is saved to
     leftovers as today. In a Box whose agent the copy doesn't know the CLI would work on, on an issue somebody else gets
     now: before the recovery ends, `init` stops the CLIs there (`sweepStrays(machine, [])` for each of
     `boxMachines.list()` that no agent has) and pauses the Box. It waits at most 30 s for that: the office opens only

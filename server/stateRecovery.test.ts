@@ -33,6 +33,7 @@ interface Internals {
   schedule(): void;
   saveTerminals(all: boolean): Promise<void>;
   sweepMachines(): Promise<void>;
+  sweepFloor(repoId: string): Promise<void>;
   beginTask(agent: { name: string }, job: { task: string; issueNumber?: number; prNumber?: number }): unknown;
   runCeoJob(agent: unknown, job: CeoJob): Promise<void>;
   readyIssues(repo: { id: string }): { issue: { number: number } }[];
@@ -178,6 +179,22 @@ describe('an office whose state file is damaged or gone', { timeout: 20_000 }, (
     await internals.sweepMachines();
     expect(remove).not.toHaveBeenCalled(); // 'stranger' may be somebody's who was hired after the copy
     expect(JSON.parse(await readState())).toMatchObject({ officeId: 'a1b2c3' });
+  });
+
+  // They may be of people and tasks that only the lost state knows.
+  it.each([
+    ['leaves the desks and branches nobody has alone', { state: DAMAGED, copy: savedOffice() }, []],
+    ['removes them at an ordinary start', { state: savedOffice() }, [PIXEL_TODO, WEATHER_API]],
+  ])('%s', async (_what, files, swept) => {
+    const sweepDesks = vi.fn(async (_fullName: string) => ({ desks: 0, folders: 0, branches: 0, patches: [], skipped: [] }));
+    const { swarm, internals } = await start({ ...files, backend: { sweepDesks } });
+    await vi.waitFor(async () => {
+      await vi.advanceTimersByTimeAsync(500); // the demo's clone takes its time
+      expect(swarm.snapshot().repos.map(({ cloneStatus }) => cloneStatus)).toEqual(['ready', 'ready']);
+    }, { timeout: 10_000 });
+    sweepDesks.mockClear();
+    for (const { id } of swarm.snapshot().repos) await internals.sweepFloor(id);
+    expect(sweepDesks.mock.calls.map(([fullName]) => fullName)).toEqual(swept);
   });
 
   it('starts from the copy when the file is gone, and says how to get a new office instead', async () => {
@@ -489,6 +506,19 @@ describe('the work in the copy', { timeout: 20_000 }, () => {
     const asked = waitedFor;
     await vi.advanceTimersByTimeAsync(300_000);
     expect(waitedFor).toBe(asked);
+  });
+
+  it('does not keep the office closed for more than 30 seconds when it cannot be stopped in the Box of an agent', async () => {
+    const { swarm, internals } = await prepare({ state: DAMAGED, copy: office((state) => Object.assign(state.agents[1], { host: 'box', machine: '11005000' })) });
+    vi.spyOn(internals.cloud, 'boxApi').mockReturnValue({});
+    vi.spyOn(internals.backend.cloud, 'reconnect').mockResolvedValue([]);
+    vi.spyOn(internals.boxMachines, 'list').mockResolvedValue(['11005000']);
+    const sweep = vi.spyOn(internals.boxMachines, 'sweepStrays').mockImplementation(never);
+    let open = false;
+    void swarm.init().then(() => (open = true));
+    await vi.waitFor(() => expect(sweep).toHaveBeenCalledTimes(1), { timeout: 15_000 });
+    await vi.advanceTimersByTimeAsync(30_000);
+    await vi.waitFor(() => expect(open).toBe(true), { timeout: 5000 });
   });
 
   /** Linus's session is about to start in his Box; an old CLI runs there, and in a second Box with his machine's label. */

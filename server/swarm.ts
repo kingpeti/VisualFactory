@@ -924,14 +924,7 @@ export class Swarm {
           return [];
         })),
       );
-      // A CLI started just before a crash, that no record names, would work the same desk as the one the office starts.
-      const swept = new Set<string>();
-      const sweep = async (agent: PersistedAgent, machine: string) => {
-        if (await this.boxMachines.sweepStrays(machine, () => this.ownClis(agent)).catch(() => false)) swept.add(machine);
-      };
-      const inCloud = this.state.agents.filter((agent) => agent.host === 'box' && agent.machine);
-      await Promise.all(inCloud.map((agent) => sweep(agent, agent.machine!)));
-      if (!this.recovering) setTimeout(() => void this.stopStrayBoxes(swept), STRAY_BOXES_RETRY_MS); // a recovery does it at once
+      if (!this.recovering) await this.sweepOwnBoxes(); // a recovery looks into every Box before it hands out work (endRecovery), and doesn't wait long
     }
     // Which conversation each CLI is in: one that waits at its prompt may not have told, and then takes no typed text.
     for (const { agentId, cli, resumeId } of back) {
@@ -1063,6 +1056,17 @@ export class Swarm {
         kept,
       ].join(' '),
     );
+  }
+
+  /** An ordinary start: a CLI started just before a crash, that no record names, would work the same desk as the one the office starts. */
+  private async sweepOwnBoxes() {
+    const swept = new Set<string>();
+    const sweep = async (agent: PersistedAgent, machine: string) => {
+      if (await this.boxMachines.sweepStrays(machine, () => this.ownClis(agent)).catch(() => false)) swept.add(machine);
+    };
+    const inCloud = this.state.agents.filter((agent) => agent.host === 'box' && agent.machine);
+    await Promise.all(inCloud.map((agent) => sweep(agent, agent.machine!)));
+    setTimeout(() => void this.stopStrayBoxes(swept), STRAY_BOXES_RETRY_MS);
   }
 
   /** Recovery, before the floors sync: what the CEO was at goes, merging waits for the manager, and QA looks at the pull requests again. */
@@ -2087,6 +2091,7 @@ export class Swarm {
 
   /** Remove the floor's desks, desk folders and swarm/qa branches nobody uses any more; say so when something went. */
   private async sweepFloor(repoId: string) {
+    if (this.stateLost) return; // as in sweepMachines: the lost state may know whose they are
     const repo = this.state.repos.find((r) => r.id === repoId);
     const rt = this.repoRt.get(repoId);
     if (!repo || !rt || rt.cloneStatus !== 'ready') return;

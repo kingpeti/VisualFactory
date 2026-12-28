@@ -175,6 +175,16 @@ describe('BoxMachines', () => {
     expect(calls.filter((c) => c.op === 'run' || c.op === 'resume')).toEqual([]);
   });
 
+  it('deletes finished branches only in a Box whose work is saved', async () => {
+    const { api, calls } = fakeAccount([{ id: 'x', name: 'cubefarm-k3f9qa-a1b2c3d4', labels: boxLabels('k3f9qa', 'a1b2c3d4'), status: 'running' }], () => ({ code: 0, output: 'SWEPT swarm/issue-1-ada\n' }));
+    let saved: string | null = null;
+    const m = machines(api, [], { resettable: (_machine, boxId) => boxId === saved });
+    expect(await m.sweep('a1b2c3d4', 'acme/web', [])).toBe(0);
+    expect(calls).toEqual([]);
+    saved = 'x';
+    expect(await m.sweep('a1b2c3d4', 'acme/web', [])).toBe(1);
+  });
+
   it("lists this office's machines only", async () => {
     const { api } = fakeAccount([
       { id: '1', name: 'a', labels: boxLabels('k3f9qa', 'a1b2c3d4'), status: 'running' },

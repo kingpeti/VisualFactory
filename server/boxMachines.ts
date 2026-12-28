@@ -295,7 +295,7 @@ export class BoxMachines implements MachineProvider {
 
   async sweep(machine: string, fullName: string, keep: string[]): Promise<number> {
     const id = await this.running(machine);
-    if (!id) return 0;
+    if (!id || !this.deps.resettable(machine, id)) return 0; // work that isn't saved yet may be on a branch of a task the state has lost
     const r = await this.api().run(id, sweepScript(fullName, keep), { timeoutMs: 60_000 });
     return r.output.split('\n').filter((l) => l.startsWith('SWEPT ')).length;
   }
