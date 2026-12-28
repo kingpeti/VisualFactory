@@ -216,16 +216,16 @@ const ONE_COMMAND = new RegExp(
   + String.raw`(?:[ \t]|\\\r?\n){1,9}(?!\w{1,60}=)[\w./]`,
 );
 
-/** The same for a shell with a script in single quotes, which reads the value itself (`SWARM_PORT=4400 bash -c 'curl localhost:$SWARM_PORT'`). */
+/** The same up to the end of a shell's script in single quotes, which reads the value itself (`SWARM_PORT=4400 bash -c 'curl localhost:$SWARM_PORT'`). */
 const OWN_SCRIPT = /^["']?(?:[ \t]{1,9}\w{1,60}=(?:"[^"\n]{0,300}"|[^\s;&|"']{0,300})){0,9}(?:[ \t]{1,9}[\w./-]{1,60}){0,5}[ \t]{1,9}(?:ba|da|z)?sh[ \t]{1,9}-\w{0,5}c[ \t]{1,9}'[^']{0,5000}'/;
 
-/** `SWARM_PORT=4400 node ...` sets it for that command, and leaves the name's own value as it is. */
-function isForOneCommand(text: string, { index, 0: whole, 3: name }: RegExpExecArray): boolean {
+/** Where a bash value ends that is for one command only, which leaves the name's own as it is: with the script that reads it, or at once (`SWARM_PORT=4400 node ...`). Undefined for one that stays. */
+function endOf(text: string, { index, 0: whole, 3: name }: RegExpExecArray): number | undefined {
+  if (!whole.startsWith(`${name}=`)) return undefined;
   const end = index + whole.length;
-  if (!whole.startsWith(`${name}=`)) return false;
   const script = OWN_SCRIPT.exec(text.slice(end, end + 6000))?.[0];
-  if (script && text.lastIndexOf('$') < end + script.length) return false; // nothing after it uses a variable
-  return ONE_COMMAND.test(text.slice(end, end + 1000));
+  if (script) return end + script.length;
+  return ONE_COMMAND.test(text.slice(end, end + 1000)) ? index : undefined;
 }
 
 const BLOCK = /(?:^|[;\n)}])\s{0,40}(then|elif|else|fi)\b/g;
@@ -259,16 +259,17 @@ function settingsOf(text: string): Setting[] {
   });
 }
 
-/** What one match of SETS gives a variable, by its key in Values; null for a bash value that is for one command only. */
-function settingOf(text: string, match: RegExpExecArray, values: Values, office: OfficeAddress): { key: string; name: string; value: string } | null {
+/** What one match of SETS gives a variable, by its key in Values, and where that ends if the name had a value before; null when it ends at once. */
+function settingOf(text: string, match: RegExpExecArray, values: Values, office: OfficeAddress): { key: string; name: string; value: string; end?: number } | null {
   const { index: at, 0: whole, 1: item, 2: list, 3: variable, 4: assigned } = match;
   const name = item ?? variable;
   const anyCase = `$${name.toLowerCase()}`;
   const key = whole.slice(0, whole.indexOf(name)).includes('$') ? anyCase : name;
   if (item) return { key, name, value: loopItem(fill(list, values, at), office) };
   const isSet = values.has(name) || values.has(anyCase);
-  if (isSet && isForOneCommand(text, match)) return null;
-  return { key, name, value: fill(assigned.replace(/^["'`]/, ''), values, at) };
+  const end = isSet ? endOf(text, match) : undefined;
+  if (end === at) return null;
+  return { key, name, value: fill(assigned.replace(/^["'`]/, ''), values, at), end };
 }
 
 /** What a text's settings leave. SWARM_PORT and SWARM_CLIENT_PORT are the office's until then: sessions inherit them. */
@@ -278,10 +279,21 @@ function valuesOf(text: string, settings: Setting[], office: OfficeAddress): Val
     for (const key of keys) values.set(key, values.get(key) ?? []).get(key)?.push(given);
   };
   if (office.ports.length) give(['$swarm_port', '$swarm_client_port', '*swarm_port', '*swarm_client_port'], { from: -1, value: String(office.ports[0]) });
+  let ending: { keys: string[]; given: Given }[] = []; // what the names had before the script that is open, the first value of each last
+  const endBefore = (at: number) => {
+    for (const { keys, given } of ending.filter(({ given: { from } }) => from <= at)) give(keys, given);
+    ending = ending.filter(({ given: { from } }) => from > at);
+  };
   for (const { match } of settings) {
+    endBefore(match.index);
     const setting = settingOf(text, match, values, office);
-    if (setting) give([setting.key, `*${setting.name.toLowerCase()}`], { from: match.index, value: setting.value.slice(0, 300) });
+    if (!setting) continue;
+    const { key, name, value, end } = setting;
+    const keys = [key, `*${name.toLowerCase()}`];
+    if (end !== undefined) ending.unshift({ keys, given: { from: end, value: valueAt(values, name, match.index) ?? '' } });
+    give(keys, { from: match.index, value: value.slice(0, 300) });
   }
+  endBefore(text.length);
   return values;
 }
 
@@ -328,7 +340,7 @@ const HOST_PROPERTY = /\bhost(?:name)?["']?\s{0,9}[:=]\s{0,9}["'`]([^"'`\s]{1,25
 const REQUEST_OPTIONS = /\b(?:get|request|connect|createConnection)\s{0,9}\(\s{0,9}\{[^{}]*$/;
 const HEADERS = /\bheaders["']?\s{0,9}:\s{0,9}\{[^{}]{0,1000}\}/gi;
 /** The options written into a call, when nothing in them may name another host and port. */
-const OWN_OPTIONS = /^\s{0,9}\{(?![^{}]{0,1000}(?:\.\.\.|\b(?:base)?ur[li]\b))[^{}]{0,1000}\}/i;
+const OWN_OPTIONS = /^\s{0,9}\{(?![^{}]{0,1000}(?:\.\.\.|(?<=[\s{,"'`[])(?:base)?ur[li]\b))[^{}]{0,1000}\}/i;
 /** A value that is an address, whatever it is the value of; one named in a path (`/?next=http://...`) is none. */
 const ADDRESS_VALUE = /:\s{0,9}["'`]((?:http|ws)s?:\/\/[^\s"'`]{1,300})/gi;
 
@@ -344,11 +356,13 @@ function addressesInParts(code: string): string {
   }).join(' ');
 }
 
-const COMMENTS = /\/\*[^*]{0,1000}\*\//g;
+/** A comment, or a string, as that may hold a comment's marks (`accept: '*\/*'`). */
+const COMMENT_OR_STRING = /\/\*[^*]{0,1000}\*\/|(["'`])(?:\\.|(?!\1)[^\\\n]){0,1000}\1/g;
 
 /** Whether the options written into a call send it past the office; null when they name no host and port. */
 function optionsGoElsewhere(call: string, given: string, office: OfficeAddress): boolean | null {
-  const options = OWN_OPTIONS.exec(given.replace(COMMENTS, '').replace(HEADERS, ''))?.[0] ?? '';
+  const read = given.replace(COMMENT_OR_STRING, (found) => (found.startsWith('/*') ? '' : found));
+  const options = OWN_OPTIONS.exec(read.replace(HEADERS, ''))?.[0] ?? '';
   const own = addressesInParts(`${call}${options}`);
   if (!own) return null;
   return !officeIn(own, office) && ![...options.matchAll(ADDRESS_VALUE)].some(([, value]) => officeOpened(value, office));
