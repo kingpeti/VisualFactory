@@ -145,11 +145,11 @@ export function officeOpened(address: string, office: OfficeAddress): OfficeHit 
 const NAME = String.raw`[A-Za-z_]\w{0,60}`;
 /**
  * A loop with its list (`for port in 3000 4317`, `foreach ($p in 1,2)`), or `BASE=x`, `$base = "x"`, `const port = 4317`:
- * the value, a quoted one with the quote before it. A name right after a quote is text (`-w "url=%{url_effective}"`).
+ * the value, a quoted one with the quote before it (and without Python's `f`). A name right after a quote is text (`-w "url=%{url_effective}"`).
  */
 const SETS = new RegExp(
   String.raw`\bfor(?:each)?\s{0,9}\(?(?:const|let|var)?\s{0,9}\$?(${NAME})\s{1,9}(?:in|of)\s{1,9}([^;\n{]{1,300})`
-  + String.raw`|(?<![\w$"'-])(?:\$(?:env:)?)?(${NAME})\s*:?=(?![=>])\s*("[^"\n]{0,300}|'[^'\n]{0,300}|\x60[^\x60\n]{0,300}|[^\s"'\x60;&|()]{1,300})`,
+  + String.raw`|(?<![\w$"'-])(?:\$(?:env:)?)?(${NAME})\s*:?=(?![=>])\s*(?:[frbu]{1,2}(?=["']))?("[^"\n]{0,300}|'[^'\n]{0,300}|\x60[^\x60\n]{0,300}|[^\s"'\x60;&|()]{1,300})`,
   'gi',
 );
 /** `$BASE`, `${BASE}`, `${PORT:-4317}`, `$env:BASE`, PowerShell's `$($port)`, Python's `{port}`, cmd's `%PORT%`. */
@@ -216,10 +216,16 @@ const ONE_COMMAND = new RegExp(
   + String.raw`(?:[ \t]|\\\r?\n){1,9}(?!\w{1,60}=)[\w./]`,
 );
 
+/** The same for a shell with a script in single quotes, which reads the value itself (`SWARM_PORT=4400 bash -c 'curl localhost:$SWARM_PORT'`). */
+const OWN_SCRIPT = /^["']?(?:[ \t]{1,9}\w{1,60}=(?:"[^"\n]{0,300}"|[^\s;&|"']{0,300})){0,9}(?:[ \t]{1,9}[\w./-]{1,60}){0,5}[ \t]{1,9}(?:ba|da|z)?sh[ \t]{1,9}-\w{0,5}c[ \t]{1,9}'[^']{0,5000}'/;
+
 /** `SWARM_PORT=4400 node ...` sets it for that command, and leaves the name's own value as it is. */
 function isForOneCommand(text: string, { index, 0: whole, 3: name }: RegExpExecArray): boolean {
   const end = index + whole.length;
-  return whole.startsWith(`${name}=`) && ONE_COMMAND.test(text.slice(end, end + 1000));
+  if (!whole.startsWith(`${name}=`)) return false;
+  const script = OWN_SCRIPT.exec(text.slice(end, end + 6000))?.[0];
+  if (script && text.lastIndexOf('$') < end + script.length) return false; // nothing after it uses a variable
+  return ONE_COMMAND.test(text.slice(end, end + 1000));
 }
 
 const BLOCK = /(?:^|[;\n)}])\s{0,40}(then|elif|else|fi)\b/g;
@@ -322,9 +328,9 @@ const HOST_PROPERTY = /\bhost(?:name)?["']?\s{0,9}[:=]\s{0,9}["'`]([^"'`\s]{1,25
 const REQUEST_OPTIONS = /\b(?:get|request|connect|createConnection)\s{0,9}\(\s{0,9}\{[^{}]*$/;
 const HEADERS = /\bheaders["']?\s{0,9}:\s{0,9}\{[^{}]{0,1000}\}/gi;
 /** The options written into a call, when nothing in them may name another host and port. */
-const OWN_OPTIONS = /^\s{0,9}\{(?![^{}]{0,1000}(?:\.\.\.|\b(?:base)?ur[li]["']?\s{0,9}[:,}]))[^{}]{0,1000}\}/i;
+const OWN_OPTIONS = /^\s{0,9}\{(?![^{}]{0,1000}(?:\.\.\.|\b(?:base)?ur[li]\b))[^{}]{0,1000}\}/i;
 /** A value that is an address, whatever it is the value of; one named in a path (`/?next=http://...`) or a comment is none. */
-const ADDRESS_VALUE = /["'`]((?:http|ws)s?:\/\/[^\s"'`]{1,300})/gi;
+const ADDRESS_VALUE = /:\s{0,9}["'`]((?:http|ws)s?:\/\/[^\s"'`]{1,300})/gi;
 
 /** The addresses that code gives as a port and a host of the same object or call, in any order (`{ port: 4317, path: '/x', hostname: 'localhost' }`). */
 function addressesInParts(code: string): string {
@@ -506,7 +512,10 @@ function placesOf(line: string, argv: readonly string[]): number[] {
 }
 
 /** What stands in a command for a value from elsewhere in the line: xargs' input, and a computed word that is no variable, substitution or pattern of file names (cmd's `%i`). */
-const inputsOf = ({ argv, dynamic, inputs }: ShellCommand): string[] => [...inputs, ...argv.filter((word, index) => dynamic[index] && !/[$`?*[~]/.test(word))].filter(Boolean);
+function inputsOf({ argv, dynamic, inputs }: ShellCommand): string[] {
+  const computed = argv.filter((word, index) => dynamic[index] && !/[$`?*[~]/.test(word));
+  return [...inputs, ...computed].filter((input) => input !== ''); // a word that is all input is seen by itself
+}
 
 const mentionsOffice = (text: string, office: OfficeAddress) => office.ports.some((port) => text.includes(String(port))) || officeIn(text, office) !== null;
 
