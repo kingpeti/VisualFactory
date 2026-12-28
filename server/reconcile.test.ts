@@ -47,6 +47,7 @@ describe('reconcileStep', () => {
   it('never resumes a session in a desk that is gone (exit 267: the directory name is invalid)', () => {
     expect(reconcileStep(agent({ deskExists: false }))).toBe('requeue');
     expect(reconcileStep(agent({ status: 'preparing', deskExists: false, resumable: false }))).toBe('requeue');
+    expect(reconcileStep(agent({ status: 'preparing', resumable: false }))).toBe('requeue'); // it was being set up: nothing ran yet
   });
 
   it('resumes what can be resumed and puts the rest back in line', () => {
@@ -57,6 +58,7 @@ describe('reconcileStep', () => {
 
   it('keeps cards that wait for something, and requeues a failed or stopped one whose desk is gone', () => {
     expect(reconcileStep(agent({ status: 'done', deskExists: false }))).toBe('keep');
+    expect(reconcileStep(agent({ status: 'idle', deskExists: false }))).toBe('keep');
     expect(reconcileStep(agent({ status: 'error' }))).toBe('keep');
     expect(reconcileStep(agent({ status: 'stopped' }))).toBe('keep');
     expect(reconcileStep(agent({ status: 'error', deskExists: false }))).toBe('requeue');
