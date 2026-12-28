@@ -128,6 +128,19 @@ async function start(files: Parameters<typeof prepare>[0]) {
   return opened;
 }
 
+/** Lets the demo's Upstash answer, which takes its time, until this settles. The disk is a real one, so the limit is in real time. */
+async function settled<Result>(work: Promise<Result>): Promise<Result> {
+  let open = true;
+  void work.catch(() => undefined).then(() => (open = false));
+  const began = performance.now();
+  while (open) {
+    if (performance.now() - began > 10_000) throw new Error('still not settled after 10 seconds');
+    await vi.advanceTimersByTimeAsync(500);
+    await new Promise(setImmediate);
+  }
+  return work;
+}
+
 beforeEach(async () => {
   await fs.rm(HOME_DIR, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); // this file's own (vitest.setup.ts)
   offices = [];
@@ -873,13 +886,8 @@ describe('the work in the copy', { timeout: 20_000 }, () => {
     const nextTask = async () => {
       steps.length = 0;
       Object.assign(linus, { status: 'preparing', task: 'issue', issueNumber: 9 });
-      let done = false;
-      void internals.prepare(linus, repos.find(({ id }) => id === linus.repoId), {}, 'swarm/issue-9-linus').then(() => (done = true));
-      for (let turn = 0; turn < 2000 && !done; turn++) {
-        await vi.advanceTimersByTimeAsync(500); // the demo's Upstash takes its time
-        await new Promise(setImmediate);
-      }
-      expect([done, linus.lastError]).toEqual([true, null]);
+      await settled(internals.prepare(linus, repos.find(({ id }) => id === linus.repoId), {}, 'swarm/issue-9-linus'));
+      expect(linus.lastError).toBeNull();
       return [...steps];
     };
     linus.lastError = null;
@@ -924,12 +932,7 @@ describe('the work in the copy', { timeout: 20_000 }, () => {
     };
     const nextTask = async () => {
       Object.assign(linus, { status: 'preparing', task: 'issue', issueNumber: 9 });
-      let ready: { cwd: string } | null | undefined;
-      void internals.prepare(linus, repos.find(({ id }) => id === linus.repoId), {}, 'swarm/issue-9-linus').then((desk) => (ready = desk));
-      for (let turn = 0; turn < 2000 && ready === undefined; turn++) {
-        await vi.advanceTimersByTimeAsync(500); // the demo's Upstash takes its time
-        await new Promise(setImmediate);
-      }
+      const ready = await settled(internals.prepare(linus, repos.find(({ id }) => id === linus.repoId), {}, 'swarm/issue-9-linus'));
       expect(ready).toMatchObject({ cwd: expect.any(String) });
     };
     await nextTask();

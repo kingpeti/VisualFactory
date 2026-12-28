@@ -50,7 +50,7 @@ try {
   console.log(`demo office up: ${state.repos.length} floors, ${state.agents.length} agents, client served`);
 
   // A state file that can't be loaded stops the start: an office that went on would save an empty one over it.
-  if (server.exitCode !== null) throw new Error(`the office exited with code ${server.exitCode}`);
+  if (server.exitCode !== null || server.signalCode) throw new Error(`the office exited with ${server.signalCode ?? `code ${server.exitCode}`}`);
   const stopped = once(server, 'exit', { signal: AbortSignal.timeout(30_000) });
   server.kill();
   await stopped; // the command only opens an office that already runs on the port
