@@ -526,8 +526,9 @@ const PLACES_MAX = 20;
 
 /** Where in the line a command stands that uses a variable: after its program, a word like its first with one. The same command may stand there twice. */
 function placesOf(line: string, argv: readonly string[]): number[] {
-  const word = argv.find((text) => text.search(USES) >= 0);
-  if (!word) return [line.length];
+  const used = argv.find((text) => text.search(USES) >= 0);
+  if (!used) return [line.length];
+  const word = line.includes(used) ? used : used.match(USES)?.[0] ?? used; // argv has no quotes: `localhost:"$PORT"/api` is found by its variable
   const places: number[] = [];
   for (let at = line.indexOf(word); at >= 0 && places.length < PLACES_MAX; at = line.indexOf(word, at + 1)) places.push(at);
   const own = places.filter((at) => line.slice(Math.max(0, at - 300), at).split(/[;&|\n]/).at(-1)?.toLowerCase().includes(argv[0]));
