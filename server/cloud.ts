@@ -231,7 +231,7 @@ export class Cloud {
     const key = raw.trim();
     const api = key ? await this.open(key) : null;
     const changed = key !== (this.secrets.upstashBoxKey ?? '');
-    this.api = api;
+    if (changed) this.api = api; // the same connection means the same account, all along
     this.secrets.upstashBoxKey = key || undefined;
     if (changed) this.secrets.upstashKeyUse = key ? randomUUID() : undefined;
     this.keyError = null;

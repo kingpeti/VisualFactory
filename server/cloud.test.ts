@@ -124,6 +124,17 @@ describe('Cloud', () => {
     return { cloud, dir, views, live, changes };
   };
 
+  it('keeps its connection while the key stays the same, and makes another one after a change there and back', async () => {
+    const { cloud } = await setup();
+    await cloud.setKey('good-key');
+    const first = cloud.boxApi();
+    await cloud.setKey('good-key');
+    expect(cloud.boxApi()).toBe(first);
+    for (const key of ['good-key-2', 'good-key']) await cloud.setKey(key);
+    expect(cloud.boxApi()).toEqual(expect.any(Object));
+    expect(cloud.boxApi()).not.toBe(first);
+  });
+
   it('says at once that another account is in use, also when its key cannot be written down', async () => {
     const { cloud, dir, changes } = await setup();
     await expect(cloud.setKey('bad-key')).rejects.toThrow();

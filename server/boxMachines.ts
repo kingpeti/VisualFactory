@@ -250,7 +250,7 @@ export class BoxMachines implements MachineProvider {
     const id = await this.ensure(machine, note);
     const env = await this.deps.githubEnv();
     // From here to the reset nothing is awaited: another key could be saved in between.
-    if (!this.deps.resettable(machine, id)) {
+    if (this.deps.api() !== api || !this.deps.resettable(machine, id)) {
       this.ids.set(machine, id); // so it's this one that saveWork saves next
       throw new UnsavedBox(`the work in ${fullName}'s cloud machine is not saved yet`);
     }

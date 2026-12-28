@@ -516,7 +516,7 @@ describe('BoxMachines leftovers', () => {
       current = second.api;
       return list();
     };
-    const provider = machines(() => current, [], { resettable: () => current === first.api });
+    const provider = machines(() => current);
     await expect(provider.prepareDesk('a1b2c3d4', 'acme/leftovers', { defaultBranch: 'main' }, 'b')).rejects.toBeInstanceOf(UnsavedBox);
     expect(second.boxes).toHaveLength(1);
     expect([...first.calls, ...second.calls].filter((call) => call.script?.includes('git worktree add'))).toEqual([]);
