@@ -138,7 +138,7 @@ Its files are moving into modules, one folder each (D-006, `.ai-factory/plans/fe
 - `core/requestBoundary.ts`: the request boundary (#14), in front of every request and websocket upgrade: refuses Hosts it
   doesn't answer to (DNS rebinding) and other sites' Origins and Fetch Metadata (CSRF); trusts loopback, IP addresses,
   this PC's name, `.ts.net`, "Office address for links" and `SWARM_ALLOWED_ORIGINS`; pure `checkRequest`, adapters.
-- `qaShots.ts`: QA's screenshots of each PR's latest round, kept for the app viewer's QA panel.
+- `pipeline/qaShots.ts`: QA's screenshots of each PR's latest round, kept for the app viewer's QA panel.
 - `previews/previewRunner.ts`: checks out, installs and runs a floor's app in its preview worktree; kills the process tree.
 - `core/httpError.ts`: `HttpError(status, message)`.
 - `core/restInput.ts`: REST input (D-004): `parse(schema, value)` (HttpError 400 `field: problem`) and the routes' zod
@@ -157,23 +157,23 @@ Its files are moving into modules, one folder each (D-006, `.ai-factory/plans/fe
   call the office. `index.ts` sets it (`setOfficeAddress`) before kept CLIs are taken back; the rules read it at each call.
 - `core/log.ts`: `debugLog(scope, message, data?)`, verbose logs printed only when `SWARM_DEBUG` turns the scope on (`1` or
   `*` for all, or a list like `merge,holds`).
-- `officeUpdate.ts`: the office's self-update: the drain decision, the launcher contract (IPC, `last-update.json`).
-- `officeLock.ts`: one office per `SWARM_HOME`: `claimOffice` makes `<SWARM_HOME>/office.lock/<epoch>` (pid, port), takes over a dead
+- `lifecycle/officeUpdate.ts`: the office's self-update: the drain decision, the launcher contract (IPC, `last-update.json`).
+- `lifecycle/officeLock.ts`: one office per `SWARM_HOME`: `claimOffice` makes `<SWARM_HOME>/office.lock/<epoch>` (pid, port), takes over a dead
   office's lock, refuses a live one; `index.ts` claims it before `new Swarm`.
-- `stateFile.ts`: the state file at a start: `loadStateFile` falls back to the copy of the last start
+- `lifecycle/stateFile.ts`: the state file at a start: `loadStateFile` falls back to the copy of the last start
   (`state.json.last-good`, renewed once the office runs) when the file is damaged, which is set aside, or gone, and
   refuses a damaged one without a copy (`StateFileError`: exit 1). `Swarm`'s `startRecovery` / `endRecovery` drop the
   copy's old work before anything is saved or handed out.
-- `pacing.ts`: pacing new work after Claude's usage warnings: the start/skip decision and the usage state.
-- `presence.ts`: shared presence: relays tabs' poses, emotes and pings on `/ws` to their floor (pure interest and rate
+- `pipeline/pacing.ts`: pacing new work after Claude's usage warnings: the start/skip decision and the usage state.
+- `world/presence.ts`: shared presence: relays tabs' poses, emotes and pings on `/ws` to their floor (pure interest and rate
   rules), never saved; `demoVisitors.ts` walks the demo's fake visitors. Names and limits in `shared/presence.ts`.
-- `voice.ts`: phone messages read aloud (docs/voice.md): the ElevenLabs key in `secrets.json`, voices, cached clips;
+- `messages/voice.ts`: phone messages read aloud (docs/voice.md): the ElevenLabs key in `secrets.json`, voices, cached clips;
   `elevenlabs.ts` is its REST client. The words spoken come from `shared/speech.ts`. `core/secrets.ts`: that file's reads and merged writes.
-- `notifier.ts`: notifications (docs/pocket.md): the rate-limited fan-out to open tabs (desktop), Web Push and the chat
+- `messages/notifier.ts`: notifications (docs/pocket.md): the rate-limited fan-out to open tabs (desktop), Web Push and the chat
   apps' webhooks (secrets in `secrets.json`, push keys and devices in `push.json`), behind `Backend.notify`; `notify.ts`
   is its pure part (formatting, the per-event rate limit, webhook checks), `webPush.ts` VAPID and RFC 8291 encryption,
   `shared/notify.ts` the settings. `pwa.ts`: the installable app's service worker, served at `/sw.js`.
-- `journal.ts`: the time-lapse journal (`<SWARM_HOME>/journal/<day>/`): records what `Swarm.broadcast` sends, a file
+- `history/journal.ts`: the time-lapse journal (`<SWARM_HOME>/journal/<day>/`): records what `Swarm.broadcast` sends, a file
   per 10-minute keyframe, pruning, and the reads behind `/api/journal/*`. The rules (what's kept, secrets, seeking,
   marks) are in `shared/journal.ts`; `journalSample.ts` is the demo's made-up day.
 
@@ -258,7 +258,7 @@ Client (`client/`, Vite root; React 19, R3F, drei, zustand):
   limits, state rules (404/409) and the tested sanitizers stay in Swarm, typed `z.unknown()` at the route. Complete
   schemas use `z.object` (unknown keys dropped); pass `req.body ?? {}` only when every field is optional. Agent
   callbacks (`/api/hooks`, `/api/mcp`) and raw bodies (`/api/voice/transcribe`) are outside this rule. Exception:
-  `server/sendBack.ts` keeps `requestChangesBody` and `parseSendBackNote`; there the note limits (1000 characters for
+  `server/pipeline/sendBack.ts` keeps `requestChangesBody` and `parseSendBackNote`; there the note limits (1000 characters for
   a send-back, 4000 for request changes) are checked in zod, with their tests in `sendBack.test.ts`.
 - CEO tools: zod input schemas, errors worded so the CEO can act on them, small outputs.
 - Windows first (the office runs on Windows):

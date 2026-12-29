@@ -7,7 +7,7 @@ import { officeToolName } from './cliRules.ts';
 import { HttpError } from '#core/httpError.ts';
 import { ONE_TURN } from './prompts.ts';
 import { cliChoice, effortChoice } from '#core/restInput.ts';
-import { MAX_TRIAGES, type TriagePr } from './triage.ts';
+import { MAX_TRIAGES, type TriagePr } from '#pipeline/triage.ts';
 
 // The CEO: a coding-agent session (read-only, on any of the CLIs) in the lobby that runs the company instead of writing code.
 // It studies each floor's repo, sizes its team of interchangeable agents from its throughput (team changes the

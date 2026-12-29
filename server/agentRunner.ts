@@ -4,7 +4,7 @@ import { query, type Options, type SDKMessage, type SDKUserMessage } from '@anth
 import type { AgentCli, AgentRole, AgentTask, EffortLevel, LogKind } from '../shared/types.ts';
 import type { BoxTarget } from '#cloud/boxCli.ts';
 import type { OfficeTools } from './ceo.ts';
-import type { UsageWarning } from './pacing.ts';
+import type { UsageWarning } from '#pipeline/pacing.ts';
 import type { AgentTerminal } from '#terminal/terminal.ts';
 import { browserProblem, playwrightMcp } from './browser.ts';
 import { CLAUDE_CEO_DENIED_TOOLS, claudeAddDirs, claudeCanUseTool, claudeSdkOptions, sessionRulesOf } from './cliRules.ts';

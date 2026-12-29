@@ -13,9 +13,9 @@ import { MACHINES_DIR } from '#repos/workspace.ts';
 import { realBackend } from './backend.ts';
 import { handleHook, handleMcp, setOfficeUrl } from './cliRunner.ts';
 import { createDemoBackend } from './demo.ts';
-import { parseRange } from './journal.ts';
-import { underLauncher } from './officeUpdate.ts';
-import { serviceWorkerSource, swVersion } from './pwa.ts';
+import { parseRange } from '#history/journal.ts';
+import { underLauncher } from '#lifecycle/officeUpdate.ts';
+import { serviceWorkerSource, swVersion } from '#messages/pwa.ts';
 import {
   agentPatchBody,
   approveBody,
@@ -62,14 +62,14 @@ import {
   webhookBody,
 } from '#core/restInput.ts';
 import { screenStatus } from './screenReply.ts';
-import { parseSendBackNote, requestChangesBody } from './sendBack.ts';
+import { parseSendBackNote, requestChangesBody } from '#pipeline/sendBack.ts';
 import { handleGateway, upgradeGateway } from '#previews/previewGateway.ts';
-import { PresenceHub } from './presence.ts';
+import { PresenceHub } from '#world/presence.ts';
 import { boundaryTrust, createBoundary, type BoundaryTrust } from '#core/requestBoundary.ts';
 import { debugLog } from '#core/log.ts';
 import { setOfficeAddress } from '#rules/officeAddress.ts';
-import { claimOffice } from './officeLock.ts';
-import { StateFileError } from './stateFile.ts';
+import { claimOffice } from '#lifecycle/officeLock.ts';
+import { StateFileError } from '#lifecycle/stateFile.ts';
 import { HttpError, Swarm } from './swarm.ts';
 
 // One office per SWARM_HOME, claimed before anything touches the home (a test importing this file would claim its own per-file home).
@@ -381,7 +381,7 @@ app.post('/api/progress/demo', route((req) => swarm.demoProgress(parse(demoProgr
 // Serve the built client: the published package, or `npm start` after `npm run build`.
 const dist = path.resolve(import.meta.dirname, '../dist');
 if (fs.existsSync(dist)) {
-  // The installable app's worker, versioned by the build and the office's commit so an update replaces it (server/pwa.ts).
+  // The installable app's worker, versioned by the build and the office's commit so an update replaces it (server/messages/pwa.ts).
   app.get('/sw.js', (_req, res) => {
     const html = fs.readFileSync(path.join(dist, 'index.html'), 'utf8');
     res.setHeader('Content-Type', 'text/javascript; charset=utf-8');

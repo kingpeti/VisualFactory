@@ -12,8 +12,13 @@ const MODULES: Record<string, string[]> = {
   rules: ['core'],
   repos: ['core'],
   terminal: [],
+  world: [],
+  pipeline: ['core', 'repos'],
+  messages: ['core'],
+  history: ['core'],
   cloud: ['core', 'rules', 'repos', 'terminal'],
   previews: ['core', 'repos'],
+  lifecycle: ['core', 'repos', 'history'],
 };
 
 const SERVER = import.meta.dirname;
@@ -38,6 +43,30 @@ function refusal(file: string, spec: string): string | null {
   return !used || used === 'shared' || MODULES[module]?.includes(used) ? null : `${file}: ${module} may not use '${spec}'`;
 }
 
+/** A quoted path: relative, from client/ (`/src/main.tsx`) or by name (`#shared/types.ts`). */
+const QUOTED_PATH = new RegExp(String.raw`(['"\`])(?=((?:\.{0,2}|#(?:shared|${Object.keys(MODULES).join('|')}))/.*?)\1)`, 'g');
+
+/** A browser file's quoted paths, not only its imports: Vite takes in script tags, workers and globs too. */
+function pathsIn(source: string): string[] {
+  return [...source.matchAll(QUOTED_PATH)].map((match) => match[2]);
+}
+
+/** Whether `spec`, a path in `file` (its own path in the repo, with `/`), stays in client/ and shared/, the browser's code. */
+function staysInBrowser(file: string, spec: string): boolean {
+  const base = spec.startsWith('.') ? path.posix.dirname(file) : spec.startsWith('/') ? 'client' : '';
+  return /^(client|shared)(\/|$)/.test(path.posix.join(base, spec.replace(/^#(?=shared\/)/, '')));
+}
+
+/** The files the browser gets, client/ and the shared/ code it uses, as paths in the repo with `/`. */
+function browserFiles(): string[] {
+  return ['client', 'shared'].flatMap((folder) =>
+    fs
+      .readdirSync(path.join(SERVER, '..', folder), { recursive: true, encoding: 'utf8' })
+      .filter((file) => /\.(tsx?|js|html)$/.test(file))
+      .map((file) => `${folder}/${file.replaceAll(path.sep, '/')}`),
+  );
+}
+
 /** The modules' source files, as paths in server/ with `/`. */
 function sourceFiles(): string[] {
   return Object.keys(MODULES).flatMap((module) =>
@@ -53,6 +82,14 @@ describe('the server modules', () => {
     const imports = sourceFiles().flatMap((file) => importsOf(fs.readFileSync(path.join(SERVER, file), 'utf8')).map((spec) => ({ file, spec })));
     expect(imports).toContainEqual({ file: 'rules/officeRules.ts', spec: './shellCommands.ts' });
     expect(imports.map(({ file, spec }) => refusal(file, spec)).filter(Boolean)).toEqual([]);
+  });
+
+  // Reads every file under client/ and shared/ (~600): seconds on Windows under load, where opening each file is slow.
+  it('stay out of the browser code', { timeout: 60_000 }, () => {
+    const paths = browserFiles().flatMap((file) => pathsIn(fs.readFileSync(path.join(SERVER, '..', file), 'utf8')).map((spec) => ({ file, spec })));
+    expect(paths).toContainEqual({ file: 'client/src/store.ts', spec: '../../shared/types' });
+    expect(paths).toContainEqual({ file: 'client/index.html', spec: '/src/main.tsx' });
+    expect(paths.filter(({ file, spec }) => !staysInBrowser(file, spec))).toEqual([]);
   });
 
   it('are the folders in server/', () => {
@@ -105,5 +142,35 @@ const j = await import(/* why */ './j.ts');`;
     ['core/exec.ts', '#agents/clis.ts'],
   ])('refuses %s importing %s', (file, spec) => {
     expect(refusal(file, spec)).toContain(spec);
+  });
+
+  it('finds every quoted path in the browser code', () => {
+    const source = `import { a } from './a.ts';
+import "../b.ts";
+const c = await import(/* why */ \`#core/c.ts\`);
+const d = new Worker(new URL('../../server/d.ts', import.meta.url));
+const e = import.meta.glob('../../server/*.ts');
+import '../../server/f.mjs#my "office"';
+<script type="module" src="/src/main.tsx"></script>
+const color = '#ffcc00', hash = '#dev/2/', text = 'and/or', url = 'https://example.com/a';`;
+    expect(pathsIn(source)).toEqual(['./a.ts', '../b.ts', '#core/c.ts', '../../server/d.ts', '../../server/*.ts', '../../server/f.mjs#my "office"', '/src/main.tsx']);
+    expect(pathsIn('<a href="b"/><img src="../../server/g.ts"/>')).toContain('../../server/g.ts');
+  });
+
+  it.each(['./serverDown', '../../shared/types', '/src/main.tsx', '/src/server/a.ts', '#shared/types.ts'])('lets the browser code name %s', (spec) => {
+    expect(staysInBrowser('client/src/store.ts', spec)).toBe(true);
+  });
+
+  it.each([
+    '../../server',
+    '../../server/messages/notifier',
+    '../../**/notifier.ts',
+    '../../{server,shared}/*.ts',
+    '../../sharedSecrets/a.ts',
+    '/../server/swarm.ts',
+    '#messages/notifier.ts',
+    '#shared/../server/swarm.ts',
+  ])('refuses %s in the browser code', (spec) => {
+    expect(staysInBrowser('client/src/store.ts', spec)).toBe(false);
   });
 });

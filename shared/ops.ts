@@ -1,6 +1,6 @@
 import type { QaView } from './types.ts';
 
-// Where an open PR stands in the pipeline, for mission control's numbers (server/metrics.ts) and the Kanban's counts
+// Where an open PR stands in the pipeline, for mission control's numbers (server/history/metrics.ts) and the Kanban's counts
 // and cards (client/src/qaCard.ts), so both say the same thing.
 
 /** A PR the office can't move on its own and the CEO has handed on: the only kind that is red and counted as "needs you". */

@@ -128,7 +128,7 @@ interface State {
   officeUpdate?: OfficeUpdateView;
   usage: UsageView; // Claude's subscription usage: normal, pacing after a warning, or paused at the limit
   ops: OpsView; // mission control: every floor's numbers and what needs the manager
-  doctor: DoctorFinding[]; // the office doctor's findings (server/watchdog.ts)
+  doctor: DoctorFinding[]; // the office doctor's findings (server/lifecycle/watchdog.ts)
   voiceKeySet: boolean; // an ElevenLabs key is saved on the server
   voiceKeyHint: string; // its last 4 characters
   voiceCache: VoiceCacheView; // the voice's saved clips: Settings → Voice, and which messages the phone's ▶ replays

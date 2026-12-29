@@ -1,4 +1,4 @@
-// The browser's side of shared presence (#223; the server's is server/presence.ts): who else is in the office and
+// The browser's side of shared presence (#223; the server's is server/world/presence.ts): who else is in the office and
 // where (eased a little behind their latest poses: presenceMath.ts), what they hold, their emotes and pings, and what
 // this tab tells the others about itself. Plain module state read every frame by Presence.tsx, so a pose never
 // re-renders React; the store keeps only the list (store.visitors) for the HUD. window.__swarmPresence is the probe.

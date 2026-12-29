@@ -8,7 +8,7 @@ import { tmuxList, tmuxSocket } from '#cloud/boxScripts.ts';
 import { HOME_DIR, STATE_FILE } from '#core/config.ts';
 import { createDemoBackend } from './demo.ts';
 import { ADA_ID, ADA_SESSION, heldPull, PIXEL_TODO, RESTARTED_AT, savedOffice, WEATHER_API, type SavedOffice, type SavedRow } from './savedOffice.samples.ts';
-import { stateCopyFile, StateFileError } from './stateFile.ts';
+import { stateCopyFile, StateFileError } from '#lifecycle/stateFile.ts';
 import { Swarm } from './swarm.ts';
 
 // An office whose state file is damaged or gone (#118): it starts from the copy of its last start, drops the work that

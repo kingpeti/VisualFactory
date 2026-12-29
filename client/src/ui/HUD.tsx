@@ -53,7 +53,7 @@ function UsageChip() {
   );
 }
 
-/** The office doctor's findings (server/watchdog.ts); opens them in Mission control. */
+/** The office doctor's findings (server/lifecycle/watchdog.ts); opens them in Mission control. */
 function DoctorChip() {
   const count = useStore((s) => s.doctor.length);
   const overlay = useStore((s) => s.overlay);

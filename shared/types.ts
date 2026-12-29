@@ -524,7 +524,7 @@ export interface OpsView {
 /** What the office doctor's one-click fixes do (#262): the console's own actions, nothing new. */
 export type DoctorFix = 'clear' | 'stop' | 'requeue' | 'retry-qa' | 'send-back' | 'close-issue';
 
-/** Something stuck the watchdog has no safe remedy for, or already remedied within the hour (server/watchdog.ts). */
+/** Something stuck the watchdog has no safe remedy for, or already remedied within the hour (server/lifecycle/watchdog.ts). */
 export interface DoctorFinding {
   id: string; // stable while the problem lasts
   kind: 'quiet' | 'preparing' | 'stale' | 'qa-orphan' | 'fix-orphan' | 'unclosed';

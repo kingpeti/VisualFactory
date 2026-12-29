@@ -93,7 +93,7 @@ self.addEventListener('fetch', (event) => {
  * one of the app's root paths. Null for everything else, the office's own pages included.
  */
 export function escapedTo(req: { method?: string; url?: string; headers: http.IncomingHttpHeaders }, proxied: (port: number) => boolean): string | null {
-  // A page load passed on by the office's own worker (server/pwa.ts) keeps its mode but says its destination is "empty".
+  // A page load passed on by the office's own worker (server/messages/pwa.ts) keeps its mode but says its destination is "empty".
   const dest = req.headers['sec-fetch-dest'];
   const load = req.headers['sec-fetch-mode'] === 'navigate' || dest === 'iframe' || dest === 'frame' || dest === 'document';
   if (req.method !== 'GET' || req.headers['sec-fetch-site'] !== 'same-origin' || !load) return null;

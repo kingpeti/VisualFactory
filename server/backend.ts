@@ -10,14 +10,14 @@ import { localMachines, type MachineProvider } from '#repos/machines.ts';
 import { detectClis } from './clis.ts';
 import { installDesk, type DepsCallbacks, type DepsOutcome } from '#repos/deps.ts';
 import { realPreviews, type PreviewBackend } from '#previews/previewRunner.ts';
-import { realOffice, type OfficeHost } from './officeUpdate.ts';
-import { elevenLabs } from './elevenlabs.ts';
-import { httpTransport, type NotifyTransport } from './notifier.ts';
-import type { VoiceApi } from './voice.ts';
-import { openMeteo, type WeatherApi } from './weather.ts';
+import { realOffice, type OfficeHost } from '#lifecycle/officeUpdate.ts';
+import { elevenLabs } from '#messages/elevenlabs.ts';
+import { httpTransport, type NotifyTransport } from '#messages/notifier.ts';
+import type { VoiceApi } from '#messages/voice.ts';
+import { openMeteo, type WeatherApi } from '#world/weather.ts';
 import type { AgentTerminal } from '#terminal/terminal.ts';
-import type { OpsHistory } from './metrics.ts';
-import type { UsageWarning } from './pacing.ts';
+import type { OpsHistory } from '#history/metrics.ts';
+import type { UsageWarning } from '#pipeline/pacing.ts';
 import type { CliView, GhRepoSummary, IssueInfo, PullInfo } from '../shared/types.ts';
 
 /** Everything the swarm needs from the outside world. The demo backend fakes all of it. */
