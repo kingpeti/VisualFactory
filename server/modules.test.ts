@@ -80,10 +80,11 @@ import './d.ts';
 const e = await import('./e.ts');
 type F = import('./f.ts').F;
 import /* why */ './g.ts';
-import { h } from // why
+import type { H } from // why
   './h.ts';
-const i = await import(\`./i.ts\`);`;
-    expect(importsOf(source)).toEqual(['node:fs', './a.ts', '#core/b.ts', './c.ts', './d.ts', './e.ts', './f.ts', './g.ts', './h.ts', './i.ts']);
+const i = await import(\`./i.ts\`);
+const j = await import(/* why */ './j.ts');`;
+    expect(importsOf(source)).toEqual(['node:fs', './a.ts', '#core/b.ts', './c.ts', './d.ts', './e.ts', './f.ts', './g.ts', './h.ts', './i.ts', './j.ts']);
   });
 
   it.each(['./officeRules.ts', '#core/exec.ts', '#shared/types.ts', 'node:fs', 'zod', '@anthropic-ai/claude-agent-sdk'])('lets rules import %s', (spec) => {
