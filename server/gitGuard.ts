@@ -1,8 +1,8 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { BOX_BIN, sq } from './boxScripts.ts';
 import { HOME_DIR } from '#core/config.ts';
+import { sq } from '#core/exec.ts';
 import { debugLog } from '#core/log.ts';
 import type { RulesKind } from '#rules/officeRules.ts';
 import { versionAtLeast } from '#core/versions.ts';
@@ -298,11 +298,6 @@ function scopedHeaders(cwd: string, env: Record<string, string>): string[] | nul
     return null;
   }
   return asked.stdout.split('\0').filter((key) => /github\.com/i.test(key));
-}
-
-/** gitGuardEnv for a session in a Box, where gh has no login but the token in its environment. */
-export function boxGitGuardEnv(base: Readonly<Record<string, string>>, rules: { kind: RulesKind; defaultBranch: string }): Record<string, string> {
-  return gitGuardEnv(base, { kind: rules.kind, defaultBranch: rules.defaultBranch, node: 'node', script: `${BOX_BIN}/git-guard.cjs`, ghConfigDir: null });
 }
 
 /** gitGuardEnv for a session on this computer that runs git in these folders. */

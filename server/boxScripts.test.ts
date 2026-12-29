@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { sq } from '#core/exec.ts';
 import {
   BOX_HOME,
   boxDeskDir,
@@ -22,7 +23,6 @@ import {
   signInCommand,
   signInOutcome,
   signOutScript,
-  sq,
   sweepScript,
   tmuxAttach,
   tmuxSocket,
@@ -31,14 +31,6 @@ import {
 } from './boxScripts.ts';
 
 const versions = { claude: '2.1.283', playwrightMcp: '0.0.83', codex: '0.163.0' };
-
-describe('sq', () => {
-  it('makes one shell word of anything, quotes included', () => {
-    expect(sq('plain')).toBe("'plain'");
-    expect(sq("it's")).toBe(`'it'"'"'s'`);
-    expect(sq('$(rm -rf /) `x` "y"')).toBe(`'$(rm -rf /) \`x\` "y"'`);
-  });
-});
 
 describe('Box folders', () => {
   it("keeps each repo's clone, worktree and linked copy under the Box's home", () => {

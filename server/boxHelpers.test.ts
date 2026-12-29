@@ -3,7 +3,8 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { afterAll, describe, expect, it } from 'vitest';
-import { BOX_HELPERS } from './boxHelpers.ts';
+import { BOX_HELPERS, boxGitGuardEnv } from './boxHelpers.ts';
+import { BOX_BIN } from './boxScripts.ts';
 import { EventLines } from './boxCli.ts';
 
 // The helpers run in a Box with its node; here they run with this one, in a temp folder, the way the CLIs call them.
@@ -22,6 +23,17 @@ describe('git-guard.cjs', () => {
     const push = (kind: string) => node('git-guard.cjs', ['pre-push', kind, 'main', 'origin', 'https://example.test/x.git'], line);
     expect(push('tester')).toMatchObject({ status: 1, stderr: expect.stringContaining('Office rule:') });
     expect(push('builder')).toMatchObject({ status: 0, stderr: '' });
+  });
+
+  it("runs with the Box's own node and script, and only a builder keeps the Box's GitHub token", () => {
+    const [builder, tester] = (['builder', 'tester'] as const).map((kind) => boxGitGuardEnv({ GH_TOKEN: 'the-box-token' }, { kind, defaultBranch: 'main' }));
+    expect(builder).toMatchObject({
+      GH_TOKEN: 'the-box-token',
+      GIT_CONFIG_KEY_0: 'hook.cubefarm-guard.command',
+      GIT_CONFIG_VALUE_0: `'node' '${BOX_BIN}/git-guard.cjs' 'pre-push' 'builder' 'main'`,
+    });
+    expect(tester.GH_TOKEN).toBe('no-github-in-this-session');
+    expect(tester).not.toHaveProperty('GH_CONFIG_DIR');
   });
 });
 

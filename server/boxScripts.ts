@@ -3,6 +3,7 @@
 // Nothing here carries a credential: GitHub's token reaches git through a credential helper that reads $GH_TOKEN
 // from the command's own environment.
 
+import { sq } from '#core/exec.ts';
 import type { DeskBase } from './workspace.ts';
 
 export const BOX_HOME = '/workspace/home';
@@ -21,9 +22,6 @@ export const boxLinkedDir = (fullName: string) => `${BOX_HOME}/linked/${folder(f
 export const boxSessionDir = (token: string) => `${BOX_SESSIONS}/${token}`;
 /** A session's tmux server: one per CLI, started with that CLI's environment. */
 export const tmuxSocket = (token: string) => `cf-${token.replace(/[^a-z0-9]/gi, '').slice(0, 12)}`;
-
-/** One shell word, safe whatever it holds. */
-export const sq = (s: string) => `'${String(s).replaceAll("'", `'"'"'`)}'`;
 
 const OWNER_REPO = /^[\w.-]+\/[\w.-]+$/;
 const BRANCH = /^[\w./-]+$/;

@@ -4,6 +4,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { clip, type SessionOptions } from './agentRunner.ts';
 import { BOX_CDP, type BoxTarget } from './boxCli.ts';
+import { boxGitGuardEnv } from './boxHelpers.ts';
 import { BOX_BIN, BOX_CLI_BIN, boxSessionDir } from './boxScripts.ts';
 import { browserProblem, playwrightMcp } from './browser.ts';
 import { claudeAddDirs, claudeHooks, claudeRuleSettings, codexRulesLine, openCodeRulesLine } from './cliRules.ts';
@@ -11,7 +12,7 @@ import { BIN_DIR, BOOT_MS, boxPty, dropTaskFiles, launchMark, leaving, metaOf, o
 import { ADD_DIR_TITLE, bundledClaude, checkCodexVersion, checkOpenCodeVersion, CLIS, codexFailure, codexHookArgs, codexHookCommand, codexHookTrust, codexServersOff, codexThread, commandFor, hookReviewKey, interruptions, launchArgs, managerQuestion, newSessionId, screenSince, startupKey, trustKey, type LaunchContext } from './clis.ts';
 import type { CliSession } from './cliSession.ts';
 import { BOX_ENV } from './cloud.ts';
-import { boxGitGuardEnv, gitGuardProblem, localGitGuardEnv, prepareGitGuard } from './gitGuard.ts';
+import { gitGuardProblem, localGitGuardEnv, prepareGitGuard } from './gitGuard.ts';
 import { debugLog } from '#core/log.ts';
 import { keeperHookUrl, spawnPty, terminalsAvailable, type Pty } from './ptyClient.ts';
 import { TERM_ROWS } from './terminal.ts';
