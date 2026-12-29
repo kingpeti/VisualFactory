@@ -2,8 +2,8 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { PR_PREVIEW_IDLE_MS, PREVIEW_PORT } from '#core/config.ts';
 import type { PreviewCallbacks, PreviewJob } from './previewRunner.ts';
 import { parsePreviewPatch, Previews, type PreviewFloor, type PreviewsBackend } from './previews.ts';
-import { PREVIEW_ENV_MAX_CHARS } from '../shared/previewEnv.ts';
-import type { PrPreviewView, PullInfo } from '../shared/types.ts';
+import { PREVIEW_ENV_MAX_CHARS } from '#shared/previewEnv.ts';
+import type { PrPreviewView, PullInfo } from '#shared/types.ts';
 
 // The PR theatre's previews against a fake backend: which worktree, branch and port each one gets, what makes room
 // for a new one, and that every way a PR preview ends stops its app and clears its worktree away.

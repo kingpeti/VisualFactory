@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { CloudError } from './box.ts';
+import { CloudError } from '#cloud/box.ts';
 import { createDemoBackend } from './demo.ts';
 import { fixOutcome } from './fixOutcome.ts';
-import type { PrDetails } from './github.ts';
+import type { PrDetails } from '#repos/github.ts';
 import { HttpError } from '#core/httpError.ts';
 import { Swarm } from './swarm.ts';
 import type { PullInfo } from '../shared/types.ts';

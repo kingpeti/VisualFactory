@@ -9,7 +9,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { HttpError } from '#core/httpError.ts';
 import { mergeSecrets, readSecrets } from '#core/secrets.ts';
 import { CloudError, type BoxApi, type BoxInfo } from './box.ts';
-import type { AgentCli, CloudCredentialView, CloudView } from '../shared/types.ts';
+import type { AgentCli, CloudCredentialView, CloudView } from '#shared/types.ts';
 
 /** The environment variable the manager keeps their `claude setup-token` token in. */
 export const CLAUDE_TOKEN_ENV = 'CUBEFARM_CLAUDE_TOKEN';

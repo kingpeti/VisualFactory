@@ -2,7 +2,7 @@
 // they already cover) and, on a re-test, how much to look at again (what changed, not the whole plan). Pure, so the
 // wording is tested.
 
-import type { PrDetails } from './github.ts';
+import type { PrDetails } from '#repos/github.ts';
 
 export interface QaPromptInput extends Pick<PrDetails, 'headSha' | 'checks' | 'checkNames' | 'failedChecks' | 'pendingChecks'> {
   round: number;

@@ -7,7 +7,7 @@ import { elapsedLabel, needsManager } from '../qaCard';
 
 /** The average looks back this far. */
 export const STATS_WINDOW_MS = 24 * 3600_000;
-/** The sync lists only the last 8 merged PRs (server/github.ts): when all of them merged today, there may be more. */
+/** The sync lists only the last 8 merged PRs (server/repos/github.ts): when all of them merged today, there may be more. */
 export const MERGED_LISTED = 8;
 
 export interface BoardStats {

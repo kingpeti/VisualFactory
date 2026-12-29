@@ -4,22 +4,22 @@ import path from 'node:path';
 import type { Request, Response } from 'express';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { HOME_DIR } from '#core/config.ts';
-import { BoxPty, boxHooksReady, finishedTurn, lookAtBoxCli, readFrom, type BoxCliRecord } from './boxCli.ts';
-import { BOX_HOME, boxSessionDir, signInCommand, tmuxKill } from './boxScripts.ts';
+import { BoxPty, boxHooksReady, finishedTurn, lookAtBoxCli, readFrom, type BoxCliRecord } from '#cloud/boxCli.ts';
+import { BOX_HOME, boxSessionDir, signInCommand, tmuxKill } from '#cloud/boxScripts.ts';
 import { cliLabel, codexHookSource, codexThread, isCli, NOTIFY_SOURCE, openCodePluginFiles, STATUSLINE_SOURCE } from './clis.ts';
-import { adoptPty, discardPty, hooksReady as keeperHooksReady, keeperPid, leaveKeeper, startKeeper, terminalsAvailable, type Pty } from './ptyClient.ts';
-import type { BoxApi } from './box.ts';
-import type { HeldPty } from './ptyProtocol.ts';
+import { adoptPty, discardPty, hooksReady as keeperHooksReady, keeperPid, leaveKeeper, startKeeper, terminalsAvailable, type Pty } from '#terminal/ptyClient.ts';
+import type { BoxApi } from '#cloud/box.ts';
+import type { HeldPty } from '#terminal/ptyProtocol.ts';
 import {
   resultText,
 } from './agentRunner.ts';
 import type { OfficeTools } from './ceo.ts';
 import { CLAUDE_ALLOW, noDecisionAnswer, toolGuard } from './cliRules.ts';
-import { gitGuardMark, hasGitGuard } from './gitGuard.ts';
+import { gitGuardMark, hasGitGuard } from '#rules/gitGuard.ts';
 import { debugLog } from '#core/log.ts';
 import { officeAddress } from '#rules/officeAddress.ts';
 import { officeRulesSchema, type OfficeRules } from '#rules/officeRules.ts';
-import { type AgentTerminal } from './terminal.ts';
+import { type AgentTerminal } from '#terminal/terminal.ts';
 import type { AgentCli, AgentRole } from '../shared/types.ts';
 
 // One agent session as the real CLI in a pseudo-terminal: the same contract as the Agent SDK runner (log lines, the

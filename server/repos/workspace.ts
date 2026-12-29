@@ -1113,7 +1113,7 @@ Write-Output $kill.Count`;
 
 // ---------- agents' machines ----------
 
-// A local machine (server/machines.ts) is a folder, <HOME_DIR>/machines/<machine>/, holding the agent's own clone of
+// A local machine (server/repos/machines.ts) is a folder, <HOME_DIR>/machines/<machine>/, holding the agent's own clone of
 // each repository it works on (repos/<owner>__<repo>, with no checkout of its own), its worktree of that clone
 // (work/<owner>__<repo>), where its branches are checked out, and its temp folder (tmp). Each clone has a lock of its
 // own, so agents never wait for each other's git.

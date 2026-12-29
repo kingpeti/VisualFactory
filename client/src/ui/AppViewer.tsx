@@ -415,7 +415,7 @@ function useSyncProxy(repoId: string, pr: number | null, p: PreviewView, on: boo
 
 /**
  * main on the left, the PR on the right, the same path in both. Synced scrolling shows each side through a sync
- * proxy (server/syncProxy.ts) whose script reports scrolling and navigation; the other side follows.
+ * proxy (server/previews/syncProxy.ts) whose script reports scrolling and navigation; the other side follows.
  */
 function CompareView({
   repo,

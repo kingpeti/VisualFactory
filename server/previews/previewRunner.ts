@@ -2,9 +2,9 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs/promises';
 import net from 'node:net';
 import path from 'node:path';
-import { depsCurrent, INSTALL_TIMEOUT_MS, killTree, readDeps, writeMarker } from './deps.ts';
+import { depsCurrent, INSTALL_TIMEOUT_MS, killTree, readDeps, writeMarker } from '#repos/deps.ts';
 import { git } from '#core/exec.ts';
-import * as workspace from './workspace.ts';
+import * as workspace from '#repos/workspace.ts';
 
 // A floor's app, run for the preview monitor: checked out in its own worktree (never the floor's main checkout,
 // which for floor 1 is the folder the live office runs from), installed, started, and watched until its port answers.

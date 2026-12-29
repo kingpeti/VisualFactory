@@ -9,7 +9,7 @@ import { z } from 'zod';
 import { CLIP_MAX_BYTES, CLIP_TOO_BIG } from '../shared/clipLimits.ts';
 import { DAY_PARTS } from '../shared/speech.ts';
 import { ALLOWED_ORIGINS, CLIENT_PORT, DEMO, DEMO_SCALE, HOME_DIR, HOST, PORT, STATE_FILE, VERSION, WORKSPACE_ROOT, isLoopback, localAddress, networkUrls, ownAddresses } from '#core/config.ts';
-import { MACHINES_DIR } from './workspace.ts';
+import { MACHINES_DIR } from '#repos/workspace.ts';
 import { realBackend } from './backend.ts';
 import { handleHook, handleMcp, setOfficeUrl } from './cliRunner.ts';
 import { createDemoBackend } from './demo.ts';
@@ -63,7 +63,7 @@ import {
 } from '#core/restInput.ts';
 import { screenStatus } from './screenReply.ts';
 import { parseSendBackNote, requestChangesBody } from './sendBack.ts';
-import { handleGateway, upgradeGateway } from './previewGateway.ts';
+import { handleGateway, upgradeGateway } from '#previews/previewGateway.ts';
 import { PresenceHub } from './presence.ts';
 import { boundaryTrust, createBoundary, type BoundaryTrust } from '#core/requestBoundary.ts';
 import { debugLog } from '#core/log.ts';
@@ -110,7 +110,7 @@ const app = express();
 // parser: a request another website makes through the manager's browser is refused before anything reads it.
 const boundary = createBoundary(getTrust);
 app.use(boundary.middleware);
-// Previews through the office's own address, for browsers on other devices (server/previewGateway.ts). First: their
+// Previews through the office's own address, for browsers on other devices (server/previews/previewGateway.ts). First: their
 // request bodies pass on untouched.
 const proxied = (port: number) => swarm.previewProxied(port);
 app.use((req, res, next) => void (handleGateway(req, res, proxied) || next()));

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { setUpDesk } from './deskSetup.ts';
-import { AgentTerminal } from './terminal.ts';
+import { AgentTerminal } from '#terminal/terminal.ts';
 
 /** Records the steps as they happen; the idle CLI takes a moment to exit, like a real one. */
 function recorder() {

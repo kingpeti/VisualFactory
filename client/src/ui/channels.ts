@@ -76,7 +76,7 @@ export const onOfficeComputer = (at: Pick<Location, 'hostname'>) => /^(localhost
 
 /**
  * A preview's address as this browser can open it: as it is on the office's computer; from anywhere else (a tablet
- * over Tailscale) through the office's own address at /preview/<port>/ (server/previewGateway.ts).
+ * over Tailscale) through the office's own address at /preview/<port>/ (server/previews/previewGateway.ts).
  */
 export function reachable(url: string, at: Pick<Location, 'hostname' | 'origin'>): string {
   if (onOfficeComputer(at)) return url;

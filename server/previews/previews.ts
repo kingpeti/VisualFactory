@@ -1,11 +1,11 @@
 import { PORT, PR_PREVIEW_IDLE_MS, PREVIEW_PORT } from '#core/config.ts';
 import { HttpError } from '#core/httpError.ts';
-import type { PrDetails } from './github.ts';
+import type { PrDetails } from '#repos/github.ts';
 import { PREVIEW_BRANCH, PREVIEW_SLUG, portOpen, type PreviewBackend, type PreviewHandle, type PreviewJob } from './previewRunner.ts';
 import { closedPrs, expired, freeSlot, MAX_PR_PREVIEWS, onScreen, pickEviction, prBranch, prKey, prPortCandidates, prSlug, WATCH_MS, type PrRunInfo } from './prTheatre.ts';
 import { SyncProxies } from './syncProxy.ts';
-import { previewEnvTooBig } from '../shared/previewEnv.ts';
-import type { PreviewConfig, PreviewStatus, PreviewView, PrPreviewView, PullInfo } from '../shared/types.ts';
+import { previewEnvTooBig } from '#shared/previewEnv.ts';
+import type { PreviewConfig, PreviewStatus, PreviewView, PrPreviewView, PullInfo } from '#shared/types.ts';
 
 /** The part of the office's Backend that previews need. */
 export interface PreviewsBackend {

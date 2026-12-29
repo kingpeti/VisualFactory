@@ -7,7 +7,7 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { HOME_DIR } from '#core/config.ts';
 import { emptyFolder, GIT_GUARD_SOURCE, GIT_HOOKS_FLOOR, gitGuardEnv, gitGuardProblem, gitStatus, guardCommand, guardMessage, localGitGuardEnv, prepareGitGuard, writeGuardScript, type GitGuardOptions } from './gitGuard.ts';
-import type { RulesKind } from '#rules/officeRules.ts';
+import type { RulesKind } from './officeRules.ts';
 import { versionAtLeast } from '#core/versions.ts';
 
 // A space in every path: the hook and SSH commands go through a shell.

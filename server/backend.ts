@@ -1,21 +1,21 @@
 import { existsSync } from 'node:fs';
-import * as github from './github.ts';
-import * as workspace from './workspace.ts';
+import * as github from '#repos/github.ts';
+import * as workspace from '#repos/workspace.ts';
 import { startSession, type SessionCallbacks, type SessionHandle, type SessionOptions } from './agentRunner.ts';
 import { detachBoxClis, hooksReady, officeProcesses, reconnectBoxClis, reconnectClis, releaseClis, startBoxSignIn, terminalsAvailable, type BoxSignIn, type KeptBoxCli, type ReconnectedCli } from './cliRunner.ts';
 import { startCliSession } from './cliSession.ts';
-import { upstashBoxes, type BoxApi } from './box.ts';
+import { upstashBoxes, type BoxApi } from '#cloud/box.ts';
 import { run } from '#core/exec.ts';
-import { localMachines, type MachineProvider } from './machines.ts';
+import { localMachines, type MachineProvider } from '#repos/machines.ts';
 import { detectClis } from './clis.ts';
-import { installDesk, type DepsCallbacks, type DepsOutcome } from './deps.ts';
-import { realPreviews, type PreviewBackend } from './previewRunner.ts';
+import { installDesk, type DepsCallbacks, type DepsOutcome } from '#repos/deps.ts';
+import { realPreviews, type PreviewBackend } from '#previews/previewRunner.ts';
 import { realOffice, type OfficeHost } from './officeUpdate.ts';
 import { elevenLabs } from './elevenlabs.ts';
 import { httpTransport, type NotifyTransport } from './notifier.ts';
 import type { VoiceApi } from './voice.ts';
 import { openMeteo, type WeatherApi } from './weather.ts';
-import type { AgentTerminal } from './terminal.ts';
+import type { AgentTerminal } from '#terminal/terminal.ts';
 import type { OpsHistory } from './metrics.ts';
 import type { UsageWarning } from './pacing.ts';
 import type { CliView, GhRepoSummary, IssueInfo, PullInfo } from '../shared/types.ts';
@@ -59,7 +59,7 @@ export interface Backend {
   publishFolder(dir: string, opts: { name: string; visibility: 'private' | 'public'; owner?: string; description?: string }): Promise<string>;
   createProject(root: string, name: string, opts: { visibility: 'private' | 'public'; owner?: string; description?: string }): Promise<{ fullName: string; path: string }>;
   mainDir(fullName: string): string;
-  /** Agents' machines (server/machines.ts): each agent's own clone, worktree and temp folder. */
+  /** Agents' machines (server/repos/machines.ts): each agent's own clone, worktree and temp folder. */
   machines: MachineProvider;
   /** A floor desk: the preview's worktrees, and agents' desks from before machines. */
   deskDir(fullName: string, agentSlug: string): string;

@@ -2,10 +2,10 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { LogEntry, SessionOptions } from './agentRunner.ts';
 import { createDemoBackend } from './demo.ts';
-import type { PrDetails } from './github.ts';
+import type { PrDetails } from '#repos/github.ts';
 import { denialLine } from '#rules/officeRules.ts';
 import { Swarm } from './swarm.ts';
-import type { AgentTerminal } from './terminal.ts';
+import type { AgentTerminal } from '#terminal/terminal.ts';
 
 // The office rules every session starts with, on a demo floor whose sessions are stubbed.
 

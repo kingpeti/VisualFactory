@@ -10,6 +10,10 @@ import { describe, expect, it } from 'vitest';
 const MODULES: Record<string, string[]> = {
   core: [],
   rules: ['core'],
+  repos: ['core'],
+  terminal: [],
+  cloud: ['core', 'rules', 'repos', 'terminal'],
+  previews: ['core', 'repos'],
 };
 
 const SERVER = import.meta.dirname;

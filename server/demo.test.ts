@@ -7,7 +7,7 @@ import { SAMPLE_OFFICE } from '#rules/officeRules.samples.ts';
 import { checkToolCalls, denialLine, sessionRules } from '#rules/officeRules.ts';
 import { qaInstructions } from './qaPrompt.ts';
 import { Swarm } from './swarm.ts';
-import { AgentTerminal } from './terminal.ts';
+import { AgentTerminal } from '#terminal/terminal.ts';
 
 describe('the demo office', () => {
   afterEach(() => {

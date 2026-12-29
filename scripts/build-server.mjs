@@ -11,7 +11,7 @@ const out = path.join(root, 'dist-server');
 fs.rmSync(out, { recursive: true, force: true });
 await build({
   // The terminal keeper (ptyHost) runs as a process of its own, started from the server's folder.
-  entryPoints: [path.join(root, 'server', 'index.ts'), path.join(root, 'server', 'ptyHost.ts')],
+  entryPoints: { index: path.join(root, 'server', 'index.ts'), ptyHost: path.join(root, 'server', 'terminal', 'ptyHost.ts') },
   outdir: out,
   bundle: true,
   platform: 'node',

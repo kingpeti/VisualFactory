@@ -7,7 +7,7 @@ import { tmuxList, tmuxSocket } from './boxScripts.ts';
 import { boxLabels } from './cloud.ts';
 import { HOME_DIR } from '#core/config.ts';
 import type { BoxApi, BoxInfo } from './box.ts';
-import type { CloudMachineState } from '../shared/types.ts';
+import type { CloudMachineState } from '#shared/types.ts';
 
 interface Call {
   op: string;

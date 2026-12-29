@@ -4,7 +4,7 @@
 // from the command's own environment.
 
 import { sq } from '#core/exec.ts';
-import type { DeskBase } from './workspace.ts';
+import type { DeskBase } from '#repos/workspace.ts';
 
 export const BOX_HOME = '/workspace/home';
 export const BOX_CF = `${BOX_HOME}/.cubefarm`;

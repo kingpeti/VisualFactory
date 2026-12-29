@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDemoBackend } from './demo.ts';
-import type { PrDetails } from './github.ts';
+import type { PrDetails } from '#repos/github.ts';
 import { Swarm } from './swarm.ts';
 import type { PullInfo } from '../shared/types.ts';
 
