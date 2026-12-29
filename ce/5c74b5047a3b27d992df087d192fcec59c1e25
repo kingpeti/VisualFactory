@@ -1,0 +1,21 @@
+server/previews.test.ts
+  s_2b04177b47c46a::t_562ed104e4a26a 4,23,40
+server/previews.ts
+  s_2b04177b47c46a::t_e5ca348a46b83a 3-4,10-19,106
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ce5c74b5047a3b27d992df087d192fcec59c1e25",
+  "prompts": {},
+  "sessions": {
+    "s_2b04177b47c46a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "23326b94-69a1-40d9-887d-ac86b5b528d8",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Peter Szabó <peti@msoft.hu>"
+    }
+  }
+}
