@@ -27,8 +27,13 @@
     "#rules/*": "./server/rules/*",
     "#repos/*": "./server/repos/*",
     "#terminal/*": "./server/terminal/*",
+    "#world/*": "./server/world/*",
+    "#pipeline/*": "./server/pipeline/*",
+    "#messages/*": "./server/messages/*",
+    "#history/*": "./server/history/*",
     "#cloud/*": "./server/cloud/*",
     "#previews/*": "./server/previews/*",
+    "#lifecycle/*": "./server/lifecycle/*",
     "#shared/*": "./shared/*"
   },
   "bin": {

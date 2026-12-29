@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { SessionCallbacks, SessionOptions } from './agentRunner.ts';
 import { createDemoBackend, demoDeniedOfficeCall, demoDeniedPush, demoGrow, demoPastWeek, demoShrink, demoTeam, demoUsage, fixPromptPull, qaPromptChecks, type DemoFloor } from './demo.ts';
-import { KEEP_MS, opsView, startOfDay } from './metrics.ts';
+import { KEEP_MS, opsView, startOfDay } from '#history/metrics.ts';
 import { NO_OFFICE } from '#rules/officeAddress.ts';
 import { SAMPLE_OFFICE } from '#rules/officeRules.samples.ts';
 import { checkToolCalls, denialLine, sessionRules } from '#rules/officeRules.ts';
-import { qaInstructions } from './qaPrompt.ts';
+import { qaInstructions } from '#pipeline/qaPrompt.ts';
 import { Swarm } from './swarm.ts';
 import { AgentTerminal } from '#terminal/terminal.ts';
 

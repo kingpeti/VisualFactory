@@ -12,8 +12,13 @@ const MODULES: Record<string, string[]> = {
   rules: ['core'],
   repos: ['core'],
   terminal: [],
+  world: [],
+  pipeline: ['core', 'repos'],
+  messages: ['core'],
+  history: ['core'],
   cloud: ['core', 'rules', 'repos', 'terminal'],
   previews: ['core', 'repos'],
+  lifecycle: ['core', 'repos', 'history'],
 };
 
 const SERVER = import.meta.dirname;

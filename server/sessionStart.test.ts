@@ -4,8 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SessionCallbacks, SessionOptions } from './agentRunner.ts';
 import { HOME_DIR } from '#core/config.ts';
 import { createDemoBackend } from './demo.ts';
-import { qaShotsDir, readQaShot, saveQaShots } from './qaShots.ts';
-import { resumesAfterRestart, type RestartAgent } from './restartRecovery.ts';
+import { qaShotsDir, readQaShot, saveQaShots } from '#pipeline/qaShots.ts';
+import { resumesAfterRestart, type RestartAgent } from '#lifecycle/restartRecovery.ts';
 import { Swarm } from './swarm.ts';
 
 // What becomes of a session's start, its result and a sign-in when the agent is stopped, or stopped and given another

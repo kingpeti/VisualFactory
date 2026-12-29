@@ -10,7 +10,7 @@ import { savedOffice } from './savedOffice.samples.ts';
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cubefarm-loop-'));
 process.env.SWARM_HOME = home;
 const { createDemoBackend } = await import('./demo.ts');
-const { seeded } = await import('./journalSample.ts');
+const { seeded } = await import('#history/journalSample.ts');
 const { Swarm } = await import('./swarm.ts');
 
 // The whole loop on a demo floor of four: an issue is built, someone else tests its pull request, the office merges it

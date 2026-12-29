@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CEO_ID, type AgentCli, type CliView } from '../shared/types.ts';
 import type { LogEntry, SessionCallbacks, SessionOptions, SessionResult } from './agentRunner.ts';
 import { createDemoBackend } from './demo.ts';
-import { QA_RESUME_PROMPT } from './qaRetry.ts';
+import { QA_RESUME_PROMPT } from '#pipeline/qaRetry.ts';
 import { Swarm } from './swarm.ts';
 
 // Which coding agent a session runs, the CEO's and after a change, on a demo floor whose sessions are stubbed.
