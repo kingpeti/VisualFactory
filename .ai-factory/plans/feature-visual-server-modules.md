@@ -70,12 +70,12 @@ on the import graph.
 - [x] Decisions, this plan, code map, sync procedure
 
 ### PR 2 (#150): repos, terminal, cloud and previews
-- [ ] Cut: what gitGuard does for a Box (`boxGitGuardEnv`) goes to the cloud files, and `sq`, the shell quoting it shares
+- [x] Cut: what gitGuard does for a Box (`boxGitGuardEnv`) goes to the cloud files, and `sq`, the shell quoting it shares
       with `boxScripts.ts`, to `core`; then gitGuard moves to `rules`
-- [ ] Cut: `previews.ts` names the part of `Backend` it needs, so previewRunner can live in `previews`
-- [ ] Move the four modules; `scripts/build-server.mjs` gets the keeper's new path, with `dist-server/ptyHost.js` where
+- [x] Cut: `previews.ts` names the part of `Backend` it needs, so previewRunner can live in `previews`
+- [x] Move the four modules; `scripts/build-server.mjs` gets the keeper's new path, with `dist-server/ptyHost.js` where
       it was
-- [ ] Check that a CLI kept by the terminal keeper survives an office restart
+- [x] Check that a CLI kept by the terminal keeper survives an office restart
 
 ### PR 3 (#151): pipeline, messages, history, world and lifecycle
 - [ ] Move them; `officeUpdate.ts` takes `APP_ROOT`

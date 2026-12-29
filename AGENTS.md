@@ -48,7 +48,7 @@ docs/           # agents, cloud, fork, how-it-works, pocket, voice
 | File | Purpose |
 |------|---------|
 | `server/index.ts` | Server entry: real or demo backend, REST under `/api`, `/ws` and `/ws/term` websockets, serves `dist/` |
-| `server/core/`, `server/rules/` | Modules: configuration, commands, log, REST input; the office rules. `server/modules.test.ts` lists what each may import |
+| `server/core/`, `server/rules/`, `server/repos/`, `server/terminal/`, `server/cloud/`, `server/previews/` | Modules: configuration, commands, log, REST input; the office rules and git guard; GitHub, clones and machines; terminals and their keeper; cloud agents; previews. `server/modules.test.ts` lists what each may import |
 | `server/swarm.ts` | Orchestrator: floors, agents, scheduling, build -> QA -> fix -> merge loop, CEO jobs, persistence |
 | `server/backend.ts` | `Backend` interface (GitHub, git, disk, sessions) and the real implementation |
 | `server/demo.ts` | Demo backend: fakes for every `Backend` method |

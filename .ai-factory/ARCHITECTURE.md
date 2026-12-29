@@ -26,7 +26,11 @@ are being moved from one flat folder into modules (D-006, `.ai-factory/plans/fea
 server/                         # one folder per module, imports with .ts extensions; files not moved yet are directly in it
   modules.test.ts               # the modules, and which others each may use
   core/                         # configuration, running commands, log, secrets, the request boundary, REST input
-  rules/                        # what agents may do: tool calls, shell lines, the office's own address
+  rules/                        # what agents may do: tool calls, shell lines, the office's own address, the git guard
+  repos/                        # GitHub through gh, clones and worktrees, local machines, installing dependencies
+  terminal/                     # agents' terminals, and the keeper that holds their CLIs over an office restart
+  cloud/                        # cloud agents: the account, their Boxes, and the CLI in a Box
+  previews/                     # floors' previews, the PR theatre, and previews through the office's address
   index.ts                      # composition root: picks real/demo Backend, REST routes, websockets
   swarm.ts                      # Swarm orchestrator (legacy issue -> build -> QA -> fix -> merge loop)
   backend.ts                    # Backend port + realBackend adapter (gh, git, disk, sessions)

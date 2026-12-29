@@ -41,7 +41,7 @@
 
 - Plain `console.log` / `console.warn` / `console.error` on the server (no logging library); warnings are the
   common case
-- Agent and CEO output goes to their terminals (`server/terminal.ts`), not the server log
+- Agent and CEO output goes to their terminals (`server/terminal/terminal.ts`), not the server log
 - Never log secrets; `ANTHROPIC_*` / `CLAUDE_*` are stripped from agent and preview env
 
 ## Comments

@@ -38,7 +38,7 @@ This checkout is VisualFactory, a fork: docs/fork.md has its decisions, import l
   plugin; a Codex before 0.173 runs a call when the check itself fails); a cloud (Box)
   agent's Claude Code has only the static rules, and cloud Codex agents still have them only in their
   prompts. Whatever the CLI, git
-  itself refuses a builder's pushes to the default branch (`server/gitGuard.ts`, git 2.54 or later), and every other
+  itself refuses a builder's pushes to the default branch (`server/rules/gitGuard.ts`, git 2.54 or later), and every other
   session gets no GitHub login.
   VisualFactory decision (2026-11-14): these rules move into enforcement. Hooks, per-CLI permission rules and sandboxes
   that refuse tool calls are wanted (e.g. read-only reviewers, no pushes to the default branch); add them per CLI where
@@ -92,14 +92,14 @@ Its files are moving into modules, one folder each (D-006, `.ai-factory/plans/fe
   `CliSession` has its state, a method for each hook event, and how turns and the session end; `CliStart` starts a new
   CLI (command, files, environment, per CLI and in a Box) and `BootWatch` answers and reports what it asks meanwhile;
   `SessionShots` passes on its screenshots.
-- `ptyHost.ts`: the terminal keeper, a detached process of its own (`launch` re-spawns it outside the office's process
+- `terminal/ptyHost.ts`: the terminal keeper, a detached process of its own (`launch` re-spawns it outside the office's process
   tree) holding the CLIs' pseudo-terminals and relaying their hooks, so agents keep working through office restarts.
   `ptyClient.ts` is the office's side (start/connect, spawn, adopt after a restart, local fallback); `ptyProtocol.ts`
   their JSON-lines messages. The launcher's `office:shutdown` says `restart: false` when quitting: CLIs stop then.
   An agent's CLI stays at its prompt after building or fixing (`keepAlive`): follow-ups and prompts typed there reuse it.
 - `clis.ts`: the CLIs (Claude Code from the SDK's bundled binary, Codex, OpenCode): detection, Windows `.cmd` shim
   unwrapping, OpenCode's version floor, each one's command line, and the helper scripts they call back with.
-- `terminal.ts`: `AgentTerminal`, a headless xterm mirror per agent (replay for late viewers, saved to disk), its
+- `terminal/terminal.ts`: `AgentTerminal`, a headless xterm mirror per agent (replay for late viewers, saved to disk), its
   `/ws/term` viewers, and keystrokes/resizes to the running CLI.
 - `ceo.ts`: the CEO's office MCP tools (`createOfficeTools`, zod-validated: `scale_team`, `configure_agent`, issues,
   triage, `list_directory`, `read_file`, `save_notes`), `scalePlan` (team-size arithmetic), `ceoSystemPrompt` (by coding
@@ -107,13 +107,13 @@ Its files are moving into modules, one folder each (D-006, `.ai-factory/plans/fe
 - `ceoFiles.ts`: `officeReader(roots)`: what `list_directory` and `read_file` show, only inside the floors' clones and the
   CEO's folder (`<SWARM_HOME>/ceo`, the demo's `demo-ceo`), links resolved.
 - `backend.ts`: the `Backend` interface (everything touching GitHub, git, disk and sessions) and `realBackend`.
-- `machines.ts`: agents' machines, `MachineProvider`: each agent's own clone, worktree and temp folder (the local
+- `repos/machines.ts`: agents' machines, `MachineProvider`: each agent's own clone, worktree and temp folder (the local
   provider is folders under `<SWARM_HOME>/machines/<machine>/`, in `workspace.ts`; cloud agents' are Upstash Boxes).
-- `gitGuard.ts`: the git guard (#18), for every CLI, in a session's environment only: a pre-push hook from
+- `rules/gitGuard.ts`: the git guard (#18), for every CLI, in a session's environment only: a pre-push hook from
   `GIT_CONFIG_COUNT` / `_KEY_n` / `_VALUE_n` (its script is `GIT_GUARD_SOURCE`, written to `<SWARM_HOME>/bin` and into a
   Box), and no GitHub login for sessions that aren't a builder's.
 - `core/versions.ts`: `versionAtLeast(text, floor)` for whatever a tool's `--version` prints.
-- Cloud agents (docs/cloud.md, opt-in; `PersistedAgent.host === 'box'`): `cloud.ts` is the account (the Upstash key and
+- `cloud/`: cloud agents (docs/cloud.md, opt-in; `PersistedAgent.host === 'box'`): `cloud.ts` is the account (the Upstash key and
   pasted keys in `secrets.json`, `CUBEFARM_CLAUDE_TOKEN` read from the environment and never saved, credential
   resolution, `CloudView`); `box.ts` the only importer of `@upstash/box` (`BoxApi`, which the demo fakes);
   `boxMachines.ts` the Box `MachineProvider` (create, set up, prepare, pause, leftovers); `boxScripts.ts` the shell
@@ -125,12 +125,13 @@ Its files are moving into modules, one folder each (D-006, `.ai-factory/plans/fe
   reads that login.
 - `demo.ts`: `createDemoBackend()`: fake GitHub, fake sessions (drawn into the agent's terminal in the terminal runtime), fake previews and machines for `--demo`;
   `--floors N --agents N` (or `SWARM_DEMO_FLOORS` / `SWARM_DEMO_AGENTS`) makes it a big company for scale tests.
-- `github.ts`: all GitHub access through the `gh` CLI.
-- `workspace.ts`: floor checkouts, the preview worktrees (`<SWARM_HOME>/workspaces/<owner>__<repo>/desks/<name>`),
+- `repos/github.ts`: all GitHub access through the `gh` CLI.
+- `repos/workspace.ts`: floor checkouts, the preview worktrees (`<SWARM_HOME>/workspaces/<owner>__<repo>/desks/<name>`),
   local machines (clone, worktree, branch sweep, removal with leftovers), fast-forwarding main, a git lock per clone,
   stopping processes an agent left running.
-- `core/exec.ts`: `run` / `git` / `gh`: `execFile` without a shell, prompts disabled, `CommandError` with stderr.
-- `previews.ts`: one preview per floor: ports (6300 + floor), statuses, config validation; and the PR theatre's PR
+- `core/exec.ts`: `run` / `git` / `gh`: `execFile` without a shell, prompts disabled, `CommandError` with stderr; `sq`,
+  one word of a POSIX shell's line.
+- `previews/previews.ts`: one preview per floor: ports (6300 + floor), statuses, config validation; and the PR theatre's PR
   previews (`prTheatre.ts`: their slots, ports, eviction and idle stop, pure; `syncProxy.ts`: compare mode's synced scrolling).
   `previewGateway.ts`: previews through the office's own address at `/preview/<port>/` for other devices, with a
   service worker keeping the apps' root paths under it.
@@ -138,7 +139,7 @@ Its files are moving into modules, one folder each (D-006, `.ai-factory/plans/fe
   doesn't answer to (DNS rebinding) and other sites' Origins and Fetch Metadata (CSRF); trusts loopback, IP addresses,
   this PC's name, `.ts.net`, "Office address for links" and `SWARM_ALLOWED_ORIGINS`; pure `checkRequest`, adapters.
 - `qaShots.ts`: QA's screenshots of each PR's latest round, kept for the app viewer's QA panel.
-- `previewRunner.ts`: checks out, installs and runs a floor's app in its preview worktree; kills the process tree.
+- `previews/previewRunner.ts`: checks out, installs and runs a floor's app in its preview worktree; kills the process tree.
 - `core/httpError.ts`: `HttpError(status, message)`.
 - `core/restInput.ts`: REST input (D-004): `parse(schema, value)` (HttpError 400 `field: problem`) and the routes' zod
   schemas; server-only.
