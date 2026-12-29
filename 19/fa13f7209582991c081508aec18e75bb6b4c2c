@@ -1,0 +1,39 @@
+server/boxCli.ts
+  s_2b04177b47c46a::t_f806620c629f24 9-10
+server/boxHelpers.test.ts
+  s_2b04177b47c46a::t_f806620c629f24 6-7,27-37
+server/boxHelpers.ts
+  s_2b04177b47c46a::t_f806620c629f24 6-8,196-200
+server/core/exec.ts
+  s_2b04177b47c46a::t_f806620c629f24 63-65
+server/gitGuard.test.ts
+  s_2b04177b47c46a::t_f806620c629f24 9
+server/boxMachines.ts
+  s_2b04177b47c46a::t_f806620c629f24 7
+server/cliStart.ts
+  s_2b04177b47c46a::t_f806620c629f24 7,15
+server/gitGuard.ts
+  s_2b04177b47c46a::t_f806620c629f24 5
+server/boxScripts.test.ts
+  s_2b04177b47c46a::t_1f3a641084d260 6
+server/boxScripts.ts
+  s_2b04177b47c46a::t_f806620c629f24 6
+server/core/exec.test.ts
+  s_2b04177b47c46a::t_f806620c629f24 2,25-32
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "19fa13f7209582991c081508aec18e75bb6b4c2c",
+  "prompts": {},
+  "sessions": {
+    "s_2b04177b47c46a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "23326b94-69a1-40d9-887d-ac86b5b528d8",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Peter Szabó <peti@msoft.hu>"
+    }
+  }
+}

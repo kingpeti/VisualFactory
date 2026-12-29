@@ -1,0 +1,35 @@
+CONTRIBUTING.md
+  s_2b04177b47c46a::t_1924cd15e72227 59-71
+docs/fork.md
+  s_2b04177b47c46a::t_cc22fcf2b43949 52,58
+docs/how-it-works.md
+  s_2b04177b47c46a::t_cc22fcf2b43949 83,107
+docs/agents.md
+  s_2b04177b47c46a::t_cc22fcf2b43949 56
+.ai-factory/plans/feature-visual-server-modules.md
+  s_2b04177b47c46a::t_1924cd15e72227 73,75-76,78
+CLAUDE.md
+  s_2b04177b47c46a::t_cc22fcf2b43949 41,95,102,110,112,116,128-129,132-134,142
+.ai-factory/rules/base.md
+  s_2b04177b47c46a::t_cc22fcf2b43949 44
+AGENTS.md
+  s_2b04177b47c46a::t_cc22fcf2b43949 51
+.ai-factory/ARCHITECTURE.md
+  s_2b04177b47c46a::t_1924cd15e72227 29-33
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7085f63c6d71d2705db01c857f705ded6b3f09ea",
+  "prompts": {},
+  "sessions": {
+    "s_2b04177b47c46a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "23326b94-69a1-40d9-887d-ac86b5b528d8",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Peter Szabó <peti@msoft.hu>"
+    }
+  }
+}
