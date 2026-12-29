@@ -16,12 +16,16 @@ export type AgentStatus =
 
 export type LogKind = 'text' | 'tool' | 'result' | 'system' | 'error' | 'manager' | 'done' | 'thinking';
 
-export interface LogLine {
-  id: number;
-  t: number; // epoch ms
+/** A terminal line as a session writes it, before the office gives it its id and time. */
+export interface LogEntry {
   kind: LogKind;
   text: string;
   tool?: string; // tool name for kind === 'tool'
+}
+
+export interface LogLine extends LogEntry {
+  id: number;
+  t: number; // epoch ms
 }
 
 export interface IssueInfo {

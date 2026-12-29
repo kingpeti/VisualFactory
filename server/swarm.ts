@@ -3,7 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import type { WebSocket } from 'ws';
 import type { Backend } from './backend.ts';
-import type { LogEntry, SessionHandle, SessionResult } from './agentRunner.ts';
+import type { SessionHandle, SessionResult } from './agentRunner.ts';
 import { BoxMachines, UnsavedBox, type OwnClis } from '#cloud/boxMachines.ts';
 import type { BoxCliRecord, BoxTarget } from '#cloud/boxCli.ts';
 import type { BoxSignIn, ReconnectedCli } from './cliRunner.ts';
@@ -89,6 +89,7 @@ import type {
   EffortLevel,
   HireRequestView,
   IssueInfo,
+  LogEntry,
   LogLine,
   MachineHost,
   OfficeUpdateView,

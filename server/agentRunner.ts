@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { query, type Options, type SDKMessage, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
-import type { AgentCli, AgentRole, AgentTask, EffortLevel, LogKind } from '../shared/types.ts';
+import type { AgentCli, AgentRole, AgentTask, EffortLevel, LogEntry } from '../shared/types.ts';
 import type { BoxTarget } from '#cloud/boxCli.ts';
 import type { OfficeTools } from './ceo.ts';
 import type { UsageWarning } from '#pipeline/pacing.ts';
@@ -52,12 +52,6 @@ export interface SessionOptions {
   box?: BoxTarget;
   /** What the session may not do (officeRules.ts); see sessionRulesOf for one without. */
   rules?: OfficeRules;
-}
-
-export interface LogEntry {
-  kind: LogKind;
-  text: string;
-  tool?: string;
 }
 
 export interface SessionResult {

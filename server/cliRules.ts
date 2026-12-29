@@ -2,8 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { CanUseTool, HookCallbackMatcher, Options, Settings, SyncHookJSONOutput } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
-import type { AgentCli } from '../shared/types.ts';
-import type { LogEntry, SessionOptions } from './agentRunner.ts';
+import type { AgentCli, AgentRole, AgentTask, LogEntry } from '../shared/types.ts';
 import { debugLog } from '#core/log.ts';
 import { type OfficeAddress, officeAddress } from '#rules/officeAddress.ts';
 import { checkToolCalls, contains, GH_PROJECT_WRITES, normalizePath, outsideShape, sessionRules, type Denial, type OfficeRules, type RulesKind, type ToolCall, type Verdict } from '#rules/officeRules.ts';
@@ -572,7 +571,14 @@ export function claudeCanUseTool(rules: OfficeRules, platform: NodeJS.Platform =
 }
 
 /** A session's rules; one started without any gets its kind's, with both main and master protected. */
-export function sessionRulesOf(opts: Pick<SessionOptions, 'rules' | 'role' | 'task' | 'cwd' | 'env' | 'additionalDirectories'>): OfficeRules {
+export function sessionRulesOf(opts: {
+  rules?: OfficeRules;
+  role: AgentRole;
+  task?: AgentTask | null;
+  cwd: string;
+  env?: Record<string, string>;
+  additionalDirectories: string[];
+}): OfficeRules {
   if (opts.rules) return opts.rules;
   debugLog('rules', 'no rules, using defaults', { cwd: opts.cwd });
   return sessionRules({ role: opts.role, task: opts.task, defaultBranch: '', workDir: opts.cwd, temp: opts.env?.TMP ?? null, readOnlyDirs: opts.additionalDirectories });
