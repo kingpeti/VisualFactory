@@ -1,0 +1,172 @@
+server/cliRunner.test.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 4
+server/mergeHolds.test.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 3
+server/backend.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 8
+server/officeWords.test.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 6
+server/stateRecovery.test.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 8
+server/rules/officeRules.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 1-1647
+server/workspace.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 3-5
+server/previewRunner.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 6
+server/swarm.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 14,21,24,40
+server/core/log.ts
+  s_2b04177b47c46a::t_690355b57a299a 1-29
+server/stateFile.test.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 5
+server/previews.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 2-3
+server/ceo.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 7,9
+server/gitGuard.test.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 9,11-12
+server/notify.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 5
+server/journal.test.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 7
+server/browser.test.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 6
+server/gitGuard.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 5-8
+scripts/codex-rules.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 44
+server/upstreamDrift.test.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 7
+server/core/restInput.test.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 1-615
+server/cliRunner.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 6,19-21
+scripts/box-smoke.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 20
+server/demo.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 11-12,15
+server/core/restInput.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 1-307
+server/rules/officeRules.samples.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 1-811
+vitest.setup.ts
+  s_2b04177b47c46a::t_5bd388e9e1bb50 8
+server/cliProblem.test.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 11
+server/core/requestBoundary.test.ts
+  s_2b04177b47c46a::t_5bd388e9e1bb50 1-318
+server/restartOffice.test.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 6
+server/demo.test.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 5-7
+server/stateFile.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 6
+bin/cubefarm.js
+  s_2b04177b47c46a::t_5bd388e9e1bb50 180
+server/mergeRetest.test.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 6
+scripts/officeSteps.mjs
+  s_2b04177b47c46a::t_5bd388e9e1bb50 21,31
+scripts/opencode-rules.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 45
+server/managerMessages.test.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 4
+server/voice.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 12-13
+server/index.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 11,63,68-70
+  s_2b04177b47c46a::t_5bd388e9e1bb50 88,109
+server/proposals.test.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 3
+server/opencodePlugin.test.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 8
+server/journal.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 31
+server/sendBack.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 4
+server/sessionStart.test.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 5
+server/upstreamDrift.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 5
+server/cliSession.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 9-11
+server/ceoFiles.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 3-4
+server/agentRunner.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 12,14-15
+server/officeUpdate.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 3-4
+server/boxMachines.test.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 8
+server/savedState.test.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 4
+server/previews.test.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 3
+server/schedule.test.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 5
+server/cliRules.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 7-10
+server/cloud.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 9-10
+server/cliRules.test.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 7-9
+server/codexHook.test.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 9
+server/cliStart.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 15
+server/sessionRules.test.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 6
+server/core/config.ts
+  s_2b04177b47c46a::t_f858be50ef54b4 13-20
+  s_2b04177b47c46a::t_3f35db4f62d107 1-12,21-128
+server/workspace.test.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 13-14,36-37,792
+package.json
+  s_2b04177b47c46a::t_f858be50ef54b4 25-29
+server/notifier.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 9,26
+server/cliSession.test.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 16-17,379
+server/triage.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 2
+server/ceo.test.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 6
+server/clis.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 8,13-14
+server/clis.test.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 8,11-12
+server/voice.test.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 7
+server/modules.test.ts
+  s_2b04177b47c46a::t_6d3c90f298e52c 1-96
+server/github.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 2
+server/rules/officeAddress.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 1-600
+server/sdkSession.test.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 7
+server/rules/officeAddress.test.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 1-82,84-232
+  s_2b04177b47c46a::t_f858be50ef54b4 83
+server/officeLock.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 8-10
+server/sendBack.test.ts
+  s_2b04177b47c46a::t_3f35db4f62d107 3
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1500d60602941c89564a2f2ae448fffca1e11b87",
+  "prompts": {},
+  "sessions": {
+    "s_2b04177b47c46a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "23326b94-69a1-40d9-887d-ac86b5b528d8",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Peter Szabó <peti@msoft.hu>"
+    }
+  }
+}
