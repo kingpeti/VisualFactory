@@ -1,0 +1,46 @@
+shared/types.ts
+  s_2b04177b47c46a::t_89a0df7dd8f1ec 527
+client/src/pwa.ts
+  s_2b04177b47c46a::t_89a0df7dd8f1ec 1
+CLAUDE.md
+  s_2b04177b47c46a::t_89a0df7dd8f1ec 141,160-161,163,167-168,170,172,176,261
+shared/careers.ts
+  s_2b04177b47c46a::t_89a0df7dd8f1ec 1
+docs/fork.md
+  s_2b04177b47c46a::t_89a0df7dd8f1ec 53-55
+  s_2b04177b47c46a::t_cfe512f50757d6 28
+client/src/world/presence/presenceState.ts
+  s_2b04177b47c46a::t_89a0df7dd8f1ec 1
+.ai-factory/plans/feature-visual-server-modules.md
+  s_2b04177b47c46a::t_89a0df7dd8f1ec 81-82
+shared/progress.ts
+  s_2b04177b47c46a::t_89a0df7dd8f1ec 3
+docs/how-it-works.md
+  s_2b04177b47c46a::t_89a0df7dd8f1ec 146
+client/src/store.ts
+  s_2b04177b47c46a::t_89a0df7dd8f1ec 131
+.ai-factory/ARCHITECTURE.md
+  s_2b04177b47c46a::t_89a0df7dd8f1ec 32-35,38,111
+AGENTS.md
+  s_2b04177b47c46a::t_89a0df7dd8f1ec 51
+shared/ops.ts
+  s_2b04177b47c46a::t_89a0df7dd8f1ec 3
+client/src/ui/HUD.tsx
+  s_2b04177b47c46a::t_89a0df7dd8f1ec 56
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a4546f077e11d4f6d9766c52626d5ffe338639af",
+  "prompts": {},
+  "sessions": {
+    "s_2b04177b47c46a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "23326b94-69a1-40d9-887d-ac86b5b528d8",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Peter Szabó <peti@msoft.hu>"
+    }
+  }
+}
