@@ -10,17 +10,17 @@
 // Code checks (without either, they're skipped). GitHub comes from GH_TOKEN or your gh login.
 
 import crypto from 'node:crypto';
-import { upstashBoxes } from '../server/box.ts';
-import { BoxPty, finishedTurn, lookAtBoxCli } from '../server/boxCli.ts';
-import { BoxMachines } from '../server/boxMachines.ts';
-import { BOX_BIN, BOX_CLI_BIN, boxSessionDir } from '../server/boxScripts.ts';
+import { upstashBoxes } from '#cloud/box.ts';
+import { BoxPty, finishedTurn, lookAtBoxCli } from '#cloud/boxCli.ts';
+import { BoxMachines } from '#cloud/boxMachines.ts';
+import { BOX_BIN, BOX_CLI_BIN, boxSessionDir } from '#cloud/boxScripts.ts';
 import { hooksReady, reconnectBoxClis, releaseClis } from '../server/cliRunner.ts';
 import { startCliSession } from '../server/cliSession.ts';
-import { boxLabels, boxName, resolveCredentials } from '../server/cloud.ts';
+import { boxLabels, boxName, resolveCredentials } from '#cloud/cloud.ts';
 import { run } from '#core/exec.ts';
 import { boxVersions } from '../server/clis.ts';
-import { AgentTerminal } from '../server/terminal.ts';
-import type { BoxCliRecord, BoxTarget } from '../server/boxCli.ts';
+import { AgentTerminal } from '#terminal/terminal.ts';
+import type { BoxCliRecord, BoxTarget } from '#cloud/boxCli.ts';
 import type { SessionOptions, SessionResult } from '../server/agentRunner.ts';
 
 const keep = process.argv.includes('--keep');

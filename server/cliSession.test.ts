@@ -7,16 +7,16 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import type { WebSocket } from 'ws';
 import type { SessionCallbacks, SessionOptions } from './agentRunner.ts';
 import { claudeRuleSettings, opencodeCeoPermissions } from './cliRules.ts';
-import type { BoxApi, BoxSessionOptions } from './box.ts';
-import { boxHooksReady, type BoxCliRecord } from './boxCli.ts';
-import { gitGuardMark } from './gitGuard.ts';
+import type { BoxApi, BoxSessionOptions } from '#cloud/box.ts';
+import { boxHooksReady, type BoxCliRecord } from '#cloud/boxCli.ts';
+import { gitGuardMark } from '#rules/gitGuard.ts';
 import { handleHook, hooksReady, reconnectBoxClis, reconnectClis, setOfficeUrl, startBoxSignIn } from './cliRunner.ts';
 import { startCliSession } from './cliSession.ts';
 import { bundledClaude, codexHookSource, openCodePluginFiles } from './clis.ts';
 import { HOME_DIR } from '#core/config.ts';
 import { sessionRules } from '#rules/officeRules.ts';
-import type { Pty } from './ptyClient.ts';
-import { AgentTerminal } from './terminal.ts';
+import type { Pty } from '#terminal/ptyClient.ts';
+import { AgentTerminal } from '#terminal/terminal.ts';
 
 // The office rules in a running terminal session: settings, the hook's answers, the log, and a CLI kept over a restart.
 
@@ -30,7 +30,7 @@ const keeper = vi.hoisted(() => ({
   adoptedMeta: {} as { rules?: unknown },
 }));
 
-vi.mock('./ptyClient.ts', () => {
+vi.mock('#terminal/ptyClient.ts', () => {
   const pty = (setMeta: (meta: unknown) => void, exits: ((code: number) => void)[] = []) => ({
     pid: 1, write: (data: string) => void keeper.typed.push(data), resize: () => undefined, kill: () => {
       keeper.killed += 1;

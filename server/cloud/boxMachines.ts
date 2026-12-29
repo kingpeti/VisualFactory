@@ -1,9 +1,10 @@
 // Cloud agents' machines (docs/cloud.md): one Upstash Box per agent, behind the same MachineProvider as the local
-// folders (server/machines.ts). A Box is created and set up the first time its agent needs it (tools, the pinned CLIs,
+// folders (server/repos/machines.ts). A Box is created and set up the first time its agent needs it (tools, the pinned CLIs,
 // git and the office's helper programs), keeps its clone and worktree between tasks, pauses when idle and is deleted,
 // with its unpushed work saved to leftovers first, when its agent leaves. Housekeeping never wakes a paused Box.
 
 import { createHash } from 'node:crypto';
+import { sq } from '#core/shellQuote.ts';
 import { boxLabels, boxName, machineOfBox, redact } from './cloud.ts';
 import { BOX_HELPERS } from './boxHelpers.ts';
 import { sweepStrayClis } from './boxCli.ts';
@@ -23,7 +24,6 @@ import {
   signInCheckScript,
   signInOutcome,
   signOutScript,
-  sq,
   headScript,
   sweepScript,
   TMUX_CONF,
@@ -31,11 +31,11 @@ import {
   type BoxVersions,
 } from './boxScripts.ts';
 import type { BoxApi, BoxInfo } from './box.ts';
-import type { MachineProvider } from './machines.ts';
-import { saveLeftoverPatch, survivors } from './workspace.ts';
-import type { DeskBase } from './workspace.ts';
-import type { DepsCallbacks, DepsOutcome } from './deps.ts';
-import type { BoxSize, CloudMachineState } from '../shared/types.ts';
+import type { MachineProvider } from '#repos/machines.ts';
+import { saveLeftoverPatch, survivors } from '#repos/workspace.ts';
+import type { DeskBase } from '#repos/workspace.ts';
+import type { DepsCallbacks, DepsOutcome } from '#repos/deps.ts';
+import type { BoxSize, CloudMachineState } from '#shared/types.ts';
 
 /** Bump when setupScript changes in a way existing Boxes need. */
 const SETUP_REV = 2;

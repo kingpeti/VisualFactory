@@ -3,7 +3,7 @@ import path from 'node:path';
 import xtermHeadless from '@xterm/headless';
 import xtermSerialize from '@xterm/addon-serialize';
 import type { WebSocket } from 'ws';
-import type { TermClientMessage, TermServerMessage } from '../shared/types.ts';
+import type { TermClientMessage, TermServerMessage } from '#shared/types.ts';
 
 // An agent's terminal: a headless xterm that mirrors everything its CLI printed, so a browser that opens it late (or
 // reconnects) gets the same screen and scrollback, plus the viewers watching it live. The CLI itself is bound as the

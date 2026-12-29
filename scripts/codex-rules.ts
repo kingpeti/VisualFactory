@@ -42,7 +42,7 @@ fs.writeFileSync(path.join(desk, '.codex', 'config.toml'), [
 const { handleHook, setOfficeUrl } = await import('../server/cliRunner.ts');
 const { startCliSession } = await import('../server/cliSession.ts');
 const { NO_OFFICE, setOfficeAddress } = await import('#rules/officeAddress.ts');
-const { AgentTerminal } = await import('../server/terminal.ts');
+const { AgentTerminal } = await import('#terminal/terminal.ts');
 
 interface Step {
   name: string;

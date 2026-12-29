@@ -59,7 +59,7 @@ export function injectBoot(html: string): string {
 }
 
 /** The preview worker, served at GATEWAY_WORKER. It only sees pages under /preview/ and the requests they make. */
-export const WORKER_SOURCE = `// cubefarm's preview worker (server/previewGateway.ts): keeps a preview's root paths under its /preview/<port>/.
+export const WORKER_SOURCE = `// cubefarm's preview worker (server/previews/previewGateway.ts): keeps a preview's root paths under its /preview/<port>/.
 const MOUNT = /^\\/preview\\/\\d{1,5}(?=\\/)/;
 const mounts = new Map(); // client id -> its mount, kept when the app moves its address with pushState
 

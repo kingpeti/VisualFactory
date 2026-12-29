@@ -3,7 +3,7 @@
 // fetches or merges anything; taking upstream's work stays the procedure in docs/fork.md.
 // ponytail: on demand only; a daily check would be a timer in Swarm calling this, if the manager ever wants one.
 import { ghJson } from '#core/exec.ts';
-import { inspectFolder } from './workspace.ts';
+import { inspectFolder } from '#repos/workspace.ts';
 import type { UpstreamDrift } from '../shared/types.ts';
 
 /** A fork's default branch and the repo it was forked from, as GitHub reports them. */

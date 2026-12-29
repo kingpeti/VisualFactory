@@ -3,18 +3,19 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { clip, type SessionOptions } from './agentRunner.ts';
-import { BOX_CDP, type BoxTarget } from './boxCli.ts';
-import { BOX_BIN, BOX_CLI_BIN, boxSessionDir } from './boxScripts.ts';
+import { BOX_CDP, type BoxTarget } from '#cloud/boxCli.ts';
+import { boxGitGuardEnv } from '#cloud/boxHelpers.ts';
+import { BOX_BIN, BOX_CLI_BIN, boxSessionDir } from '#cloud/boxScripts.ts';
 import { browserProblem, playwrightMcp } from './browser.ts';
 import { claudeAddDirs, claudeHooks, claudeRuleSettings, codexRulesLine, openCodeRulesLine } from './cliRules.ts';
 import { BIN_DIR, BOOT_MS, boxPty, dropTaskFiles, launchMark, leaving, metaOf, officeUrl, OPENCODE_PLUGIN, promptFile, quietly, remember, SESSIONS_DIR, wire, writeHelpers, type LiveCli } from './cliRunner.ts';
 import { ADD_DIR_TITLE, bundledClaude, checkCodexVersion, checkOpenCodeVersion, CLIS, codexFailure, codexHookArgs, codexHookCommand, codexHookTrust, codexServersOff, codexThread, commandFor, hookReviewKey, interruptions, launchArgs, managerQuestion, newSessionId, screenSince, startupKey, trustKey, type LaunchContext } from './clis.ts';
 import type { CliSession } from './cliSession.ts';
-import { BOX_ENV } from './cloud.ts';
-import { boxGitGuardEnv, gitGuardProblem, localGitGuardEnv, prepareGitGuard } from './gitGuard.ts';
+import { BOX_ENV } from '#cloud/cloud.ts';
+import { gitGuardProblem, localGitGuardEnv, prepareGitGuard } from '#rules/gitGuard.ts';
 import { debugLog } from '#core/log.ts';
-import { keeperHookUrl, spawnPty, terminalsAvailable, type Pty } from './ptyClient.ts';
-import { TERM_ROWS } from './terminal.ts';
+import { keeperHookUrl, spawnPty, terminalsAvailable, type Pty } from '#terminal/ptyClient.ts';
+import { TERM_ROWS } from '#terminal/terminal.ts';
 import { openCodeModel } from '../shared/models.ts';
 
 // Starting a new CLI for a session (cliSession.ts): its command, files and environment, and what it asks as it starts. The

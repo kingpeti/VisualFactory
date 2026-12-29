@@ -6,10 +6,11 @@
 // office was away. The CLI's exit is an event too (the launcher's CubefarmExit): only that, or tmux being gone, ends it.
 
 import { BOX_ENV } from './cloud.ts';
-import { sq, tmuxAlive, tmuxAttach, tmuxKill, tmuxList, tmuxSocket, tmuxStart, tmuxStop } from './boxScripts.ts';
+import { sq } from '#core/shellQuote.ts';
+import { tmuxAlive, tmuxAttach, tmuxKill, tmuxList, tmuxSocket, tmuxStart, tmuxStop } from './boxScripts.ts';
 import type { BoxApi, BoxSession } from './box.ts';
-import type { Pty } from './ptyClient.ts';
-import type { AgentCli } from '../shared/types.ts';
+import type { Pty } from '#terminal/ptyClient.ts';
+import type { AgentCli } from '#shared/types.ts';
 
 /** What the office keeps about a cloud agent's live CLI, with the agent (state.json), so it can pick it up again. */
 export interface BoxCliRecord {

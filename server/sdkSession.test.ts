@@ -3,7 +3,7 @@ import type { HookCallback, Options } from '@anthropic-ai/claude-agent-sdk';
 import { expect, it, vi } from 'vitest';
 import { startSession, type SessionCallbacks, type SessionOptions } from './agentRunner.ts';
 import { CLAUDE_CEO_DENIED_TOOLS, claudeRuleSettings } from './cliRules.ts';
-import { GIT_GUARD_SOURCE } from './gitGuard.ts';
+import { GIT_GUARD_SOURCE } from '#rules/gitGuard.ts';
 import { sessionRules } from '#rules/officeRules.ts';
 
 // The office rules in an Agent SDK session: the options it starts with, and one line in the log for each refusal.

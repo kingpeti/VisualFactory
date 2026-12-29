@@ -5,7 +5,7 @@ import type { SessionOptions } from './agentRunner.ts';
 import { ceoJobPrompt, ceoSystemPrompt, type CeoJob } from './ceo.ts';
 import { CEO_DIR } from '#core/config.ts';
 import { createDemoBackend } from './demo.ts';
-import type { PrDetails } from './github.ts';
+import type { PrDetails } from '#repos/github.ts';
 import { Swarm } from './swarm.ts';
 
 // What an office without new settings tells its sessions and the CEO, written out in full: the texts of a build and of a

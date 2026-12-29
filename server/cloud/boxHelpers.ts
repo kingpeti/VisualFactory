@@ -1,9 +1,11 @@
 // The small programs the office puts in each cloud agent's Box (docs/cloud.md), in <BOX_BIN>. A Box can't reach the
 // office's own address, so where a local CLI's hooks POST to the office, these append one JSON line per event to the
-// session's events file, which the office reads (server/boxCli.ts). Each line is ASCII-only JSON, written in one
+// session's events file, which the office reads (server/cloud/boxCli.ts). Each line is ASCII-only JSON, written in one
 // append, so a reader that counts bytes never splits a line or a character. git-guard.cjs is the one git runs.
 
-import { GIT_GUARD_SOURCE } from './gitGuard.ts';
+import { BOX_BIN } from './boxScripts.ts';
+import { GIT_GUARD_SOURCE, gitGuardEnv } from '#rules/gitGuard.ts';
+import type { RulesKind } from '#rules/officeRules.ts';
 
 /** Shared by the scripts below: one event, one line. */
 const PUT = String.raw`
@@ -191,3 +193,8 @@ export const BOX_HELPERS: Record<string, string> = {
   'seed-claude.cjs': BOX_SEED_CLAUDE_SOURCE,
   'git-guard.cjs': GIT_GUARD_SOURCE,
 };
+
+/** gitGuardEnv for a session in a Box, where gh has no login but the token in its environment. */
+export function boxGitGuardEnv(base: Readonly<Record<string, string>>, rules: { kind: RulesKind; defaultBranch: string }): Record<string, string> {
+  return gitGuardEnv(base, { kind: rules.kind, defaultBranch: rules.defaultBranch, node: 'node', script: `${BOX_BIN}/git-guard.cjs`, ghConfigDir: null });
+}

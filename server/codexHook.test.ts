@@ -79,7 +79,7 @@ describe("Codex's hook program", () => {
   });
 
   it('waits longer for the office than the terminal keeper holds a call, and less long than Codex lets it', () => {
-    const keeperHolds = Number(/HOOK_WAIT_MS = ([\d_]+)/.exec(fs.readFileSync(path.join(import.meta.dirname, 'ptyHost.ts'), 'utf8'))?.[1].replaceAll('_', ''));
+    const keeperHolds = Number(/HOOK_WAIT_MS = ([\d_]+)/.exec(fs.readFileSync(path.join(import.meta.dirname, 'terminal', 'ptyHost.ts'), 'utf8'))?.[1].replaceAll('_', ''));
     const waits = Number(/asks \? (\d+)/.exec(codexHookSource([]))?.[1]);
     const allowed = Number(/PreToolUse=.*?timeout=(\d+)/.exec(codexHookArgs('x', true).join(' '))?.[1]) * 1000;
     expect(waits).toBeGreaterThan(keeperHolds);

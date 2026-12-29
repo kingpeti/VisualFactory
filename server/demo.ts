@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import type { Backend } from './backend.ts';
-import type { PreviewBackend } from './previewRunner.ts';
+import type { PreviewBackend } from '#previews/previewRunner.ts';
 import { describeOfficeTool, type LogEntry, type SessionCallbacks, type SessionHandle, type SessionOptions } from './agentRunner.ts';
 import { readsThroughOffice } from './ceo.ts';
 import { codexRulesLine, openCodeRulesLine, sessionRulesOf } from './cliRules.ts';
@@ -11,7 +11,7 @@ import { cliLabel, CLIS } from './clis.ts';
 import { type OfficeAddress, officeAddress } from '#rules/officeAddress.ts';
 import { checkToolCalls, denialLine, type OfficeRules } from '#rules/officeRules.ts';
 import { FLOOR_SEATS, type GhRepoSummary, type IssueInfo, type PullInfo } from '../shared/types.ts';
-import type { LocalFolder } from './workspace.ts';
+import type { LocalFolder } from '#repos/workspace.ts';
 import { HOME_DIR, type DemoScale } from '#core/config.ts';
 import { DAY_MS, emptyHistory, HOUR_MS, prune, startOfDay, type OpsHistory } from './metrics.ts';
 import { takeLastUpdate, underLauncher, type OfficeHost } from './officeUpdate.ts';
@@ -20,10 +20,10 @@ import type { UsageWarning } from './pacing.ts';
 import { VoiceApiError, type VoiceApi } from './voice.ts';
 import type { WeatherApi } from './weather.ts';
 import type { NotifyTransport } from './notifier.ts';
-import { CloudError, type BoxApi, type BoxInfo } from './box.ts';
+import { CloudError, type BoxApi, type BoxInfo } from '#cloud/box.ts';
 import type { CloudBackend } from './backend.ts';
 import type { BoxSignIn } from './cliRunner.ts';
-import type { AgentTerminal } from './terminal.ts';
+import type { AgentTerminal } from '#terminal/terminal.ts';
 
 // `npm run demo`: a fake GitHub and fake Claude Code sessions, so the office (including the
 // build → QA → fix loop) can be explored without spending any usage or touching real repos.

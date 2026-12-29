@@ -5,10 +5,9 @@ import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { BOX_BIN } from './boxScripts.ts';
 import { HOME_DIR } from '#core/config.ts';
-import { boxGitGuardEnv, emptyFolder, GIT_GUARD_SOURCE, GIT_HOOKS_FLOOR, gitGuardEnv, gitGuardProblem, gitStatus, guardCommand, guardMessage, localGitGuardEnv, prepareGitGuard, writeGuardScript, type GitGuardOptions } from './gitGuard.ts';
-import type { RulesKind } from '#rules/officeRules.ts';
+import { emptyFolder, GIT_GUARD_SOURCE, GIT_HOOKS_FLOOR, gitGuardEnv, gitGuardProblem, gitStatus, guardCommand, guardMessage, localGitGuardEnv, prepareGitGuard, writeGuardScript, type GitGuardOptions } from './gitGuard.ts';
+import type { RulesKind } from './officeRules.ts';
 import { versionAtLeast } from '#core/versions.ts';
 
 // A space in every path: the hook and SSH commands go through a shell.
@@ -130,14 +129,6 @@ describe('gitGuardEnv', () => {
     expect(env).toMatchObject({ GIT_CONFIG_COUNT: '5', GIT_CONFIG_KEY_0: 'hook.cubefarm-guard.command' });
     expect(env.GIT_CONFIG_VALUE_0).toMatch(/ 'builder' '-'$/);
     expect(env).not.toHaveProperty('Git_Config_Count');
-  });
-
-  it("is for a Box with the Box's own node and script, and its GitHub token only in a builder's", () => {
-    const [builder, tester] = (['builder', 'tester'] as const).map((kind) => boxGitGuardEnv({ GH_TOKEN: 'the-box-token' }, { kind, defaultBranch: 'main' }));
-    expect(builder.GH_TOKEN).toBe('the-box-token');
-    expect(pairsOf(builder)['hook.cubefarm-guard.command']).toBe(`'node' '${BOX_BIN}/git-guard.cjs' 'pre-push' 'builder' 'main'`);
-    expect(tester.GH_TOKEN).toBe('no-github-in-this-session');
-    expect(tester).not.toHaveProperty('GH_CONFIG_DIR');
   });
 });
 

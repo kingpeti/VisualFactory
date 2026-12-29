@@ -3,7 +3,7 @@
 // files: they travel only as the environment of one command (run, session).
 
 import { Box, BoxError } from '@upstash/box';
-import type { BoxSize } from '../shared/types.ts';
+import type { BoxSize } from '#shared/types.ts';
 
 export type BoxState = 'creating' | 'idle' | 'running' | 'paused' | 'error' | 'deleted';
 

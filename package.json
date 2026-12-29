@@ -25,6 +25,10 @@
   "imports": {
     "#core/*": "./server/core/*",
     "#rules/*": "./server/rules/*",
+    "#repos/*": "./server/repos/*",
+    "#terminal/*": "./server/terminal/*",
+    "#cloud/*": "./server/cloud/*",
+    "#previews/*": "./server/previews/*",
     "#shared/*": "./shared/*"
   },
   "bin": {

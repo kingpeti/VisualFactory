@@ -1,10 +1,10 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { BOX_BIN, sq } from './boxScripts.ts';
 import { HOME_DIR } from '#core/config.ts';
+import { sq } from '#core/shellQuote.ts';
 import { debugLog } from '#core/log.ts';
-import type { RulesKind } from '#rules/officeRules.ts';
+import type { RulesKind } from './officeRules.ts';
 import { versionAtLeast } from '#core/versions.ts';
 
 // The git guard (#18): what git itself refuses in an agent's session, whatever CLI runs it. It lives in the session's
@@ -36,7 +36,7 @@ export function guardMessage(reason: GuardReason, values: { branch?: string; ref
  * name and URL (the real one, after any insteadOf), and writes a line per ref; as the SSH command (sessions without GitHub) it only refuses. Plain
  * CommonJS, since a Box runs it with its own node. Any failure refuses the push.
  */
-export const GIT_GUARD_SOURCE = String.raw`// cubefarm: the office's git guard. Refuses pushes an agent may not make (server/gitGuard.ts)
+export const GIT_GUARD_SOURCE = String.raw`// cubefarm: the office's git guard. Refuses pushes an agent may not make (server/rules/gitGuard.ts)
 const { spawnSync } = require('node:child_process');
 const messages = ${JSON.stringify(GUARD_MESSAGES)};
 const [mode, kind, defaultBranch, remote, url] = process.argv.slice(2);
@@ -298,11 +298,6 @@ function scopedHeaders(cwd: string, env: Record<string, string>): string[] | nul
     return null;
   }
   return asked.stdout.split('\0').filter((key) => /github\.com/i.test(key));
-}
-
-/** gitGuardEnv for a session in a Box, where gh has no login but the token in its environment. */
-export function boxGitGuardEnv(base: Readonly<Record<string, string>>, rules: { kind: RulesKind; defaultBranch: string }): Record<string, string> {
-  return gitGuardEnv(base, { kind: rules.kind, defaultBranch: rules.defaultBranch, node: 'node', script: `${BOX_BIN}/git-guard.cjs`, ghConfigDir: null });
 }
 
 /** gitGuardEnv for a session on this computer that runs git in these folders. */

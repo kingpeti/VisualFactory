@@ -623,7 +623,7 @@ export interface WorldSnapshot {
   ghReady: boolean;
   ghError?: string;
   demo: boolean;
-  machinesRoot: string; // where agents' machines live (server/machines.ts)
+  machinesRoot: string; // where agents' machines live (server/repos/machines.ts)
   settings: SwarmSettings;
   repos: RepoView[];
   agents: AgentView[];

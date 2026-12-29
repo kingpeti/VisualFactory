@@ -1,10 +1,9 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import type { Backend } from './backend.ts';
 import { PR_PREVIEW_IDLE_MS, PREVIEW_PORT } from '#core/config.ts';
 import type { PreviewCallbacks, PreviewJob } from './previewRunner.ts';
-import { parsePreviewPatch, Previews, type PreviewFloor } from './previews.ts';
-import { PREVIEW_ENV_MAX_CHARS } from '../shared/previewEnv.ts';
-import type { PrPreviewView, PullInfo } from '../shared/types.ts';
+import { parsePreviewPatch, Previews, type PreviewFloor, type PreviewsBackend } from './previews.ts';
+import { PREVIEW_ENV_MAX_CHARS } from '#shared/previewEnv.ts';
+import type { PrPreviewView, PullInfo } from '#shared/types.ts';
 
 // The PR theatre's previews against a fake backend: which worktree, branch and port each one gets, what makes room
 // for a new one, and that every way a PR preview ends stops its app and clears its worktree away.
@@ -21,7 +20,7 @@ let views: Map<string, PrPreviewView>;
 let notes: string[];
 let pulls: Record<string, PullInfo[]>;
 
-const backend = {
+const backend: PreviewsBackend = {
   mainDir: (fullName: string) => `/work/${fullName}/main`,
   prDetails: async () => ({ state: 'OPEN' }),
   releaseDesk: async (fullName: string, slug: string) => void calls.push(`release ${fullName} ${slug}`),
@@ -38,7 +37,7 @@ const backend = {
       };
     },
   },
-} as unknown as Backend;
+};
 
 const floor = (n: number, name = `app${n}`): PreviewFloor => ({ id: `acme/${name}`, fullName: `acme/${name}`, defaultBranch: 'main', floor: n, preview: { command: 'npm run serve', env: { API: 'http://localhost:{port}' } } });
 const open = (...ns: number[]) => ns.map((number) => ({ number, state: 'OPEN' }) as PullInfo);

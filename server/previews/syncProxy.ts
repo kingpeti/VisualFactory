@@ -7,7 +7,7 @@ import type { AddressInfo } from 'node:net';
 // keeps its root paths), that adds a small script to its HTML pages. The script tells the viewer where the page is
 // scrolled and which path it's on, and follows the viewer's word, all through postMessage. Plain web apps scroll the
 // page itself, so they sync; an app that scrolls an inner panel still shows, just unsynced. Shown through the office's
-// preview gateway (/preview/<port>/, server/previewGateway.ts), the script reports and follows paths without that prefix.
+// preview gateway (/preview/<port>/, server/previews/previewGateway.ts), the script reports and follows paths without that prefix.
 
 /** Reports scroll and path changes to the viewer; mirrors the other side's. Ignores itself outside a frame. */
 export const SYNC_SCRIPT = `<script data-cubefarm-sync>(function(){
