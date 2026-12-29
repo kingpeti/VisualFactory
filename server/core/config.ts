@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { FLOOR_SEATS } from '../shared/types.ts';
+import { FLOOR_SEATS } from '#shared/types.ts';
 import { parseAllowedOrigins } from './requestBoundary.ts';
 
 export const PORT = Number(process.env.SWARM_PORT ?? 4317);
@@ -10,8 +10,9 @@ export const PORT = Number(process.env.SWARM_PORT ?? 4317);
 export const HOST = process.env.SWARM_HOST?.trim().replace(/^\[|\]$/g, '') || '127.0.0.1';
 // Origins the request boundary accepts besides the office's own: a tunnel or custom domain in front of the office.
 export const ALLOWED_ORIGINS = parseAllowedOrigins(process.env.SWARM_ALLOWED_ORIGINS);
-// package.json sits one folder up both from server/ and from the published dist-server/.
-export const VERSION: string = JSON.parse(fs.readFileSync(path.resolve(import.meta.dirname, '..', 'package.json'), 'utf8')).version;
+/** The app's own folder. This file is two folders down in it, in server/core/, but one when published, bundled into dist-server/. */
+export const APP_ROOT = path.resolve(import.meta.dirname, fs.existsSync(path.join(import.meta.dirname, '..', 'package.json')) ? '..' : '../..');
+export const VERSION: string = JSON.parse(fs.readFileSync(path.join(APP_ROOT, 'package.json'), 'utf8')).version;
 
 // Everything the swarm writes lives outside this project so that agents working in
 // cloned repos never pick up this project's CLAUDE.md or settings by walking up the tree.

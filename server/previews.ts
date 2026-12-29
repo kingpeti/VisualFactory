@@ -1,6 +1,6 @@
 import type { Backend } from './backend.ts';
-import { PORT, PR_PREVIEW_IDLE_MS, PREVIEW_PORT } from './config.ts';
-import { HttpError } from './httpError.ts';
+import { PORT, PR_PREVIEW_IDLE_MS, PREVIEW_PORT } from '#core/config.ts';
+import { HttpError } from '#core/httpError.ts';
 import { PREVIEW_BRANCH, PREVIEW_SLUG, portOpen, type PreviewHandle, type PreviewJob } from './previewRunner.ts';
 import { closedPrs, expired, freeSlot, MAX_PR_PREVIEWS, onScreen, pickEviction, prBranch, prKey, prPortCandidates, prSlug, WATCH_MS, type PrRunInfo } from './prTheatre.ts';
 import { SyncProxies } from './syncProxy.ts';

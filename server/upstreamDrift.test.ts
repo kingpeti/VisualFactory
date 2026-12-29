@@ -4,7 +4,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { WebSocket } from 'ws';
 import { createDemoBackend } from './demo.ts';
-import { HttpError } from './httpError.ts';
+import { HttpError } from '#core/httpError.ts';
 import { Swarm } from './swarm.ts';
 import { compareArgs, driftText, upstreamDrift } from './upstreamDrift.ts';
 import type { UpstreamDrift } from '../shared/types.ts';

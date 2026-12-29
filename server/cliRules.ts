@@ -4,10 +4,10 @@ import type { CanUseTool, HookCallbackMatcher, Options, Settings, SyncHookJSONOu
 import { z } from 'zod';
 import type { AgentCli } from '../shared/types.ts';
 import type { LogEntry, SessionOptions } from './agentRunner.ts';
-import { debugLog } from './log.ts';
-import { type OfficeAddress, officeAddress } from './officeAddress.ts';
-import { checkToolCalls, contains, GH_PROJECT_WRITES, normalizePath, outsideShape, sessionRules, type Denial, type OfficeRules, type RulesKind, type ToolCall, type Verdict } from './officeRules.ts';
-import { versionAtLeast } from './versions.ts';
+import { debugLog } from '#core/log.ts';
+import { type OfficeAddress, officeAddress } from '#rules/officeAddress.ts';
+import { checkToolCalls, contains, GH_PROJECT_WRITES, normalizePath, outsideShape, sessionRules, type Denial, type OfficeRules, type RulesKind, type ToolCall, type Verdict } from '#rules/officeRules.ts';
+import { versionAtLeast } from '#core/versions.ts';
 
 // The office rules (officeRules.ts) in a CLI's own terms: its tool calls as ToolCalls, the verdict as its hook's answer,
 // and static rules in its settings as a backstop.

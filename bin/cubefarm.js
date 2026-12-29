@@ -177,7 +177,7 @@ const printCheck = (c) => console.log(`  ${c.ok ? green('✓') : red('✗')} ${c
 // ---------- helpers ----------
 
 // Where this machine reaches an office listening on `host`: loopback for the any-address, else that address (as
-// server/config.ts's localAddress, which also brackets IPv6 for URLs).
+// server/core/config.ts's localAddress, which also brackets IPv6 for URLs).
 const localHost = (host) => (['0.0.0.0', '::', ''].includes(host) ? '127.0.0.1' : host);
 
 function portOpen(port, host) {

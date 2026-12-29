@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SessionCallbacks, SessionOptions } from './agentRunner.ts';
-import { HOME_DIR } from './config.ts';
+import { HOME_DIR } from '#core/config.ts';
 import { createDemoBackend } from './demo.ts';
 import { qaShotsDir, readQaShot, saveQaShots } from './qaShots.ts';
 import { resumesAfterRestart, type RestartAgent } from './restartRecovery.ts';

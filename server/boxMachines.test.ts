@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BoxMachines, UnsavedBox, type BoxMachinesDeps, type OwnClis } from './boxMachines.ts';
 import { tmuxList, tmuxSocket } from './boxScripts.ts';
 import { boxLabels } from './cloud.ts';
-import { HOME_DIR } from './config.ts';
+import { HOME_DIR } from '#core/config.ts';
 import type { BoxApi, BoxInfo } from './box.ts';
 import type { CloudMachineState } from '../shared/types.ts';
 

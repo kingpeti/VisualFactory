@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { HOME_DIR } from './config.ts';
-import { git } from './exec.ts';
+import { HOME_DIR } from '#core/config.ts';
+import { git } from '#core/exec.ts';
 import { upstreamDrift } from './upstreamDrift.ts';
 import type { OfficeUpdateState, UpstreamDrift } from '../shared/types.ts';
 

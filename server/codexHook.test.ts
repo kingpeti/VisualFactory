@@ -6,7 +6,7 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vitest';
 import { CLAUDE_ALLOW, noDecisionAnswer } from './cliRules.ts';
 import { codexHookArgs, codexHookSource } from './clis.ts';
-import { HOME_DIR } from './config.ts';
+import { HOME_DIR } from '#core/config.ts';
 
 // Codex's hook program, run as Codex runs it: JSON in, JSON out, always exit code 0.
 

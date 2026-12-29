@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { LogEntry, SessionOptions } from './agentRunner.ts';
 import { createDemoBackend } from './demo.ts';
 import type { PrDetails } from './github.ts';
-import { denialLine } from './officeRules.ts';
+import { denialLine } from '#rules/officeRules.ts';
 import { Swarm } from './swarm.ts';
 import type { AgentTerminal } from './terminal.ts';
 

@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { REQUEST_CHANGES_NOTE_MAX } from '../shared/message.ts';
 import type { PullInfo, QaView } from '../shared/types.ts';
-import { HttpError } from './httpError.ts';
+import { HttpError } from '#core/httpError.ts';
 import { conflictFixInstructions } from './qaOutcome.ts';
 
 // The manager's "send back to the developer" on a PR that needs a human (or failed QA): QA's findings are already

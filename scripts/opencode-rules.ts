@@ -42,7 +42,7 @@ fs.writeFileSync(path.join(desk, '.opencode', 'plugins', 'theirs.js'), `export d
 const { OPENCODE_HELPER } = await import('../server/cliRules.ts');
 const { handleHook, setOfficeUrl } = await import('../server/cliRunner.ts');
 const { startCliSession } = await import('../server/cliSession.ts');
-const { NO_OFFICE, setOfficeAddress } = await import('../server/officeAddress.ts');
+const { NO_OFFICE, setOfficeAddress } = await import('#rules/officeAddress.ts');
 const { AgentTerminal } = await import('../server/terminal.ts');
 
 interface Step {

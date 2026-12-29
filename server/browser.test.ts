@@ -3,7 +3,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { browserProblem, chromePaths, playwrightMcp, playwrightMcpCli, playwrightMcpCommand } from './browser.ts';
 import { launchArgs, type LaunchContext } from './clis.ts';
-import { sessionRules } from './officeRules.ts';
+import { sessionRules } from '#rules/officeRules.ts';
 
 const pkg = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, '..', 'package.json'), 'utf8')) as { dependencies: Record<string, string> };
 

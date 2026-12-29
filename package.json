@@ -22,6 +22,11 @@
   "license": "MIT",
   "author": "Leon van Zyl",
   "type": "module",
+  "imports": {
+    "#core/*": "./server/core/*",
+    "#rules/*": "./server/rules/*",
+    "#shared/*": "./shared/*"
+  },
   "bin": {
     "cubefarm": "bin/cubefarm.js"
   },

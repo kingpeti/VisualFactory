@@ -4,7 +4,7 @@
 // Pure: no fs, no env, no logging (process.platform only as a default argument).
 import path from 'node:path';
 import { z } from 'zod';
-import type { AgentRole, AgentTask } from '../shared/types.ts';
+import type { AgentRole, AgentTask } from '#shared/types.ts';
 import { NO_OFFICE, type OfficeAddress, type OfficeCalls, officeCalls, type OfficeHit, officeInCode, officeOpened } from './officeAddress.ts';
 import { type ShellCommand, splitCommands, type WordSplit } from './shellCommands.ts';
 

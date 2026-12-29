@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { NO_OFFICE, type OfficeAddress, officeAddress, officeCalls, officeIn, officeInCode, officeOpened, setOfficeAddress } from './officeAddress.ts';
-import { boundaryTrust } from './requestBoundary.ts';
+import { boundaryTrust } from '#core/requestBoundary.ts';
 import { splitCommands } from './shellCommands.ts';
 
 const OFFICE: OfficeAddress = {
@@ -80,7 +80,7 @@ describe('officeAddress', () => {
 
   it('is set by the server before it takes its kept CLIs back', () => {
     // No test starts index.ts, and without that line the rule would be off without a word.
-    expect(fs.readFileSync(path.join(import.meta.dirname, 'index.ts'), 'utf8')).toMatch(/^setOfficeAddress\(.*\bboundPort, CLIENT_PORT\b[^]*^ +await swarm\.init\(\)/m);
+    expect(fs.readFileSync(path.join(import.meta.dirname, '..', 'index.ts'), 'utf8')).toMatch(/^setOfficeAddress\(.*\bboundPort, CLIENT_PORT\b[^]*^ +await swarm\.init\(\)/m);
   });
 
   it("is read at each check, and looks this computer's addresses up at most once for it", () => {

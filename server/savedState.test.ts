@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { STATE_FILE } from './config.ts';
+import { STATE_FILE } from '#core/config.ts';
 import { createDemoBackend } from './demo.ts';
 import { ADA_ID, heldPull, LINUS_ID, PIXEL_TODO, RESTARTED_AT, savedOffice, type SavedOffice, type SavedRow } from './savedOffice.samples.ts';
 import { stateCopyFile } from './stateFile.ts';

@@ -3,7 +3,7 @@
 // file is a first run, and a damaged one stops the start: the first save would replace what may still be repaired.
 import fs from 'node:fs/promises';
 import { writeAtomic } from './journal.ts';
-import { debugLog } from './log.ts';
+import { debugLog } from '#core/log.ts';
 
 /** The office must not start. The message is for the manager. */
 export class StateFileError extends Error {}

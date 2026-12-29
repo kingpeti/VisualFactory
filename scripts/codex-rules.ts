@@ -41,7 +41,7 @@ fs.writeFileSync(path.join(desk, '.codex', 'config.toml'), [
 // The office's modules read SWARM_HOME as they load.
 const { handleHook, setOfficeUrl } = await import('../server/cliRunner.ts');
 const { startCliSession } = await import('../server/cliSession.ts');
-const { NO_OFFICE, setOfficeAddress } = await import('../server/officeAddress.ts');
+const { NO_OFFICE, setOfficeAddress } = await import('#rules/officeAddress.ts');
 const { AgentTerminal } = await import('../server/terminal.ts');
 
 interface Step {

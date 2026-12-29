@@ -2,7 +2,7 @@
 // batches bursts into one summary, the chat apps' webhook settings (checked, and hinted at without the secret), and
 // which agents have been stuck in an error long enough to mention. notifier.ts does the sending.
 import type { NotifyEvent, NotifyWebhook } from '../shared/types.ts';
-import { HttpError } from './httpError.ts';
+import { HttpError } from '#core/httpError.ts';
 
 /** Never more than one notification per event type in this long; what arrives meanwhile goes out as one summary. */
 export const NOTE_WINDOW_MS = 60_000;

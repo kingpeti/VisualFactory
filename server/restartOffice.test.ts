@@ -3,7 +3,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PullInfo } from '../shared/types.ts';
 import type { SessionOptions } from './agentRunner.ts';
-import { STATE_FILE } from './config.ts';
+import { STATE_FILE } from '#core/config.ts';
 import { createDemoBackend } from './demo.ts';
 import { ADA_ID, ADA_SESSION, heldPull, PIXEL_TODO, RESTARTED_AT, savedOffice, type SavedOffice, type SavedRow } from './savedOffice.samples.ts';
 import { Swarm } from './swarm.ts';

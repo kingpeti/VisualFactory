@@ -6,9 +6,9 @@ import { asksOffice, endLive, hasGuards, launchMark, lives, lostConversation, qu
 import { cliLabel, interruptions, signedOutScreen } from './clis.ts';
 import { SessionShots, type ToolResult } from './cliShots.ts';
 import { CliStart } from './cliStart.ts';
-import { HttpError } from './httpError.ts';
-import { debugLog } from './log.ts';
-import { denialLine, type OfficeRules } from './officeRules.ts';
+import { HttpError } from '#core/httpError.ts';
+import { debugLog } from '#core/log.ts';
+import { denialLine, type OfficeRules } from '#rules/officeRules.ts';
 import type { Pty } from './ptyClient.ts';
 import type { AgentTerminal } from './terminal.ts';
 import type { AgentCli } from '../shared/types.ts';

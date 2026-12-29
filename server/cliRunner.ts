@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Request, Response } from 'express';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { HOME_DIR } from './config.ts';
+import { HOME_DIR } from '#core/config.ts';
 import { BoxPty, boxHooksReady, finishedTurn, lookAtBoxCli, readFrom, type BoxCliRecord } from './boxCli.ts';
 import { BOX_HOME, boxSessionDir, signInCommand, tmuxKill } from './boxScripts.ts';
 import { cliLabel, codexHookSource, codexThread, isCli, NOTIFY_SOURCE, openCodePluginFiles, STATUSLINE_SOURCE } from './clis.ts';
@@ -16,9 +16,9 @@ import {
 import type { OfficeTools } from './ceo.ts';
 import { CLAUDE_ALLOW, noDecisionAnswer, toolGuard } from './cliRules.ts';
 import { gitGuardMark, hasGitGuard } from './gitGuard.ts';
-import { debugLog } from './log.ts';
-import { officeAddress } from './officeAddress.ts';
-import { officeRulesSchema, type OfficeRules } from './officeRules.ts';
+import { debugLog } from '#core/log.ts';
+import { officeAddress } from '#rules/officeAddress.ts';
+import { officeRulesSchema, type OfficeRules } from '#rules/officeRules.ts';
 import { type AgentTerminal } from './terminal.ts';
 import type { AgentCli, AgentRole } from '../shared/types.ts';
 

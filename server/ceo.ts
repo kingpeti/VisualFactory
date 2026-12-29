@@ -4,9 +4,9 @@ import { blockers, holdUps, setDependsOn } from '../shared/issues.ts';
 import { PREVIEW_ENV_MAX_CHARS } from '../shared/previewEnv.ts';
 import { FLOOR_SEATS, type AgentCli, type CeoJobKind, type QaStatus } from '../shared/types.ts';
 import { officeToolName } from './cliRules.ts';
-import { HttpError } from './httpError.ts';
+import { HttpError } from '#core/httpError.ts';
 import { ONE_TURN } from './prompts.ts';
-import { cliChoice, effortChoice } from './restInput.ts';
+import { cliChoice, effortChoice } from '#core/restInput.ts';
 import { MAX_TRIAGES, type TriagePr } from './triage.ts';
 
 // The CEO: a coding-agent session (read-only, on any of the CLIs) in the lobby that runs the company instead of writing code.

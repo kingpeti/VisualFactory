@@ -5,7 +5,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { openCodePluginFiles } from './clis.ts';
-import { OFFICE_RULE_SAMPLES, SAMPLE_OFFICE } from './officeRules.samples.ts';
+import { OFFICE_RULE_SAMPLES, SAMPLE_OFFICE } from '#rules/officeRules.samples.ts';
 
 // The office's OpenCode plugin as OpenCode loads it, on a stand-in for its plugin API.
 

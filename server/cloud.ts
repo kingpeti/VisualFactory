@@ -6,8 +6,8 @@
 // the manager signs in once in the agent's terminal (Swarm's sign-in): the office never sees that login.
 
 import { createHash, randomUUID } from 'node:crypto';
-import { HttpError } from './httpError.ts';
-import { mergeSecrets, readSecrets } from './secrets.ts';
+import { HttpError } from '#core/httpError.ts';
+import { mergeSecrets, readSecrets } from '#core/secrets.ts';
 import { CloudError, type BoxApi, type BoxInfo } from './box.ts';
 import type { AgentCli, CloudCredentialView, CloudView } from '../shared/types.ts';
 

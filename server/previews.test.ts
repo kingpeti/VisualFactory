@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { Backend } from './backend.ts';
-import { PR_PREVIEW_IDLE_MS, PREVIEW_PORT } from './config.ts';
+import { PR_PREVIEW_IDLE_MS, PREVIEW_PORT } from '#core/config.ts';
 import type { PreviewCallbacks, PreviewJob } from './previewRunner.ts';
 import { parsePreviewPatch, Previews, type PreviewFloor } from './previews.ts';
 import { PREVIEW_ENV_MAX_CHARS } from '../shared/previewEnv.ts';

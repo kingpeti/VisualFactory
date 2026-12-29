@@ -9,10 +9,10 @@ import type { AgentTerminal } from './terminal.ts';
 import { browserProblem, playwrightMcp } from './browser.ts';
 import { CLAUDE_CEO_DENIED_TOOLS, claudeAddDirs, claudeCanUseTool, claudeSdkOptions, sessionRulesOf } from './cliRules.ts';
 import { CROSS_TURN_TOOLS } from './clis.ts';
-import { VERSION } from './config.ts';
+import { VERSION } from '#core/config.ts';
 import { gitGuardProblem, localGitGuardEnv, prepareGitGuard } from './gitGuard.ts';
-import { debugLog } from './log.ts';
-import { denialLine, type OfficeRules } from './officeRules.ts';
+import { debugLog } from '#core/log.ts';
+import { denialLine, type OfficeRules } from '#rules/officeRules.ts';
 
 // One Claude Code instance (via the Claude Agent SDK) on one task (building an issue, testing or fixing a PR) in its own git worktree.
 // The CEO runs through here too, with the office tools instead of a shell.

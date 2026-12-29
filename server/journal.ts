@@ -28,7 +28,7 @@ import {
   type SegmentFile,
 } from '../shared/journal.ts';
 import type { ServerEvent } from '../shared/types.ts';
-import { HttpError } from './httpError.ts';
+import { HttpError } from '#core/httpError.ts';
 
 export const FLUSH_MS = 30_000;
 /** A file this big starts a new one (with its own keyframe) before its 10 minutes are up. */

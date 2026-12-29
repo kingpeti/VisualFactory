@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { handleHook, idleGuard, lostConversation, promptFile, resumableSession } from './cliRunner.ts';
-import { sessionRules } from './officeRules.ts';
+import { sessionRules } from '#rules/officeRules.ts';
 
 describe('resumableSession', () => {
   const onDisk = (files: string[]) => (file: string) => files.includes(file);
