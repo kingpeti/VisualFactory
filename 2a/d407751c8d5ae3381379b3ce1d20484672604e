@@ -1,0 +1,22 @@
+server/messages/notifier.test.ts
+  s_2b04177b47c46a::t_eec4f6733addc3 101,107
+server/modules.test.ts
+  s_2b04177b47c46a::t_eec4f6733addc3 46-61,79-85,137-147
+  s_2b04177b47c46a::t_1ffc3bfd16c1e5 148
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2ad407751c8d5ae3381379b3ce1d20484672604e",
+  "prompts": {},
+  "sessions": {
+    "s_2b04177b47c46a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "23326b94-69a1-40d9-887d-ac86b5b528d8",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Peter Szabó <peti@msoft.hu>"
+    }
+  }
+}
