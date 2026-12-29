@@ -1,11 +1,21 @@
-import type { Backend } from './backend.ts';
 import { PORT, PR_PREVIEW_IDLE_MS, PREVIEW_PORT } from '#core/config.ts';
 import { HttpError } from '#core/httpError.ts';
-import { PREVIEW_BRANCH, PREVIEW_SLUG, portOpen, type PreviewHandle, type PreviewJob } from './previewRunner.ts';
+import type { PrDetails } from './github.ts';
+import { PREVIEW_BRANCH, PREVIEW_SLUG, portOpen, type PreviewBackend, type PreviewHandle, type PreviewJob } from './previewRunner.ts';
 import { closedPrs, expired, freeSlot, MAX_PR_PREVIEWS, onScreen, pickEviction, prBranch, prKey, prPortCandidates, prSlug, WATCH_MS, type PrRunInfo } from './prTheatre.ts';
 import { SyncProxies } from './syncProxy.ts';
 import { previewEnvTooBig } from '../shared/previewEnv.ts';
 import type { PreviewConfig, PreviewStatus, PreviewView, PrPreviewView, PullInfo } from '../shared/types.ts';
+
+/** The part of the office's Backend that previews need. */
+export interface PreviewsBackend {
+  previews: PreviewBackend;
+  mainDir(fullName: string): string;
+  prDetails(fullName: string, number: number): Promise<Pick<PrDetails, 'state'>>;
+  /** `main`: the floor's checkout as it was when the desk was let go. */
+  removeDesk(fullName: string, slug: string, main?: string): Promise<void>;
+  releaseDesk(fullName: string, slug: string, port: number): Promise<void>;
+}
 
 // One preview per floor: the floor's app, run from its own worktree on a port reserved for the floor. Beside them, the
 // PR theatre: up to MAX_PR_PREVIEWS open PRs at once, each from a slot worktree of its own on its slot's ports.
@@ -93,7 +103,7 @@ export class Previews {
   private sync = new SyncProxies();
 
   constructor(
-    private backend: Backend,
+    private backend: PreviewsBackend,
     private hooks: {
       emit(repoId: string): void;
       pulls(repoId: string): PullInfo[];
