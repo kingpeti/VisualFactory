@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createDemoBackend } from './demo.ts';
+import { createDemoBackend } from '#backend/demo.ts';
 import { HttpError } from '#core/httpError.ts';
 import { Swarm } from './swarm.ts';
-import type { PullInfo } from '../shared/types.ts';
+import type { PullInfo } from '#shared/types.ts';
 
 // Merge holds (shared/holds.ts) on a demo floor with auto-merge on: a held PR passes QA but never merges itself, and
 // neither does one whose changed files can't be read (fail closed). The floor's hold paths are checked by Swarm.

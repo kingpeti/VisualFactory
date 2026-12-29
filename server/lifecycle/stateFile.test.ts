@@ -3,9 +3,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { STATE_FILE } from '#core/config.ts';
-import { createDemoBackend } from '../demo.ts';
+import { createDemoBackend } from '#backend/demo.ts';
 import { keepStateCopy, loadStateFile, stateCopyFile, StateFileError } from './stateFile.ts';
-import { Swarm } from '../swarm.ts';
+import { Swarm } from '#office/swarm.ts';
 
 // The state file is written through one temp file: a save that starts while another is still writing (the debounced
 // save, then shutdown or an office update) has to wait for it, or one of them renames a temp file that's gone.

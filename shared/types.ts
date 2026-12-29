@@ -663,11 +663,11 @@ export type RepoPatch = Partial<RepoView> & { id: string };
 export type ServerEvent =
   | { type: 'snapshot'; data: WorldSnapshot }
   | { type: 'repo'; repo: RepoView }
-  /** Floor changes batched by the office (server/outbox.ts), like agents'. */
+  /** Floor changes batched by the office (server/office/outbox.ts), like agents'. */
   | { type: 'repos'; repos: RepoPatch[] }
   | { type: 'repoRemoved'; repoId: string }
   | { type: 'agent'; agent: Omit<AgentView, 'log'> }
-  /** Agent changes batched by the office (server/outbox.ts), a few times a second at most. */
+  /** Agent changes batched by the office (server/office/outbox.ts), a few times a second at most. */
   | { type: 'agents'; agents: AgentPatch[] }
   | { type: 'agentRemoved'; agentId: string }
   /** New terminal lines of the agents this tab watches (shared/watch.ts); `catchUp`: their recent buffer, replacing what it had. */

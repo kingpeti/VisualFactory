@@ -3,13 +3,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { WebSocket } from 'ws';
-import type { QaView, ServerEvent } from '../shared/types.ts';
+import type { QaView, ServerEvent } from '#shared/types.ts';
 import { savedOffice } from './savedOffice.samples.ts';
 
 // A whole office writes its state, journal and terminals: into a folder of its own, so no run starts from another's.
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cubefarm-loop-'));
 process.env.SWARM_HOME = home;
-const { createDemoBackend } = await import('./demo.ts');
+const { createDemoBackend } = await import('#backend/demo.ts');
 const { seeded } = await import('#history/journalSample.ts');
 const { Swarm } = await import('./swarm.ts');
 

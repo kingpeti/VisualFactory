@@ -1,9 +1,9 @@
 import { readFile } from 'node:fs/promises';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AgentCli, AgentStatus, IssueInfo, PullInfo } from '../shared/types.ts';
+import type { AgentCli, AgentStatus, IssueInfo, PullInfo } from '#shared/types.ts';
 import type { CeoJob } from '#agents/ceo.ts';
 import { STATE_FILE } from '#core/config.ts';
-import { createDemoBackend } from './demo.ts';
+import { createDemoBackend } from '#backend/demo.ts';
 import { Swarm } from './swarm.ts';
 
 // Who gets work, and in what order: Swarm.schedule() on demo floors whose issues, PRs and agents each test sets itself.

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createDemoBackend } from './demo.ts';
+import { createDemoBackend } from '#backend/demo.ts';
 import { Swarm } from './swarm.ts';
 
 // Cloud agents (docs/cloud.md) in a demo office: its fake Upstash account takes any key. Agents work on this computer

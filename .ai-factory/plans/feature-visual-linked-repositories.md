@@ -28,7 +28,7 @@ M2b Linked repositories, limits and human merge of VisualFactory (GitHub milesto
   `ceo.ts`, `ceoFiles.ts`, `agentRunner.ts` and `clis.ts` by subject, and the CLI runtime into files: `CliSession` and
   `startCliSession` are in `server/cliSession.ts`, `CliStart` and `BootWatch` in `server/cliStart.ts`, the hook routes,
   the helper programs and the kept CLIs in `server/cliRunner.ts`.
-- Server files are moving into modules before PR 4 (D-006, `feature-visual-server-modules.md`). Paths below were written
+- Server files moved into modules before PR 4 (D-006, `feature-visual-server-modules.md`). Paths below were written
   before that: `server/swarm.ts` means the file of that name in its module, which the table in that plan gives for every
   file, and a file they call new goes into the module it belongs to.
 - Baseline: main 79a9a43, Node 24 as in CI, green on ubuntu, windows and macos.

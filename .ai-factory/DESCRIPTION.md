@@ -39,11 +39,11 @@ along the way. The existing issue -> PR -> QA -> merge loop must keep working fo
 
 ## Architecture Notes
 
-- `server/swarm.ts` (~5.5k lines) is the orchestrator: floors, agents, scheduling, build -> QA -> fix -> merge loop,
+- `server/office/swarm.ts` (~6.5k lines) is the orchestrator: floors, agents, scheduling, build -> QA -> fix -> merge loop,
   CEO job queue, persistence and websocket fan-out. Most other server modules are focused helpers around it.
-- `Backend` interface (`server/backend.ts`) isolates GitHub, git, disk and sessions; `server/demo.ts` fakes every
+- `Backend` interface (`server/backend/backend.ts`) isolates GitHub, git, disk and sessions; `server/backend/demo.ts` fakes every
   method (demo parity is mandatory).
-- UI state comes from the server: snapshot on connect, then typed `ServerEvent`s batched by `server/outbox.ts`;
+- UI state comes from the server: snapshot on connect, then typed `ServerEvent`s batched by `server/office/outbox.ts`;
   REST is for commands only. Shared contract in `shared/types.ts`.
 - See `CLAUDE.md` for the full code map and `.ai-factory/ARCHITECTURE.md` for the target architecture.
 
@@ -57,7 +57,7 @@ Pattern: Structured Modules (adapted to the existing codebase)
 - Windows first: `path.join`, `execFile` with arg arrays, `fs.rm` with retries, process-tree kills, `windowsHide`.
 - Safety: never touch the live office (`C:\Projects\office-swarm`, ports 4317/5317, `~/.cubefarm`); test only in demo
   mode with an isolated `SWARM_HOME` and a reserved `SWARM_PORT`.
-- Scale budgets: a big company must fit `server/scale.test.ts`.
+- Scale budgets: a big company must fit `server/office/scale.test.ts`.
 - Agent prompts are paid on every session: keep them short.
 - Backward compatibility: repositories without new workflow configuration behave exactly as before.
 - No unattended real external writes by default (merges, deploys, purchases); LLM output alone never grants permission.

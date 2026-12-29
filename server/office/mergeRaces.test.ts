@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createDemoBackend } from './demo.ts';
+import { createDemoBackend } from '#backend/demo.ts';
 import type { PrDetails } from '#repos/github.ts';
 import { Swarm } from './swarm.ts';
-import type { PullInfo } from '../shared/types.ts';
+import type { PullInfo } from '#shared/types.ts';
 
 // The manager's request for changes landing while the office waits on GitHub about the same PR, on a demo floor with
 // auto-merge on: the request stands, the PR neither merges nor gets a passed PR's messages and bookkeeping, and only a

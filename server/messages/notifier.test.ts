@@ -6,9 +6,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { WebSocket } from 'ws';
 import { DEFAULT_NOTIFY, notifySettings } from '#shared/notify.ts';
 import type { NoteView, NotifySettings } from '#shared/types.ts';
-import { createDemoBackend } from '../demo.ts';
+import { createDemoBackend } from '#backend/demo.ts';
 import { Notifier, type NotifyRequest } from './notifier.ts';
-import { Swarm } from '../swarm.ts';
+import { Swarm } from '#office/swarm.ts';
 
 const SECRETS = {
   ntfy: { url: 'https://ntfy.sh/ntfySECRETtopic4242', token: 'tk_ntfySECRET4242' },

@@ -70,15 +70,15 @@ browser with the Playwright tools, and put screenshots in the PR. `.github/workf
 ## Code map
 
 Server (`server/`, Node + Express 5 + ws, run by tsx in development; esbuild bundles it into `dist-server/` for npm).
-Its files are moving into modules, one folder each (D-006, `.ai-factory/plans/feature-visual-server-modules.md`);
+Its files are in modules, one folder each (D-006, `.ai-factory/plans/feature-visual-server-modules.md`);
 `modules.test.ts` lists them and what each may import:
 - `index.ts`: entry; picks the real or demo backend, REST routes under `/api`, the `/ws` and `/ws/term` websockets, serves `dist/`, shutdown.
 - `core/config.ts`: `SWARM_PORT` (default 4317), `SWARM_HOST` (default 127.0.0.1; `npx cubefarm --host`), `SWARM_HOME` (default `~/.cubefarm`), `--demo`, state file, intervals,
   the default projects folder.
-- `swarm.ts`: the orchestrator. Floors, agents, scheduling/auto-assign, build → QA → fix → merge loop, team changes
+- `office/swarm.ts`: the orchestrator. Floors, agents, scheduling/auto-assign, build → QA → fix → merge loop, team changes
   (the CEO's `scale_team`, lobby approvals), CEO job queue, phone messages, persistence (`state.json` / `demo-state.json`), websocket fan-out (through
   `outbox.ts`).
-- `outbox.ts`: what goes out on `/ws`: agents' and floors' changes batched on a 250 ms tick as patches of what
+- `office/outbox.ts`: what goes out on `/ws`: agents' and floors' changes batched on a 250 ms tick as patches of what
   changed, terminal lines only to the tabs that show them (`shared/watch.ts`), catch-ups when a tab's watch changes.
 - `agents/agentRunner.ts`: one Agent SDK session; options, env stripping, Playwright MCP, and turning the SDK stream into
   terminal lines.
@@ -106,7 +106,7 @@ Its files are moving into modules, one folder each (D-006, `.ai-factory/plans/fe
   agent), `ceoJobPrompt`.
 - `agents/ceoFiles.ts`: `officeReader(roots)`: what `list_directory` and `read_file` show, only inside the floors' clones and the
   CEO's folder (`<SWARM_HOME>/ceo`, the demo's `demo-ceo`), links resolved.
-- `backend.ts`: the `Backend` interface (everything touching GitHub, git, disk and sessions) and `realBackend`.
+- `backend/backend.ts`: the `Backend` interface (everything touching GitHub, git, disk and sessions) and `realBackend`.
 - `repos/machines.ts`: agents' machines, `MachineProvider`: each agent's own clone, worktree and temp folder (the local
   provider is folders under `<SWARM_HOME>/machines/<machine>/`, in `workspace.ts`; cloud agents' are Upstash Boxes).
 - `rules/gitGuard.ts`: the git guard (#18), for every CLI, in a session's environment only: a pre-push hook from
@@ -123,7 +123,7 @@ Its files are moving into modules, one folder each (D-006, `.ai-factory/plans/fe
   a cloud agent's CLI uses its own login in the Box: `Swarm`'s sign-in checks it before each task (`needsSignIn`
   holds the task) and runs the CLI's own login in their terminal (`agents/cliRunner.ts` `startBoxSignIn`); the office never
   reads that login.
-- `demo.ts`: `createDemoBackend()`: fake GitHub, fake sessions (drawn into the agent's terminal in the terminal runtime), fake previews and machines for `--demo`;
+- `backend/demo.ts`: `createDemoBackend()`: fake GitHub, fake sessions (drawn into the agent's terminal in the terminal runtime), fake previews and machines for `--demo`;
   `--floors N --agents N` (or `SWARM_DEMO_FLOORS` / `SWARM_DEMO_AGENTS`) makes it a big company for scale tests.
 - `repos/github.ts`: all GitHub access through the `gh` CLI.
 - `repos/workspace.ts`: floor checkouts, the preview worktrees (`<SWARM_HOME>/workspaces/<owner>__<repo>/desks/<name>`),
@@ -241,13 +241,13 @@ Client (`client/`, Vite root; React 19, R3F, drei, zustand):
 - Comments are sparse and say why: a short header comment per file describing its role, `/** */` on exported
   functions and interface fields when the name isn't enough, inline notes for Windows or safety reasons, and
   `// ---------- section ----------` dividers in long files. No commented-out code.
-- Demo parity: every new `Backend` method, CEO tool or capability gets a fake in `server/demo.ts`, so `--demo` works
+- Demo parity: every new `Backend` method, CEO tool or capability gets a fake in `server/backend/demo.ts`, so `--demo` works
   with no GitHub, no git/npm and no Claude usage.
 - UI state comes from the server: on connect the client gets a `snapshot`, then typed `ServerEvent`s (`repo`,
   `agent`, `qa`, `ceo`, `message`, `toast`, …) from `Swarm.broadcast`; agents' and floors' frequent changes come
   batched as `agents` / `repos` patches and terminal lines as `logs` / `latest`, only for what the tab shows
-  (`server/outbox.ts`). Add new state to `shared/types.ts`, the snapshot and an event, and handle it in `store.ts`'s
-  `apply`. REST is for commands, not for polling state. A big company must fit `server/scale.test.ts`'s budgets.
+  (`server/office/outbox.ts`). Add new state to `shared/types.ts`, the snapshot and an event, and handle it in `store.ts`'s
+  `apply`. REST is for commands, not for polling state. A big company must fit `server/office/scale.test.ts`'s budgets.
 - Browser-facing routes sit behind the request boundary (`server/core/requestBoundary.ts`); callers that aren't browsers
   (CLI hooks, MCP, notify scripts, curl) send no Origin and pass.
 - REST errors: throw `HttpError(4xx, message)`; the handler in `index.ts` returns `{ error }` JSON, anything else

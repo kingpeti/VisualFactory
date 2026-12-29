@@ -9,8 +9,8 @@ import { detachBoxClis, startBoxSignIn } from './cliRunner.ts';
 import { startCliSession } from './cliSession.ts';
 import { checkOpenCodeVersion, cliProblem, commandFor, detectClis, openCodeVersionProblem } from './clis.ts';
 import { HOME_DIR, STATE_FILE } from '#core/config.ts';
-import { createDemoBackend } from '../demo.ts';
-import { Swarm } from '../swarm.ts';
+import { createDemoBackend } from '#backend/demo.ts';
+import { Swarm } from '#office/swarm.ts';
 import { AgentTerminal } from '#terminal/terminal.ts';
 
 // The office runs OpenCode 2 only (D-001): an older one is refused where a coding agent is picked and before it starts.

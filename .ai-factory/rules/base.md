@@ -13,14 +13,14 @@
 
 ## Module Structure
 
-- `server/`: Node orchestrator, moving into modules, one folder each (`server/modules.test.ts` lists them and what each
+- `server/`: Node orchestrator, in modules, one folder each (`server/modules.test.ts` lists them and what each
   may use); imports use `.ts` extensions, `./` inside a module and names across modules (`#core/exec.ts`)
 - `client/src/`: Vite root; imports without extensions; `world/` (3D), `ui/` (HTML overlays), `pocket/` (2D phone),
   `photo/` (lazy photo mode)
 - `shared/`: contract and pure rules imported by both sides (`types.ts` is the REST/websocket contract)
 - `scripts/`: plain-JS launcher and tooling with pure, tested step modules (`*Steps.mjs`)
 - `bin/cubefarm.js`: plain-JS npm entry
-- Every new `Backend` method, CEO tool or capability gets a fake in `server/demo.ts`
+- Every new `Backend` method, CEO tool or capability gets a fake in `server/backend/demo.ts`
 - New state: add to `shared/types.ts`, the snapshot and an event, handle it in `client/src/store.ts` `apply`
 
 ## Error Handling

@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CloudError } from '#cloud/box.ts';
-import { createDemoBackend } from './demo.ts';
+import { createDemoBackend } from '#backend/demo.ts';
 import { fixOutcome } from '#pipeline/fixOutcome.ts';
 import type { PrDetails } from '#repos/github.ts';
 import { HttpError } from '#core/httpError.ts';
 import { Swarm } from './swarm.ts';
-import type { PullInfo } from '../shared/types.ts';
+import type { PullInfo } from '#shared/types.ts';
 
 // A passed PR whose head moved after QA's sign-off goes back to QA, on a demo floor: the merge commit of a branch the
 // office updated, the manager's Merge on a hand-merge floor, and a sync that sees new commits there.

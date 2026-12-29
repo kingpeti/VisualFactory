@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WebSocket } from 'ws';
-import { createDemoBackend } from './demo.ts';
+import { createDemoBackend } from '#backend/demo.ts';
 import { Swarm } from './swarm.ts';
 
 // A cloud agent's coding agent signs in with its own login in their Box (docs/cloud.md). In a demo office the fake

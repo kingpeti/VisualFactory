@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { LogLine, RepoView, ServerEvent } from '../shared/types.ts';
+import type { LogLine, RepoView, ServerEvent } from '#shared/types.ts';
 import { agentPatch, FLUSH_MS, Outbox, type Agent, type Tab } from './outbox.ts';
 
 const agent = (id: string, patch: Partial<Agent> = {}): Agent =>

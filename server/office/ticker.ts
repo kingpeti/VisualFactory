@@ -2,8 +2,8 @@
 // #198", "#204 merged 🎉"), worked out by comparing each agent, QA and repo update the office broadcasts with the one
 // before it. Kept in memory, the last few per floor: a restart starts a fresh tape.
 
-import { clipText, redact } from '../shared/activity.ts';
-import type { AgentView, PullInfo, QaStatus, QaView, RepoView, ServerEvent, TickerItem } from '../shared/types.ts';
+import { clipText, redact } from '#shared/activity.ts';
+import type { AgentView, PullInfo, QaStatus, QaView, RepoView, ServerEvent, TickerItem } from '#shared/types.ts';
 
 /** A ticker line before it's numbered and timed. `key` marks news told once (a PR opening, seen two ways). */
 export interface Tick {

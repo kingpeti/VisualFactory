@@ -1,5 +1,5 @@
 // Upstash Box (docs/cloud.md): the office's only door to the Box SDK. Everything else talks to a BoxApi, so the demo
-// (server/demo.ts) and the tests can stand in for Upstash. Credentials never go into a Box's creation options or its
+// (server/backend/demo.ts) and the tests can stand in for Upstash. Credentials never go into a Box's creation options or its
 // files: they travel only as the environment of one command (run, session).
 
 import { Box, BoxError } from '@upstash/box';

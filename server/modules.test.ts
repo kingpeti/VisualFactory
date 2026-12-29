@@ -1,7 +1,7 @@
 // Guards the server's modules. Each folder in server/ is one, and its files may import only their own folder (`./`),
 // shared/ and the modules listed for it, by name: `#core/exec.ts` (package.json's "imports"). Type imports count too.
 // Tests and their samples may use any module: many of them run a whole office.
-// Files still directly in server/ have not been moved yet (.ai-factory/plans/feature-visual-server-modules.md).
+// Directly in server/ are only index.ts, which starts the office and may use them all, and this test.
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -20,6 +20,8 @@ const MODULES: Record<string, string[]> = {
   previews: ['core', 'repos'],
   lifecycle: ['core', 'repos', 'history'],
   agents: ['core', 'rules', 'repos', 'terminal', 'pipeline', 'cloud'],
+  backend: ['core', 'rules', 'repos', 'terminal', 'world', 'pipeline', 'messages', 'history', 'cloud', 'previews', 'lifecycle', 'agents'],
+  office: ['core', 'rules', 'repos', 'terminal', 'world', 'pipeline', 'messages', 'history', 'cloud', 'previews', 'lifecycle', 'agents', 'backend'],
 };
 
 const SERVER = import.meta.dirname;
@@ -98,6 +100,11 @@ describe('the server modules', () => {
     expect(folders.map((folder) => folder.name).sort()).toEqual(Object.keys(MODULES).sort());
   });
 
+  it('hold every server file but the entry and this test', () => {
+    const files = fs.readdirSync(SERVER, { withFileTypes: true }).filter((entry) => !entry.isDirectory() && entry.name !== '.DS_Store'); // macOS's own
+    expect(files.map((file) => file.name).sort()).toEqual(['index.ts', 'modules.test.ts']);
+  });
+
   it('have their names in package.json', () => {
     const pkg = JSON.parse(fs.readFileSync(path.join(SERVER, '..', 'package.json'), 'utf8')) as { imports: Record<string, string> };
     const names = Object.keys(MODULES).map((module) => [`#${module}/*`, `./server/${module}/*`]);
@@ -168,9 +175,9 @@ const color = '#ffcc00', hash = '#dev/2/', text = 'and/or', url = 'https://examp
     '../../**/notifier.ts',
     '../../{server,shared}/*.ts',
     '../../sharedSecrets/a.ts',
-    '/../server/swarm.ts',
+    '/../server/office/swarm.ts',
     '#messages/notifier.ts',
-    '#shared/../server/swarm.ts',
+    '#shared/../server/office/swarm.ts',
   ])('refuses %s in the browser code', (spec) => {
     expect(staysInBrowser('client/src/store.ts', spec)).toBe(false);
   });

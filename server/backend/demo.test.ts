@@ -6,7 +6,7 @@ import { NO_OFFICE } from '#rules/officeAddress.ts';
 import { SAMPLE_OFFICE } from '#rules/officeRules.samples.ts';
 import { checkToolCalls, denialLine, sessionRules } from '#rules/officeRules.ts';
 import { qaInstructions } from '#pipeline/qaPrompt.ts';
-import { Swarm } from './swarm.ts';
+import { Swarm } from '#office/swarm.ts';
 import { AgentTerminal } from '#terminal/terminal.ts';
 
 describe('the demo office', () => {

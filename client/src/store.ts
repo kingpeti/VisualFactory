@@ -347,7 +347,7 @@ export const useStore = create<State>((set, get) => ({
       }
       case 'repo':
       case 'repos': {
-        // one floor in full, or a batch of floors' changes (server/outbox.ts)
+        // one floor in full, or a batch of floors' changes (server/office/outbox.ts)
         let repos = get().repos;
         const bursts: ReturnType<typeof mergeBursts> = [];
         const covered = coversView(get().overlay);
@@ -381,7 +381,7 @@ export const useStore = create<State>((set, get) => ({
         break;
       }
       case 'agents': {
-        // a batch of changes (server/outbox.ts): one update for all of them
+        // a batch of changes (server/office/outbox.ts): one update for all of them
         const agents = { ...get().agents };
         for (const patch of ev.agents) {
           const prev = agents[patch.id];
