@@ -1,0 +1,45 @@
+AGENTS.md
+  s_2b04177b47c46a::t_3a138e838a2cff 51-54
+docs/how-it-works.md
+  s_2b04177b47c46a::t_3a138e838a2cff 168
+client/src/store.ts
+  s_2b04177b47c46a::t_3a138e838a2cff 350,384
+shared/types.ts
+  s_2b04177b47c46a::t_3a138e838a2cff 666,670
+client/src/ui/games/paint.ts
+  s_2b04177b47c46a::t_3a138e838a2cff 10
+client/src/world/ActivityTicker.tsx
+  s_2b04177b47c46a::t_3a138e838a2cff 13
+CONTRIBUTING.md
+  s_2b04177b47c46a::t_3a138e838a2cff 59,71
+scripts/officeSteps.test.ts
+  s_2b04177b47c46a::t_3a138e838a2cff 78
+.ai-factory/ARCHITECTURE.md
+  s_2b04177b47c46a::t_3a138e838a2cff 7-8,13,26,40-41,72,76,80,122-123
+CLAUDE.md
+  s_2b04177b47c46a::t_3a138e838a2cff 73,78,81,109,126,244,249-250
+.ai-factory/DESCRIPTION.md
+  s_2b04177b47c46a::t_3a138e838a2cff 42,44,46,60
+.ai-factory/plans/feature-visual-server-modules.md
+  s_2b04177b47c46a::t_3a138e838a2cff 91-92
+.ai-factory/rules/base.md
+  s_2b04177b47c46a::t_3a138e838a2cff 16,23
+docs/fork.md
+  s_2b04177b47c46a::t_3a138e838a2cff 28,51-54,57,60-61,78,87,91-93
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a460d56ec8f38d488327d6083e2efb408e267436",
+  "prompts": {},
+  "sessions": {
+    "s_2b04177b47c46a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "23326b94-69a1-40d9-887d-ac86b5b528d8",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Peter Szabó <peti@msoft.hu>"
+    }
+  }
+}
