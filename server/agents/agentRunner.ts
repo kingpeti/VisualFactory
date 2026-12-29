@@ -1,13 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { query, type Options, type SDKMessage, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
-import type { AgentCli, AgentRole, AgentTask, EffortLevel, LogEntry } from '../shared/types.ts';
+import type { AgentCli, AgentRole, AgentTask, EffortLevel, LogEntry } from '#shared/types.ts';
 import type { BoxTarget } from '#cloud/boxCli.ts';
 import type { OfficeTools } from './ceo.ts';
 import type { UsageWarning } from '#pipeline/pacing.ts';
 import type { AgentTerminal } from '#terminal/terminal.ts';
 import { browserProblem, playwrightMcp } from './browser.ts';
-import { CLAUDE_CEO_DENIED_TOOLS, claudeAddDirs, claudeCanUseTool, claudeSdkOptions, sessionRulesOf } from './cliRules.ts';
+import { CLAUDE_CEO_DENIED_TOOLS, claudeAddDirs, claudeCanUseTool, claudeSdkOptions, sessionRulesOf } from '#rules/cliRules.ts';
 import { CROSS_TURN_TOOLS } from './clis.ts';
 import { VERSION } from '#core/config.ts';
 import { gitGuardProblem, localGitGuardEnv, prepareGitGuard } from '#rules/gitGuard.ts';

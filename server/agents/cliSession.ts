@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import { clip, describeTool, summariseResult, tidyPaths, todoLines, type SessionCallbacks, type SessionHandle, type SessionOptions, type SessionResult } from './agentRunner.ts';
 import type { BoxTarget } from '#cloud/boxCli.ts';
-import { CLAUDE_ALLOW, sessionRulesOf, toolGuard } from './cliRules.ts';
+import { CLAUDE_ALLOW, sessionRulesOf, toolGuard } from '#rules/cliRules.ts';
 import { asksOffice, endLive, hasGuards, launchMark, lives, lostConversation, quietly, remember, resumableSession, toolInput, toolOutput, waitAtPrompt, type LiveCli } from './cliRunner.ts';
 import { cliLabel, interruptions, signedOutScreen } from './clis.ts';
 import { SessionShots, type ToolResult } from './cliShots.ts';
@@ -11,7 +11,7 @@ import { debugLog } from '#core/log.ts';
 import { denialLine, type OfficeRules } from '#rules/officeRules.ts';
 import type { Pty } from '#terminal/ptyClient.ts';
 import type { AgentTerminal } from '#terminal/terminal.ts';
-import type { AgentCli, LogEntry } from '../shared/types.ts';
+import type { AgentCli, LogEntry } from '#shared/types.ts';
 
 // One office session in a CLI (cliRunner.ts): all the office knows of it, what the CLI reports, and how it ends. The fork
 // split it from upstream's startCliSession (docs/fork.md).

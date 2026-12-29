@@ -1,13 +1,13 @@
 import { existsSync } from 'node:fs';
 import * as github from '#repos/github.ts';
 import * as workspace from '#repos/workspace.ts';
-import { startSession, type SessionCallbacks, type SessionHandle, type SessionOptions } from './agentRunner.ts';
-import { detachBoxClis, hooksReady, officeProcesses, reconnectBoxClis, reconnectClis, releaseClis, startBoxSignIn, terminalsAvailable, type BoxSignIn, type KeptBoxCli, type ReconnectedCli } from './cliRunner.ts';
-import { startCliSession } from './cliSession.ts';
+import { startSession, type SessionCallbacks, type SessionHandle, type SessionOptions } from '#agents/agentRunner.ts';
+import { detachBoxClis, hooksReady, officeProcesses, reconnectBoxClis, reconnectClis, releaseClis, startBoxSignIn, terminalsAvailable, type BoxSignIn, type KeptBoxCli, type ReconnectedCli } from '#agents/cliRunner.ts';
+import { startCliSession } from '#agents/cliSession.ts';
 import { upstashBoxes, type BoxApi } from '#cloud/box.ts';
 import { run } from '#core/exec.ts';
 import { localMachines, type MachineProvider } from '#repos/machines.ts';
-import { detectClis } from './clis.ts';
+import { detectClis } from '#agents/clis.ts';
 import { installDesk, type DepsCallbacks, type DepsOutcome } from '#repos/deps.ts';
 import { realPreviews, type PreviewBackend } from '#previews/previewRunner.ts';
 import { realOffice, type OfficeHost } from '#lifecycle/officeUpdate.ts';

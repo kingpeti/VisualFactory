@@ -4,9 +4,9 @@ import fs from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { boxVersions, ceoCliChoice, CLIS, CODEX_HOOK_EVENTS, codexFailure, codexHookArgs, codexHookCommand, codexHookTrust, codexServersOff, codexVersionProblem, conversationCli, CROSS_TURN_TOOLS, hookReviewKey, interruptions, launchArgs, localUrl, managerQuestion, nextSession, oneAtATime, screenSince, signedOutScreen, startupKey, trustKey, unwrapCmdShim, type LaunchContext } from './clis.ts';
 import { READ_BYTES } from './ceoFiles.ts';
-import { CLAUDE_CEO_DENIED_TOOLS, codexAgentArgs, codexCeoArgs, OPENCODE_HELPER, opencodeCeoPermissions, opencodePermissions } from './cliRules.ts';
+import { CLAUDE_CEO_DENIED_TOOLS, codexAgentArgs, codexCeoArgs, OPENCODE_HELPER, opencodeCeoPermissions, opencodePermissions } from '#rules/cliRules.ts';
 import { sessionRules } from '#rules/officeRules.ts';
-import { LOCAL_PROVIDERS } from '../shared/models.ts';
+import { LOCAL_PROVIDERS } from '#shared/models.ts';
 import { describeOfficeTool, describeTool, newScreenshots, screenshotFile, summariseResult } from './agentRunner.ts';
 import { cliChoice } from '#core/restInput.ts';
 import { versionAtLeast } from '#core/versions.ts';
@@ -749,7 +749,7 @@ describe('boxVersions', () => {
   });
 
   it('pins the Agent SDK exactly, to a Claude Code with fail-closed hooks (2.1.319 or later)', () => {
-    const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { dependencies: Record<string, string> };
+    const pkg = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { dependencies: Record<string, string> };
     expect(pkg.dependencies['@anthropic-ai/claude-agent-sdk']).toMatch(/^\d+\.\d+\.\d+$/);
     expect(versionAtLeast(boxVersions().claude, '2.1.319')).toBe(true);
   });

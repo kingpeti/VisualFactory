@@ -6,10 +6,10 @@ import path from 'node:path';
 import { z } from 'zod';
 import { killTree } from '#repos/deps.ts';
 import { run } from '#core/exec.ts';
-import { ceoCliOf, localModel, openCodeModel, type LocalProvider } from '../shared/models.ts';
-import type { AgentCli, AgentRole, CliView, EffortLevel } from '../shared/types.ts';
+import { ceoCliOf, localModel, openCodeModel, type LocalProvider } from '#shared/models.ts';
+import type { AgentCli, AgentRole, CliView, EffortLevel } from '#shared/types.ts';
 import type { BoxVersions } from '#cloud/boxScripts.ts';
-import { CLAUDE_CEO_DENIED_TOOLS, claudeAddDirs, codexAgentArgs, codexCeoArgs, OPENCODE_HELPER, OPENCODE_OFFICE, opencodeCeoPermissions, opencodePermissions } from './cliRules.ts';
+import { CLAUDE_CEO_DENIED_TOOLS, claudeAddDirs, codexAgentArgs, codexCeoArgs, OPENCODE_HELPER, OPENCODE_OFFICE, opencodeCeoPermissions, opencodePermissions } from '#rules/cliRules.ts';
 import { GUARDED_COMMAND_SOURCE, type OfficeRules } from '#rules/officeRules.ts';
 import { parseVersion, versionAtLeast } from '#core/versions.ts';
 

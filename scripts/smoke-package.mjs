@@ -25,7 +25,7 @@ try {
   fs.rmSync(tarball);
   const version = sh('npx --no-install cubefarm --version', tmp);
   console.log(`cubefarm --version: ${version}`);
-  // The agents' pinned browser tool resolves from the installed server, the way server/browser.ts finds it.
+  // The agents' pinned browser tool resolves from the installed server, the way server/agents/browser.ts finds it.
   const mcpPkg = createRequire(path.join(tmp, 'node_modules', 'cubefarm', 'dist-server', 'index.js')).resolve('@playwright/mcp/package.json');
   const mcp = spawnSync(process.execPath, [path.join(path.dirname(mcpPkg), 'cli.js'), '--version'], { encoding: 'utf8' });
   if (mcp.status !== 0) throw new Error(`the pinned @playwright/mcp does not run:\n${mcp.stdout}\n${mcp.stderr}`);

@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { SessionOptions } from './agentRunner.ts';
+import type { SessionOptions } from '#agents/agentRunner.ts';
 import { createDemoBackend } from './demo.ts';
 import type { PrDetails } from '#repos/github.ts';
 import { denialLine } from '#rules/officeRules.ts';

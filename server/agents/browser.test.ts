@@ -5,7 +5,7 @@ import { browserProblem, chromePaths, playwrightMcp, playwrightMcpCli, playwrigh
 import { launchArgs, type LaunchContext } from './clis.ts';
 import { sessionRules } from '#rules/officeRules.ts';
 
-const pkg = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, '..', 'package.json'), 'utf8')) as { dependencies: Record<string, string> };
+const pkg = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, '..', '..', 'package.json'), 'utf8')) as { dependencies: Record<string, string> };
 
 describe('the Playwright MCP server', () => {
   it('is a pinned runtime dependency, not @latest', () => {

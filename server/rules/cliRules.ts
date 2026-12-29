@@ -2,10 +2,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { CanUseTool, HookCallbackMatcher, Options, Settings, SyncHookJSONOutput } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
-import type { AgentCli, AgentRole, AgentTask, LogEntry } from '../shared/types.ts';
+import type { AgentCli, AgentRole, AgentTask, LogEntry } from '#shared/types.ts';
 import { debugLog } from '#core/log.ts';
-import { type OfficeAddress, officeAddress } from '#rules/officeAddress.ts';
-import { checkToolCalls, contains, GH_PROJECT_WRITES, normalizePath, outsideShape, sessionRules, type Denial, type OfficeRules, type RulesKind, type ToolCall, type Verdict } from '#rules/officeRules.ts';
+import { type OfficeAddress, officeAddress } from './officeAddress.ts';
+import { checkToolCalls, contains, GH_PROJECT_WRITES, normalizePath, outsideShape, sessionRules, type Denial, type OfficeRules, type RulesKind, type ToolCall, type Verdict } from './officeRules.ts';
 import { versionAtLeast } from '#core/versions.ts';
 
 // The office rules (officeRules.ts) in a CLI's own terms: its tool calls as ToolCalls, the verdict as its hook's answer,

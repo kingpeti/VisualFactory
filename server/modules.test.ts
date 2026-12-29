@@ -19,6 +19,7 @@ const MODULES: Record<string, string[]> = {
   cloud: ['core', 'rules', 'repos', 'terminal'],
   previews: ['core', 'repos'],
   lifecycle: ['core', 'repos', 'history'],
+  agents: ['core', 'rules', 'repos', 'terminal', 'pipeline', 'cloud'],
 };
 
 const SERVER = import.meta.dirname;

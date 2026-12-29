@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import type { SessionCallbacks, SessionOptions } from './agentRunner.ts';
+import type { SessionCallbacks, SessionOptions } from '#agents/agentRunner.ts';
 import { createDemoBackend, demoDeniedOfficeCall, demoDeniedPush, demoGrow, demoPastWeek, demoShrink, demoTeam, demoUsage, fixPromptPull, qaPromptChecks, type DemoFloor } from './demo.ts';
 import { KEEP_MS, opsView, startOfDay } from '#history/metrics.ts';
 import { NO_OFFICE } from '#rules/officeAddress.ts';
