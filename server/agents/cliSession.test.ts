@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { WebSocket } from 'ws';
 import type { SessionCallbacks, SessionOptions } from './agentRunner.ts';
-import { claudeRuleSettings, opencodeCeoPermissions } from './cliRules.ts';
+import { claudeRuleSettings, opencodeCeoPermissions } from '#rules/cliRules.ts';
 import type { BoxApi, BoxSessionOptions } from '#cloud/box.ts';
 import { boxHooksReady, type BoxCliRecord } from '#cloud/boxCli.ts';
 import { gitGuardMark } from '#rules/gitGuard.ts';

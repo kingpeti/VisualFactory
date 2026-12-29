@@ -4,13 +4,13 @@ import http from 'node:http';
 import path from 'node:path';
 import type { Backend } from './backend.ts';
 import type { PreviewBackend } from '#previews/previewRunner.ts';
-import { describeOfficeTool, type LogEntry, type SessionCallbacks, type SessionHandle, type SessionOptions } from './agentRunner.ts';
-import { readsThroughOffice } from './ceo.ts';
-import { codexRulesLine, openCodeRulesLine, sessionRulesOf } from './cliRules.ts';
-import { cliLabel, CLIS } from './clis.ts';
+import { describeOfficeTool, type SessionCallbacks, type SessionHandle, type SessionOptions } from '#agents/agentRunner.ts';
+import { readsThroughOffice } from '#agents/ceo.ts';
+import { codexRulesLine, openCodeRulesLine, sessionRulesOf } from '#rules/cliRules.ts';
+import { cliLabel, CLIS } from '#agents/clis.ts';
 import { type OfficeAddress, officeAddress } from '#rules/officeAddress.ts';
 import { checkToolCalls, denialLine, type OfficeRules } from '#rules/officeRules.ts';
-import { FLOOR_SEATS, type GhRepoSummary, type IssueInfo, type PullInfo } from '../shared/types.ts';
+import { FLOOR_SEATS, type GhRepoSummary, type IssueInfo, type LogEntry, type PullInfo } from '../shared/types.ts';
 import type { LocalFolder } from '#repos/workspace.ts';
 import { HOME_DIR, type DemoScale } from '#core/config.ts';
 import { DAY_MS, emptyHistory, HOUR_MS, prune, startOfDay, type OpsHistory } from '#history/metrics.ts';
@@ -22,7 +22,7 @@ import type { WeatherApi } from '#world/weather.ts';
 import type { NotifyTransport } from '#messages/notifier.ts';
 import { CloudError, type BoxApi, type BoxInfo } from '#cloud/box.ts';
 import type { CloudBackend } from './backend.ts';
-import type { BoxSignIn } from './cliRunner.ts';
+import type { BoxSignIn } from '#agents/cliRunner.ts';
 import type { AgentTerminal } from '#terminal/terminal.ts';
 
 // `npm run demo`: a fake GitHub and fake Claude Code sessions, so the office (including the

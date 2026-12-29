@@ -39,7 +39,7 @@ export const mergeBody = z.object({ method: z.enum(['squash', 'merge', 'rebase']
 const CLI_IDS = ['claude', 'codex', 'opencode'] as const satisfies readonly AgentCli[];
 const EFFORT_IDS = ['low', 'medium', 'high', 'xhigh', 'max'] as const satisfies readonly EffortLevel[];
 
-/** A coding agent the office runs (server/clis.ts CLIS; clis.test.ts keeps the two in step). */
+/** A coding agent the office runs (server/agents/clis.ts CLIS; clis.test.ts keeps the two in step). */
 export const cliChoice = z.enum(CLI_IDS);
 export const effortChoice = z.enum(EFFORT_IDS);
 export const lookChoice = z.enum(['feminine', 'masculine'] as const satisfies readonly AgentLook[]);

@@ -34,6 +34,7 @@
     "#cloud/*": "./server/cloud/*",
     "#previews/*": "./server/previews/*",
     "#lifecycle/*": "./server/lifecycle/*",
+    "#agents/*": "./server/agents/*",
     "#shared/*": "./shared/*"
   },
   "bin": {

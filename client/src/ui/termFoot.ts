@@ -6,7 +6,7 @@ export interface TermState {
   interactive: boolean;
   /** A CLI runs in it. */
   live: boolean;
-  /** That CLI takes what is typed: one from before an office update doesn't (server/cliRunner.ts). */
+  /** That CLI takes what is typed: one from before an office update doesn't (server/agents/cliRunner.ts). */
   keys: boolean;
   focused: boolean;
 }

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import type { HookCallback, Options } from '@anthropic-ai/claude-agent-sdk';
 import { expect, it, vi } from 'vitest';
 import { startSession, type SessionCallbacks, type SessionOptions } from './agentRunner.ts';
-import { CLAUDE_CEO_DENIED_TOOLS, claudeRuleSettings } from './cliRules.ts';
+import { CLAUDE_CEO_DENIED_TOOLS, claudeRuleSettings } from '#rules/cliRules.ts';
 import { GIT_GUARD_SOURCE } from '#rules/gitGuard.ts';
 import { sessionRules } from '#rules/officeRules.ts';
 

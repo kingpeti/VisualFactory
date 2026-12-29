@@ -3,7 +3,7 @@
 // task decides which one (build an issue, test a pull request, fix one), and they carry the office's workflow and
 // safety rules.
 
-import type { AgentPromptView } from '../shared/types.ts';
+import type { AgentPromptView } from '#shared/types.ts';
 
 export interface PromptAgent {
   name: string;

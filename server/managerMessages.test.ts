@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { SessionHandle } from './agentRunner.ts';
+import type { SessionHandle } from '#agents/agentRunner.ts';
 import { createDemoBackend } from './demo.ts';
 import { HttpError } from '#core/httpError.ts';
 import { Swarm } from './swarm.ts';

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { askedFor, ceoJobPrompt, ceoSystemPrompt, NOT_ASKED } from './ceo.ts';
+import { askedFor, ceoJobPrompt, ceoSystemPrompt, NOT_ASKED } from '#agents/ceo.ts';
 import { createDemoBackend } from './demo.ts';
 import { Swarm } from './swarm.ts';
 

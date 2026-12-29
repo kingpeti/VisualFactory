@@ -36,11 +36,11 @@ npm run test:e2e     # optional browser smoke tests (Playwright): builds, boots 
 
 ### The agents' browser tool
 
-Agents test in a browser through the Playwright MCP server, a pinned dependency (`@playwright/mcp` at an exact version in `package.json`) started as `node <its cli.js>` from the installed package (`server/browser.ts`), so a session never runs npx or touches the npm registry. It drives the installed Google Chrome. To bump it:
+Agents test in a browser through the Playwright MCP server, a pinned dependency (`@playwright/mcp` at an exact version in `package.json`) started as `node <its cli.js>` from the installed package (`server/agents/browser.ts`), so a session never runs npx or touches the npm registry. It drives the installed Google Chrome. To bump it:
 
 ```bash
 npm install --save-exact @playwright/mcp@<version>
-node node_modules/@playwright/mcp/cli.js --help   # the flags in server/browser.ts still exist
+node node_modules/@playwright/mcp/cli.js --help   # the flags in server/agents/browser.ts still exist
 npm test && npm run build && node scripts/smoke-package.mjs
 ```
 
@@ -57,12 +57,12 @@ bin/cubefarm.js  the `npx cubefarm` command: checks the machine, starts the serv
 scripts/office.mjs  the launcher for a checkout (npm run dev / demo / start): runs the office and updates it
 server/  Node + Express + ws
   swarm.ts                    orchestrator: floors, agents, scheduling, persistence, websocket fan-out
-  agentRunner.ts              the older Agent SDK runtime (Settings → How agents run): Claude Code through the SDK, as a log
-  cliRunner.ts                the default: one agent as the real CLI (Claude Code, Codex, OpenCode) in a pseudo-terminal: hooks, turn endings, the CEO's tools over MCP
-  cliSession.ts               the session in such a CLI: its state, hooks and endings (cliStart.ts: starting a new one; cliShots.ts: its screenshots)
+  agents/agentRunner.ts       the older Agent SDK runtime (Settings → How agents run): Claude Code through the SDK, as a log
+  agents/cliRunner.ts         the default: one agent as the real CLI (Claude Code, Codex, OpenCode) in a pseudo-terminal: hooks, turn endings, the CEO's tools over MCP
+  agents/cliSession.ts        the session in such a CLI: its state, hooks and endings (cliStart.ts: starting a new one; cliShots.ts: its screenshots)
   terminal/ptyHost.ts         the terminal keeper: its own process holding the CLIs' terminals and hooks through office restarts
   terminal/ptyClient.ts       the office's side of the keeper (ptyProtocol.ts: their messages)
-  clis.ts                     the CLIs agents can run (Claude Code, Codex, OpenCode): finding them, their command lines
+  agents/clis.ts              the CLIs agents can run (Claude Code, Codex, OpenCode): finding them, their command lines
   terminal/terminal.ts        each agent's terminal: a headless xterm mirror, its viewers, keystrokes to the running CLI
   repos/github.ts             everything GitHub, via the gh CLI
   repos/workspace.ts          clones + per-agent git worktrees

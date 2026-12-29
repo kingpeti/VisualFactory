@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import type { SessionOptions, SessionResult } from '../server/agentRunner.ts';
+import type { SessionOptions, SessionResult } from '#agents/agentRunner.ts';
 
 const kind = (['tester', 'read-only'] as const).find((name) => process.argv.includes(name)) ?? 'builder';
 const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'codex-rules-')));
@@ -39,8 +39,8 @@ fs.writeFileSync(path.join(desk, '.codex', 'config.toml'), [
 ].join('\n'));
 
 // The office's modules read SWARM_HOME as they load.
-const { handleHook, setOfficeUrl } = await import('../server/cliRunner.ts');
-const { startCliSession } = await import('../server/cliSession.ts');
+const { handleHook, setOfficeUrl } = await import('#agents/cliRunner.ts');
+const { startCliSession } = await import('#agents/cliSession.ts');
 const { NO_OFFICE, setOfficeAddress } = await import('#rules/officeAddress.ts');
 const { AgentTerminal } = await import('#terminal/terminal.ts');
 

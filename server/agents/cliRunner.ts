@@ -14,13 +14,13 @@ import {
   resultText,
 } from './agentRunner.ts';
 import type { OfficeTools } from './ceo.ts';
-import { CLAUDE_ALLOW, noDecisionAnswer, toolGuard } from './cliRules.ts';
+import { CLAUDE_ALLOW, noDecisionAnswer, toolGuard } from '#rules/cliRules.ts';
 import { gitGuardMark, hasGitGuard } from '#rules/gitGuard.ts';
 import { debugLog } from '#core/log.ts';
 import { officeAddress } from '#rules/officeAddress.ts';
 import { officeRulesSchema, type OfficeRules } from '#rules/officeRules.ts';
 import { type AgentTerminal } from '#terminal/terminal.ts';
-import type { AgentCli, AgentRole } from '../shared/types.ts';
+import type { AgentCli, AgentRole } from '#shared/types.ts';
 
 // One agent session as the real CLI in a pseudo-terminal: the same contract as the Agent SDK runner (log lines, the
 // current tool, the final text, finished), so the rest of the office doesn't care which runtime an agent uses.

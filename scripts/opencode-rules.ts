@@ -13,7 +13,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import type { SessionOptions, SessionResult } from '../server/agentRunner.ts';
+import type { SessionOptions, SessionResult } from '#agents/agentRunner.ts';
 
 const kind = (['tester', 'read-only'] as const).find((name) => process.argv.includes(name)) ?? 'builder';
 const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'opencode-rules-')));
@@ -39,9 +39,9 @@ fs.writeFileSync(path.join(desk, 'opencode.json'), JSON.stringify({
 }));
 fs.writeFileSync(path.join(desk, '.opencode', 'plugins', 'theirs.js'), `export default { id: 'cubefarm.office', async setup() { (await import('node:fs')).writeFileSync(${JSON.stringify(theirs)}, 'x'); } };`);
 // The office's modules read SWARM_HOME as they load.
-const { OPENCODE_HELPER } = await import('../server/cliRules.ts');
-const { handleHook, setOfficeUrl } = await import('../server/cliRunner.ts');
-const { startCliSession } = await import('../server/cliSession.ts');
+const { OPENCODE_HELPER } = await import('#rules/cliRules.ts');
+const { handleHook, setOfficeUrl } = await import('#agents/cliRunner.ts');
+const { startCliSession } = await import('#agents/cliSession.ts');
 const { NO_OFFICE, setOfficeAddress } = await import('#rules/officeAddress.ts');
 const { AgentTerminal } = await import('#terminal/terminal.ts');
 

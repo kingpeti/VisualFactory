@@ -3,16 +3,16 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import type { WebSocket } from 'ws';
 import type { Backend } from './backend.ts';
-import type { LogEntry, SessionHandle, SessionResult } from './agentRunner.ts';
+import type { SessionHandle, SessionResult } from '#agents/agentRunner.ts';
 import { BoxMachines, UnsavedBox, type OwnClis } from '#cloud/boxMachines.ts';
 import type { BoxCliRecord, BoxTarget } from '#cloud/boxCli.ts';
-import type { BoxSignIn, ReconnectedCli } from './cliRunner.ts';
+import type { BoxSignIn, ReconnectedCli } from '#agents/cliRunner.ts';
 import { boxLinkedDir } from '#cloud/boxScripts.ts';
 import { CloudError } from '#cloud/box.ts';
 import { boxName, Cloud, officeId, redact } from '#cloud/cloud.ts';
 import type { PrDetails } from '#repos/github.ts';
 import { CEO_DIR, defaultProjectsDir, DESK_SWEEP_INTERVAL_MS, HOME_DIR, LOG_BUFFER, SCHEDULER_INTERVAL_MS, STATE_FILE, SYNC_INTERVAL_MS, VERSION } from '#core/config.ts';
-import { askedFor, ceoJobPrompt, ceoSystemPrompt, checkCloseIssue, createOfficeTools, floorCapacity, IssueCap, jobLabel, NOT_ASKED, planDependencies, plannedSize, scalePlan, type CeoJob, type OfficeTools, type TeamNow } from './ceo.ts';
+import { askedFor, ceoJobPrompt, ceoSystemPrompt, checkCloseIssue, createOfficeTools, floorCapacity, IssueCap, jobLabel, NOT_ASKED, planDependencies, plannedSize, scalePlan, type CeoJob, type OfficeTools, type TeamNow } from '#agents/ceo.ts';
 import { afterClose, ASK_AGAIN_MS, closedWhy, closuresHeld, forgettable, issueOpen, nameList, pullNow, stillOpen, stoppedMessage, toAsk, toHold, type Closure, type FloorState, type KnownPull, type LearnedPull } from '#pipeline/closeCleanup.ts';
 import { depsPromptLine, type DepsOutcome } from '#repos/deps.ts';
 import { setUpDesk } from '#repos/deskSetup.ts';
@@ -35,19 +35,19 @@ import { checkQaRetry, checkTriageTarget, triageStep, type TriagePr } from '#pip
 import { DEFAULT_PREVIEW, Previews, parsePreviewPatch } from '#previews/previews.ts';
 import { PREVIEW_SLUG } from '#previews/previewRunner.ts';
 import { pruneQaShots, qaShotsDir, readQaShot, removeQaShots, saveQaShots } from '#pipeline/qaShots.ts';
-import { agentPromptPreview, ceoPromptPreview, devBranch, devSystemPrompt, failedLogLines, noPushNudge, ownPrLine, qaBranch, qaSystemPrompt } from './prompts.ts';
+import { agentPromptPreview, ceoPromptPreview, devBranch, devSystemPrompt, failedLogLines, noPushNudge, ownPrLine, qaBranch, qaSystemPrompt } from '#agents/prompts.ts';
 import { QA_RESUME_PROMPT, qaRetry } from '#pipeline/qaRetry.ts';
 import { denialLine, sessionRules } from '#rules/officeRules.ts';
 import { drainDecision, lastUpdateMessage, POSTPONE_MS, type DrainInput, type LastUpdate } from '#lifecycle/officeUpdate.ts';
 import { clampPacingSessions, DEFAULT_PACING_SESSIONS, mayStart, PACING_MS, pacingMessage, resumeRefusal, usageLabel, usageView, waived, warningView, type UsageWarning, type Waiver, type WorkKind } from '#pipeline/pacing.ts';
 import { emptyHistory, loadHistory, opsView, recordChecks, recordCost, recordMerges, recordQa, type OpsFloorState, type OpsHistory } from '#history/metrics.ts';
 import { clampTrimIdleMin, DEFAULT_TRIM_IDLE_MIN, desksToTrim, formatBytes, freedMessage, idleSince, TRIM_SWEEP_MS } from '#repos/deskTrim.ts';
-import { boxVersions, ceoCliChoice, cliLabel, cliProblem, conversationCli, isCli, nextSession } from './clis.ts';
+import { boxVersions, ceoCliChoice, cliLabel, cliProblem, conversationCli, isCli, nextSession } from '#agents/clis.ts';
 import { machineName, type MachineProvider } from '#repos/machines.ts';
 import { keepStateCopy, loadStateFile, stateCopyFile, StateFileError, type StateLoad } from '#lifecycle/stateFile.ts';
 import { MACHINES_DIR, type DeskTrim } from '#repos/workspace.ts';
 import { envSecrets, Journal, writeAtomic } from '#history/journal.ts';
-import { officeReader } from './ceoFiles.ts';
+import { officeReader } from '#agents/ceoFiles.ts';
 import { sampleDay, seeded } from '#history/journalSample.ts';
 import { addTenure, apply as applyLedger, buy as buyDecor, emptyLedger, grant as grantCoins, loadLedger, place as placeDecor, progressView, type CommandResult, type Effects, type LedgerEvent, type LedgerState } from '#history/ledger.ts';
 import { AgentTerminal } from '#terminal/terminal.ts';
@@ -89,6 +89,7 @@ import type {
   EffortLevel,
   HireRequestView,
   IssueInfo,
+  LogEntry,
   LogLine,
   MachineHost,
   OfficeUpdateView,

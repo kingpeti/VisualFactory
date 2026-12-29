@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import type { Backend } from './backend.ts';
-import type { CeoJob } from './ceo.ts';
+import type { CeoJob } from '#agents/ceo.ts';
 import { CloudError, type BoxApi } from '#cloud/box.ts';
 import { tmuxList, tmuxSocket } from '#cloud/boxScripts.ts';
 import { HOME_DIR, STATE_FILE } from '#core/config.ts';

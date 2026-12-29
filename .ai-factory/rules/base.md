@@ -5,7 +5,7 @@
 
 ## Naming Conventions
 
-- Files: camelCase for modules (`server/agentRunner.ts`, `shared/issues.ts`), PascalCase for React components
+- Files: camelCase for modules (`server/agents/agentRunner.ts`, `shared/issues.ts`), PascalCase for React components
   (`client/src/ui/AgentCard.tsx`), tests next to code as `<name>.test.ts`, e2e specs as `e2e/<feature>.spec.ts`
 - Variables: camelCase; no single-character names except `i`/`j` loop counters and `x`/`y`/`z` coordinates
 - Functions: camelCase verbs (`run`, `failureDetail`, `scalePlan`)

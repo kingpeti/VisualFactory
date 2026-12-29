@@ -11,7 +11,7 @@ import { DAY_PARTS } from '../shared/speech.ts';
 import { ALLOWED_ORIGINS, CLIENT_PORT, DEMO, DEMO_SCALE, HOME_DIR, HOST, PORT, STATE_FILE, VERSION, WORKSPACE_ROOT, isLoopback, localAddress, networkUrls, ownAddresses } from '#core/config.ts';
 import { MACHINES_DIR } from '#repos/workspace.ts';
 import { realBackend } from './backend.ts';
-import { handleHook, handleMcp, setOfficeUrl } from './cliRunner.ts';
+import { handleHook, handleMcp, setOfficeUrl } from '#agents/cliRunner.ts';
 import { createDemoBackend } from './demo.ts';
 import { parseRange } from '#history/journal.ts';
 import { underLauncher } from '#lifecycle/officeUpdate.ts';
@@ -61,7 +61,7 @@ import {
   watchBody,
   webhookBody,
 } from '#core/restInput.ts';
-import { screenStatus } from './screenReply.ts';
+import { screenStatus } from '#agents/screenReply.ts';
 import { parseSendBackNote, requestChangesBody } from '#pipeline/sendBack.ts';
 import { handleGateway, upgradeGateway } from '#previews/previewGateway.ts';
 import { PresenceHub } from '#world/presence.ts';
