@@ -98,13 +98,13 @@ describe('notification secrets', () => {
 
   // Reads every file under client/ (~550): seconds on Windows under load, where opening each file is slow.
   it('are never handled by the browser code', { timeout: 60_000 }, () => {
-    // The client gets hints over REST and the websocket; nothing under client/ may read the server's secrets files or import its code.
+    // The client gets hints over REST and the websocket; nothing under client/ may name the server's secrets files. (modules.test.ts keeps it from importing server code.)
     const root = path.resolve(import.meta.dirname, '..', '..', 'client');
     const files = (fs.readdirSync(root, { recursive: true }) as string[]).filter((f) => /\.(tsx?|js|html|json|webmanifest)$/.test(f));
     expect(files.length).toBeGreaterThan(20);
     for (const file of files) {
       const text = fs.readFileSync(path.join(root, file), 'utf8');
-      expect(text, file).not.toMatch(/secrets\.json|push\.json|from '((\.\.\/)+server\/|#(?!shared\/))/);
+      expect(text, file).not.toMatch(/secrets\.json|push\.json/);
     }
   });
 });
