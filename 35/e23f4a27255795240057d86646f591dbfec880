@@ -1,0 +1,24 @@
+docs/fork.md
+  s_2b04177b47c46a::t_f3da57b71a636a 88-89
+server/modules.test.ts
+  s_2b04177b47c46a::t_31097de33baccd 18-19
+  s_2b04177b47c46a::t_f3da57b71a636a 17,20,23,81-86
+.ai-factory/plans/feature-visual-linked-repositories.md
+  s_2b04177b47c46a::t_f3da57b71a636a 32-33
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "35e23f4a27255795240057d86646f591dbfec880",
+  "prompts": {},
+  "sessions": {
+    "s_2b04177b47c46a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "23326b94-69a1-40d9-887d-ac86b5b528d8",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Peter Szabó <peti@msoft.hu>"
+    }
+  }
+}
