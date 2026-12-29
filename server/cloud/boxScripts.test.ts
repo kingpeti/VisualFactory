@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { sq } from '#core/exec.ts';
+import { sq } from '#core/shellQuote.ts';
 import {
   BOX_HOME,
   boxDeskDir,

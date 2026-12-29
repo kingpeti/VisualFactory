@@ -4,7 +4,7 @@
 // with its unpushed work saved to leftovers first, when its agent leaves. Housekeeping never wakes a paused Box.
 
 import { createHash } from 'node:crypto';
-import { sq } from '#core/exec.ts';
+import { sq } from '#core/shellQuote.ts';
 import { boxLabels, boxName, machineOfBox, redact } from './cloud.ts';
 import { BOX_HELPERS } from './boxHelpers.ts';
 import { sweepStrayClis } from './boxCli.ts';

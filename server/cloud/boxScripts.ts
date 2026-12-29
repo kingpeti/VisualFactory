@@ -3,7 +3,7 @@
 // Nothing here carries a credential: GitHub's token reaches git through a credential helper that reads $GH_TOKEN
 // from the command's own environment.
 
-import { sq } from '#core/exec.ts';
+import { sq } from '#core/shellQuote.ts';
 import type { DeskBase } from '#repos/workspace.ts';
 
 export const BOX_HOME = '/workspace/home';

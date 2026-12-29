@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { failureDetail, run, sq } from './exec.ts';
+import { failureDetail, run } from './exec.ts';
 
 describe('failureDetail', () => {
   const failed = { message: 'Command failed: gh pr list -R a/b --json number' };
@@ -19,14 +19,6 @@ describe('failureDetail', () => {
     expect(failureDetail({ message: 'stdout maxBuffer length exceeded', code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER', killed: true }, '', 120_000)).toBe(
       'stdout maxBuffer length exceeded',
     );
-  });
-});
-
-describe('sq', () => {
-  it('makes one shell word of anything, quotes included', () => {
-    expect(sq('plain')).toBe("'plain'");
-    expect(sq("it's")).toBe(`'it'"'"'s'`);
-    expect(sq('$(rm -rf /) `x` "y"')).toBe(`'$(rm -rf /) \`x\` "y"'`);
   });
 });
 

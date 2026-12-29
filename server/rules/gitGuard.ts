@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { HOME_DIR } from '#core/config.ts';
-import { sq } from '#core/exec.ts';
+import { sq } from '#core/shellQuote.ts';
 import { debugLog } from '#core/log.ts';
 import type { RulesKind } from './officeRules.ts';
 import { versionAtLeast } from '#core/versions.ts';

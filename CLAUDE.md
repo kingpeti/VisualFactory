@@ -129,8 +129,8 @@ Its files are moving into modules, one folder each (D-006, `.ai-factory/plans/fe
 - `repos/workspace.ts`: floor checkouts, the preview worktrees (`<SWARM_HOME>/workspaces/<owner>__<repo>/desks/<name>`),
   local machines (clone, worktree, branch sweep, removal with leftovers), fast-forwarding main, a git lock per clone,
   stopping processes an agent left running.
-- `core/exec.ts`: `run` / `git` / `gh`: `execFile` without a shell, prompts disabled, `CommandError` with stderr; `sq`,
-  one word of a POSIX shell's line.
+- `core/exec.ts`: `run` / `git` / `gh`: `execFile` without a shell, prompts disabled, `CommandError` with stderr.
+- `core/shellQuote.ts`: `sq`, one word of a POSIX shell's line, for a Box's scripts and git's own shell.
 - `previews/previews.ts`: one preview per floor: ports (6300 + floor), statuses, config validation; and the PR theatre's PR
   previews (`prTheatre.ts`: their slots, ports, eviction and idle stop, pure; `syncProxy.ts`: compare mode's synced scrolling).
   `previewGateway.ts`: previews through the office's own address at `/preview/<port>/` for other devices, with a
