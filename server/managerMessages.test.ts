@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { SessionHandle } from './agentRunner.ts';
 import { createDemoBackend } from './demo.ts';
-import { HttpError } from './httpError.ts';
+import { HttpError } from '#core/httpError.ts';
 import { Swarm } from './swarm.ts';
 import { MESSAGE_MAX } from '../shared/message.ts';
 import { CEO_ID } from '../shared/types.ts';

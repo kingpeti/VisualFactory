@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createDemoBackend } from './demo.ts';
-import { HttpError } from './httpError.ts';
+import { HttpError } from '#core/httpError.ts';
 import { Swarm } from './swarm.ts';
 
 // Team changes (docs/agents.md): the demo office grows or shrinks a floor on demand through the CEO's own scale_team,

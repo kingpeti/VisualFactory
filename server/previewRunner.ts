@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import net from 'node:net';
 import path from 'node:path';
 import { depsCurrent, INSTALL_TIMEOUT_MS, killTree, readDeps, writeMarker } from './deps.ts';
-import { git } from './exec.ts';
+import { git } from '#core/exec.ts';
 import * as workspace from './workspace.ts';
 
 // A floor's app, run for the preview monitor: checked out in its own worktree (never the floor's main checkout,

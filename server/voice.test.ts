@@ -4,7 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CLIP_MAX_BYTES, CLIP_MAX_MS } from '../shared/clipLimits.ts';
 import type { ListenSettings, PhoneMessage, VoiceCacheView, VoiceSettings } from '../shared/types.ts';
-import { HttpError } from './httpError.ts';
+import { HttpError } from '#core/httpError.ts';
 import {
   cacheToPrune,
   clipsFor,

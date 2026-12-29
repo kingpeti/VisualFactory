@@ -12,7 +12,7 @@ import { ADD_DIR_TITLE, bundledClaude, checkCodexVersion, checkOpenCodeVersion, 
 import type { CliSession } from './cliSession.ts';
 import { BOX_ENV } from './cloud.ts';
 import { boxGitGuardEnv, gitGuardProblem, localGitGuardEnv, prepareGitGuard } from './gitGuard.ts';
-import { debugLog } from './log.ts';
+import { debugLog } from '#core/log.ts';
 import { keeperHookUrl, spawnPty, terminalsAvailable, type Pty } from './ptyClient.ts';
 import { TERM_ROWS } from './terminal.ts';
 import { openCodeModel } from '../shared/models.ts';

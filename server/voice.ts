@@ -9,8 +9,8 @@ import { SAMPLE_LINE, speechText, standupLine, type DayPart } from '../shared/sp
 import { clampKeepDays, KEEP_DAYS_DEFAULT } from '../shared/voiceClips.ts';
 import { clipProblem, clipType } from '../shared/clipLimits.ts';
 import type { ListenSettings, PhoneMessage, VoiceCacheView, VoiceOption, VoiceSettings } from '../shared/types.ts';
-import { HttpError } from './httpError.ts';
-import { mergeSecrets, readSecrets } from './secrets.ts';
+import { HttpError } from '#core/httpError.ts';
+import { mergeSecrets, readSecrets } from '#core/secrets.ts';
 
 /** ElevenLabs' fastest, cheapest model (~75 ms, half the price per character of Multilingual v2). */
 export const DEFAULT_VOICE_MODEL = 'eleven_flash_v2_5';

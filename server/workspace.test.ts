@@ -10,8 +10,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 const npmRuns = vi.hoisted(() => [] as { cmd: string; cwd?: string }[]);
 
 // npm install is stubbed: only what it was asked to do is recorded. git still runs for real.
-vi.mock('./exec.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('./exec.ts')>();
+vi.mock('#core/exec.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('#core/exec.ts')>();
   return {
     ...actual,
     run: (cmd: string, args: string[], opts?: { cwd?: string; timeoutMs?: number }) => {
@@ -33,8 +33,8 @@ const gitConfig = path.join(ROOT, 'gitconfig');
 await fs.writeFile(gitConfig, '[user]\n\tname = Sync Test\n\temail = sync-test@example.com\n[init]\n\tdefaultBranch = main\n');
 process.env.GIT_CONFIG_GLOBAL = gitConfig;
 
-const { git } = await import('./exec.ts');
-const { HOME_DIR, WORKSPACE_ROOT } = await import('./config.ts');
+const { git } = await import('#core/exec.ts');
+const { HOME_DIR, WORKSPACE_ROOT } = await import('#core/config.ts');
 const { branchHolder, byCommandLength, diffPathspecs, deskDir, fileList, leftoversInDesk, leftoversToPrune, listMachines, machineHead, machineDesk, mainDir, overwrittenPaths, parseWorktrees, planSweep, porcelainPaths, prepareDesk, prepareMachineDesk, publishPatch, removeDesk, removeMachine, saveLeftoverPatch, setLocalPath, survivors, sweepDesks, sweepMachine, syncMain: sync, trimDesk } =
   await import('./workspace.ts');
 // Most tests only care about the status line.
@@ -789,7 +789,7 @@ describe('prepareDesk', { timeout: 60_000 }, () => {
     const r = await makeRepos();
     const desk = await prepareDesk(r.fullName, { defaultBranch: 'main' }, 'ola-77f0', 'swarm/issue-1-ola');
     await fs.writeFile(path.join(desk, 'README.md'), '# Test\nunfinished docs\n');
-    const exec = await import('./exec.ts');
+    const exec = await import('#core/exec.ts');
     const original = exec.git;
     // The save's first read of the index fails; the reuse itself never asks the index for that.
     vi.spyOn(exec, 'git').mockImplementation((args, opts) =>

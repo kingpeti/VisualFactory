@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { DEFAULT_CLOUD } from '../shared/cloud.ts';
-import type { AgentStyle } from '../shared/looks.ts';
-import { MESSAGE_MAX } from '../shared/message.ts';
-import { DEFAULT_NOTIFY } from '../shared/notify.ts';
-import { DEFAULT_WEATHER, DEFAULT_WORLD_EVENTS } from '../shared/outside.ts';
-import { DEFAULT_THEME_SETTINGS } from '../shared/themes.ts';
+import { DEFAULT_CLOUD } from '#shared/cloud.ts';
+import type { AgentStyle } from '#shared/looks.ts';
+import { MESSAGE_MAX } from '#shared/message.ts';
+import { DEFAULT_NOTIFY } from '#shared/notify.ts';
+import { DEFAULT_WEATHER, DEFAULT_WORLD_EVENTS } from '#shared/outside.ts';
+import { DEFAULT_THEME_SETTINGS } from '#shared/themes.ts';
 import { HttpError } from './httpError.ts';
 import {
   agentPatchBody,

@@ -1,5 +1,5 @@
 import type { QaStatus } from '../shared/types.ts';
-import { HttpError } from './httpError.ts';
+import { HttpError } from '#core/httpError.ts';
 
 // Stuck PRs go to the CEO before the manager. When a QA record becomes needs-human the CEO gets a triage job and can
 // retry QA, send it back, re-run its checks, close it or escalate. Each PR gets at most MAX_TRIAGES of them, so a PR

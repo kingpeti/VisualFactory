@@ -13,8 +13,8 @@ import { gitGuardMark } from './gitGuard.ts';
 import { handleHook, hooksReady, reconnectBoxClis, reconnectClis, setOfficeUrl, startBoxSignIn } from './cliRunner.ts';
 import { startCliSession } from './cliSession.ts';
 import { bundledClaude, codexHookSource, openCodePluginFiles } from './clis.ts';
-import { HOME_DIR } from './config.ts';
-import { sessionRules } from './officeRules.ts';
+import { HOME_DIR } from '#core/config.ts';
+import { sessionRules } from '#rules/officeRules.ts';
 import type { Pty } from './ptyClient.ts';
 import { AgentTerminal } from './terminal.ts';
 
@@ -376,7 +376,7 @@ describe('a Codex agent in a terminal', () => {
     keeper.kept = [];
     vi.resetModules();
     const { reconnectClis: reconnect, setOfficeUrl, writeHelpers } = await import('./cliRunner.ts');
-    const { NO_OFFICE, setOfficeAddress } = await import('./officeAddress.ts');
+    const { NO_OFFICE, setOfficeAddress } = await import('#rules/officeAddress.ts');
     setOfficeAddress(() => ({ ...NO_OFFICE, ports: [4391] })); // index.ts, before the office takes its kept CLIs back
     await reconnect(() => null);
     expect(fs.readFileSync(program, 'utf8')).toBe(codexHookSource([4391]));

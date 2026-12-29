@@ -5,7 +5,7 @@ import type { Backend } from './backend.ts';
 import type { CeoJob } from './ceo.ts';
 import { CloudError, type BoxApi } from './box.ts';
 import { tmuxList, tmuxSocket } from './boxScripts.ts';
-import { HOME_DIR, STATE_FILE } from './config.ts';
+import { HOME_DIR, STATE_FILE } from '#core/config.ts';
 import { createDemoBackend } from './demo.ts';
 import { ADA_ID, ADA_SESSION, heldPull, PIXEL_TODO, RESTARTED_AT, savedOffice, WEATHER_API, type SavedOffice, type SavedRow } from './savedOffice.samples.ts';
 import { stateCopyFile, StateFileError } from './stateFile.ts';

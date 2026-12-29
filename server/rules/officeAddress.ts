@@ -4,7 +4,7 @@
 // an address computed in code still gets through.
 // Pure, but for the address the server sets when it starts.
 import net from 'node:net';
-import type { BoundaryTrust } from './requestBoundary.ts';
+import type { BoundaryTrust } from '#core/requestBoundary.ts';
 import type { ShellCommand } from './shellCommands.ts';
 
 export interface OfficeAddress {

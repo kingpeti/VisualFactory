@@ -3,7 +3,7 @@ import { CloudError } from './box.ts';
 import { createDemoBackend } from './demo.ts';
 import { fixOutcome } from './fixOutcome.ts';
 import type { PrDetails } from './github.ts';
-import { HttpError } from './httpError.ts';
+import { HttpError } from '#core/httpError.ts';
 import { Swarm } from './swarm.ts';
 import type { PullInfo } from '../shared/types.ts';
 

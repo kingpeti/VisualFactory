@@ -5,7 +5,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 import { WebSocket, WebSocketServer } from 'ws';
 import { boundaryTrust, checkRequest, createBoundary, isIpLiteral, parseAllowedOrigins, parseAuthority, refusalMessage, type BoundaryRequest } from './requestBoundary.ts';
 
-// The debug scope is read once, when server/log.ts loads; vi.hoisted runs before the imports, so the lines can be checked.
+// The debug scope is read once, when server/core/log.ts loads; vi.hoisted runs before the imports, so the lines can be checked.
 vi.hoisted(() => {
   process.env.SWARM_DEBUG = 'boundary';
 });

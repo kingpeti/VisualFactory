@@ -18,7 +18,7 @@ export function parseOfficeArgs(argv) {
   return { dev: values.dev, demo: values.demo, open: !values['no-open'], help: values.help };
 }
 
-/** The office's state folder, resolved like server/config.ts. */
+/** The office's state folder, resolved like server/core/config.ts. */
 export function swarmHome(env = process.env, home = os.homedir()) {
   return env.SWARM_HOME ?? path.join(home, '.cubefarm');
 }
@@ -28,7 +28,7 @@ export function clientPort(env = process.env) {
   return Number(env.SWARM_CLIENT_PORT || 5317);
 }
 
-/** The server's environment. Only with --dev is there a Vite port, which passes calls on to the office (server/officeAddress.ts). */
+/** The server's environment. Only with --dev is there a Vite port, which passes calls on to the office (server/rules/officeAddress.ts). */
 export function serverEnv(dev, env = process.env) {
   return { ...env, SWARM_LAUNCHER: '1', SWARM_CLIENT_PORT: dev ? String(clientPort(env)) : undefined };
 }

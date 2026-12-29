@@ -4,9 +4,9 @@ import path from 'node:path';
 import type { HookCallback } from '@anthropic-ai/claude-agent-sdk';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { CLAUDE_ALLOW, CLAUDE_CEO_DENIED_TOOLS, claudeAddDirs, claudeCanUseTool, claudeDenyRules, claudeHooks, claudeRuleSettings, claudeSdkOptions, claudeToolCalls, codexAgentArgs, codexCeoArgs, codexRulesLine, opencodeCeoPermissions, codexToolCalls, noDecisionAnswer, OPENCODE_HELPER, opencodePermissions, openCodeRulesLine, openCodeToolCalls, sessionRulesOf, staticShellDenials, toolGuard } from './cliRules.ts';
-import { NO_OFFICE, setOfficeAddress } from './officeAddress.ts';
-import { checkToolCalls, officeRulesSchema, sessionRules, type OfficeRules, type RulesKind, type ToolCall } from './officeRules.ts';
-import { OFFICE_RULE_SAMPLES, SAMPLE_OFFICE } from './officeRules.samples.ts';
+import { NO_OFFICE, setOfficeAddress } from '#rules/officeAddress.ts';
+import { checkToolCalls, officeRulesSchema, sessionRules, type OfficeRules, type RulesKind, type ToolCall } from '#rules/officeRules.ts';
+import { OFFICE_RULE_SAMPLES, SAMPLE_OFFICE } from '#rules/officeRules.samples.ts';
 
 const rulesOf = (kind: RulesKind, overrides: Partial<OfficeRules> = {}): OfficeRules => ({
   kind,

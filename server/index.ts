@@ -8,7 +8,7 @@ import { WebSocketServer } from 'ws';
 import { z } from 'zod';
 import { CLIP_MAX_BYTES, CLIP_TOO_BIG } from '../shared/clipLimits.ts';
 import { DAY_PARTS } from '../shared/speech.ts';
-import { ALLOWED_ORIGINS, CLIENT_PORT, DEMO, DEMO_SCALE, HOME_DIR, HOST, PORT, STATE_FILE, VERSION, WORKSPACE_ROOT, isLoopback, localAddress, networkUrls, ownAddresses } from './config.ts';
+import { ALLOWED_ORIGINS, CLIENT_PORT, DEMO, DEMO_SCALE, HOME_DIR, HOST, PORT, STATE_FILE, VERSION, WORKSPACE_ROOT, isLoopback, localAddress, networkUrls, ownAddresses } from '#core/config.ts';
 import { MACHINES_DIR } from './workspace.ts';
 import { realBackend } from './backend.ts';
 import { handleHook, handleMcp, setOfficeUrl } from './cliRunner.ts';
@@ -60,14 +60,14 @@ import {
   usageSimulateBody,
   watchBody,
   webhookBody,
-} from './restInput.ts';
+} from '#core/restInput.ts';
 import { screenStatus } from './screenReply.ts';
 import { parseSendBackNote, requestChangesBody } from './sendBack.ts';
 import { handleGateway, upgradeGateway } from './previewGateway.ts';
 import { PresenceHub } from './presence.ts';
-import { boundaryTrust, createBoundary, type BoundaryTrust } from './requestBoundary.ts';
-import { debugLog } from './log.ts';
-import { setOfficeAddress } from './officeAddress.ts';
+import { boundaryTrust, createBoundary, type BoundaryTrust } from '#core/requestBoundary.ts';
+import { debugLog } from '#core/log.ts';
+import { setOfficeAddress } from '#rules/officeAddress.ts';
 import { claimOffice } from './officeLock.ts';
 import { StateFileError } from './stateFile.ts';
 import { HttpError, Swarm } from './swarm.ts';
@@ -85,7 +85,7 @@ const swarm = new Swarm(DEMO ? createDemoBackend(DEMO_SCALE) : realBackend);
 // Who else is in the 3D office (shared presence): relayed between tabs over /ws, never saved. The demo adds fake visitors.
 const presence = new PresenceHub({ demo: DEMO });
 // What the office answers to follows "Office address for links", so a settings change applies at once: to the request
-// boundary below, and to the rule that agents don't call the office (server/officeAddress.ts).
+// boundary below, and to the rule that agents don't call the office (server/rules/officeAddress.ts).
 let trust: { officeUrl: string; value: BoundaryTrust } | null = null;
 const getTrust = () => {
   const officeUrl = swarm.notifier.officeUrl();
@@ -106,7 +106,7 @@ try {
 }
 
 const app = express();
-// The request boundary (server/requestBoundary.ts) goes first, before the gateway, the agents' callbacks and any body
+// The request boundary (server/core/requestBoundary.ts) goes first, before the gateway, the agents' callbacks and any body
 // parser: a request another website makes through the manager's browser is refused before anything reads it.
 const boundary = createBoundary(getTrust);
 app.use(boundary.middleware);

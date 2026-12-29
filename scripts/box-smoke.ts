@@ -17,7 +17,7 @@ import { BOX_BIN, BOX_CLI_BIN, boxSessionDir } from '../server/boxScripts.ts';
 import { hooksReady, reconnectBoxClis, releaseClis } from '../server/cliRunner.ts';
 import { startCliSession } from '../server/cliSession.ts';
 import { boxLabels, boxName, resolveCredentials } from '../server/cloud.ts';
-import { run } from '../server/exec.ts';
+import { run } from '#core/exec.ts';
 import { boxVersions } from '../server/clis.ts';
 import { AgentTerminal } from '../server/terminal.ts';
 import type { BoxCliRecord, BoxTarget } from '../server/boxCli.ts';

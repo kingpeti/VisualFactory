@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDemoBackend } from './demo.ts';
-import { HttpError } from './httpError.ts';
+import { HttpError } from '#core/httpError.ts';
 import { Swarm } from './swarm.ts';
 import type { PullInfo } from '../shared/types.ts';
 

@@ -6,7 +6,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { NOTIFY_WEBHOOKS, noteTab } from '../shared/notify.ts';
 import type { NoteView, NotifyChannel, NotifyChannelsView, NotifyEvent, NotifySettings, NotifyWebhook } from '../shared/types.ts';
-import { HttpError } from './httpError.ts';
+import { HttpError } from '#core/httpError.ts';
 import {
   due,
   nextDue,
@@ -23,7 +23,7 @@ import {
   type Note,
   type WebhookSecrets,
 } from './notify.ts';
-import { mergeSecrets, readSecrets } from './secrets.ts';
+import { mergeSecrets, readSecrets } from '#core/secrets.ts';
 import { checkSubscription, checkVapidKeys, generateVapidKeys, pushRequest, type PushSub, type VapidKeys } from './webPush.ts';
 
 /** One POST to a chat app or a push service; resolves with the HTTP status. `text` is the note as plain text. */

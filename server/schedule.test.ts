@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentCli, AgentStatus, IssueInfo, PullInfo } from '../shared/types.ts';
 import type { CeoJob } from './ceo.ts';
-import { STATE_FILE } from './config.ts';
+import { STATE_FILE } from '#core/config.ts';
 import { createDemoBackend } from './demo.ts';
 import { Swarm } from './swarm.ts';
 

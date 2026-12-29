@@ -5,7 +5,7 @@ import { startSession, type SessionCallbacks, type SessionHandle, type SessionOp
 import { detachBoxClis, hooksReady, officeProcesses, reconnectBoxClis, reconnectClis, releaseClis, startBoxSignIn, terminalsAvailable, type BoxSignIn, type KeptBoxCli, type ReconnectedCli } from './cliRunner.ts';
 import { startCliSession } from './cliSession.ts';
 import { upstashBoxes, type BoxApi } from './box.ts';
-import { run } from './exec.ts';
+import { run } from '#core/exec.ts';
 import { localMachines, type MachineProvider } from './machines.ts';
 import { detectClis } from './clis.ts';
 import { installDesk, type DepsCallbacks, type DepsOutcome } from './deps.ts';

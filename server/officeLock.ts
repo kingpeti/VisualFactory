@@ -5,9 +5,9 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { z } from 'zod';
-import { localAddress } from './config.ts';
-import { run } from './exec.ts';
-import { debugLog } from './log.ts';
+import { localAddress } from '#core/config.ts';
+import { run } from '#core/exec.ts';
+import { debugLog } from '#core/log.ts';
 
 // One office per SWARM_HOME (#65). The lock is a folder inside the home, so 8.3 names and junctions that reach the
 // same home meet the same lock. It holds numbered epoch files, the highest being the lock, so no claimant ever removes

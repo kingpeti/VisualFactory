@@ -5,11 +5,11 @@ import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'v
 import { boxVersions, ceoCliChoice, CLIS, CODEX_HOOK_EVENTS, codexFailure, codexHookArgs, codexHookCommand, codexHookTrust, codexServersOff, codexVersionProblem, conversationCli, CROSS_TURN_TOOLS, hookReviewKey, interruptions, launchArgs, localUrl, managerQuestion, nextSession, oneAtATime, screenSince, signedOutScreen, startupKey, trustKey, unwrapCmdShim, type LaunchContext } from './clis.ts';
 import { READ_BYTES } from './ceoFiles.ts';
 import { CLAUDE_CEO_DENIED_TOOLS, codexAgentArgs, codexCeoArgs, OPENCODE_HELPER, opencodeCeoPermissions, opencodePermissions } from './cliRules.ts';
-import { sessionRules } from './officeRules.ts';
+import { sessionRules } from '#rules/officeRules.ts';
 import { LOCAL_PROVIDERS } from '../shared/models.ts';
 import { describeOfficeTool, describeTool, newScreenshots, screenshotFile, summariseResult } from './agentRunner.ts';
-import { cliChoice } from './restInput.ts';
-import { versionAtLeast } from './versions.ts';
+import { cliChoice } from '#core/restInput.ts';
+import { versionAtLeast } from '#core/versions.ts';
 
 const dir = path.join(os.tmpdir(), 'npm-global');
 

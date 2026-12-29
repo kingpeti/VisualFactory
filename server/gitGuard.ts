@@ -2,10 +2,10 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { BOX_BIN, sq } from './boxScripts.ts';
-import { HOME_DIR } from './config.ts';
-import { debugLog } from './log.ts';
-import type { RulesKind } from './officeRules.ts';
-import { versionAtLeast } from './versions.ts';
+import { HOME_DIR } from '#core/config.ts';
+import { debugLog } from '#core/log.ts';
+import type { RulesKind } from '#rules/officeRules.ts';
+import { versionAtLeast } from '#core/versions.ts';
 
 // The git guard (#18): what git itself refuses in an agent's session, whatever CLI runs it. It lives in the session's
 // environment only: a pre-push hook from git's config variables (GIT_CONFIG_COUNT, git 2.54 or later), and no GitHub

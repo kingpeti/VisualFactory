@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { IssueInfo, PullInfo } from '../shared/types.ts';
 import type { SessionOptions } from './agentRunner.ts';
 import { ceoJobPrompt, ceoSystemPrompt, type CeoJob } from './ceo.ts';
-import { CEO_DIR } from './config.ts';
+import { CEO_DIR } from '#core/config.ts';
 import { createDemoBackend } from './demo.ts';
 import type { PrDetails } from './github.ts';
 import { Swarm } from './swarm.ts';

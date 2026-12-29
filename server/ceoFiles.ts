@@ -1,7 +1,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import { debugLog } from './log.ts';
-import { contains } from './officeRules.ts';
+import { debugLog } from '#core/log.ts';
+import { contains } from '#rules/officeRules.ts';
 
 // The CEO's own way to read files (list_directory and read_file), for a coding agent that reads only through a shell
 // (Codex), which the CEO doesn't have, or whose own reading can't be kept to the clones and is denied (OpenCode). Only

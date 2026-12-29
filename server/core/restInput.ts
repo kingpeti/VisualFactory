@@ -1,9 +1,9 @@
 // REST request input (D-004): parse() and the zod schemas for the routes' bodies and queries.
 // Server-only: zod in shared/ would ship to every browser, phones included.
 import { z } from 'zod';
-import { MAX_HOLD_PATH_LENGTH, MAX_HOLD_PATHS } from '../shared/holds.ts';
-import { MESSAGE_MAX } from '../shared/message.ts';
-import type { AgentCli, AgentLook, DoctorFix, EffortLevel } from '../shared/types.ts';
+import { MAX_HOLD_PATH_LENGTH, MAX_HOLD_PATHS } from '#shared/holds.ts';
+import { MESSAGE_MAX } from '#shared/message.ts';
+import type { AgentCli, AgentLook, DoctorFix, EffortLevel } from '#shared/types.ts';
 import { HttpError } from './httpError.ts';
 import { debugLog } from './log.ts';
 

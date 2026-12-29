@@ -2,7 +2,7 @@
 // tests (PRs 11, 15 and 18). Replay them with defaultBranch 'main' and SAMPLE_OFFICE.
 import type { OfficeAddress } from './officeAddress.ts';
 import type { RuleId, RulesKind } from './officeRules.ts';
-import { boundaryTrust } from './requestBoundary.ts';
+import { boundaryTrust } from '#core/requestBoundary.ts';
 
 /** The office the lines are judged for: `npm run dev` on its usual ports. */
 export const SAMPLE_OFFICE: OfficeAddress = { ports: [4317, 5317], trust: boundaryTrust({ bindHost: '127.0.0.1', hostname: 'desk-pc', officeUrl: '', extraOrigins: [] }), ips: () => [] };

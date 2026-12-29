@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { REQUEST_CHANGES_NOTE_MAX } from '../shared/message.ts';
-import { HttpError } from './httpError.ts';
+import { HttpError } from '#core/httpError.ts';
 import { MAX_SEND_BACK_NOTE, parseSendBackNote, requestChangesBody, sendBackPatch, type SendBackRecord } from './sendBack.ts';
 
 const open = { state: 'OPEN', mergeable: 'MERGEABLE', mergeState: 'CLEAN' } as const;

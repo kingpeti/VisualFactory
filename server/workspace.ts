@@ -1,8 +1,8 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { HOME_DIR, WORKSPACE_ROOT } from './config.ts';
-import { type CommandError, gh, git, run } from './exec.ts';
-import { debugLog } from './log.ts';
+import { HOME_DIR, WORKSPACE_ROOT } from '#core/config.ts';
+import { type CommandError, gh, git, run } from '#core/exec.ts';
+import { debugLog } from '#core/log.ts';
 
 // Layout on disk:
 //   <your projects folder>/<repo>                    the floor's main checkout: your own folder, only fetched and fast-forwarded (syncMain)

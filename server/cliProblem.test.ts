@@ -8,7 +8,7 @@ import type { BoxApi } from './box.ts';
 import { detachBoxClis, startBoxSignIn } from './cliRunner.ts';
 import { startCliSession } from './cliSession.ts';
 import { checkOpenCodeVersion, cliProblem, commandFor, detectClis, openCodeVersionProblem } from './clis.ts';
-import { HOME_DIR, STATE_FILE } from './config.ts';
+import { HOME_DIR, STATE_FILE } from '#core/config.ts';
 import { createDemoBackend } from './demo.ts';
 import { Swarm } from './swarm.ts';
 import { AgentTerminal } from './terminal.ts';

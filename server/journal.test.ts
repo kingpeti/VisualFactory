@@ -4,7 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { isFrame, journalFrame, KEYFRAME_MS, type JournalAgent } from '../shared/journal.ts';
 import type { AgentView, PullInfo, RepoView, ServerEvent } from '../shared/types.ts';
-import { HttpError } from './httpError.ts';
+import { HttpError } from '#core/httpError.ts';
 import { envSecrets, Journal, parseRange } from './journal.ts';
 
 const MIN = 60_000;

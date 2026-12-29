@@ -5,13 +5,13 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { z } from 'zod';
 import { killTree } from './deps.ts';
-import { run } from './exec.ts';
+import { run } from '#core/exec.ts';
 import { ceoCliOf, localModel, openCodeModel, type LocalProvider } from '../shared/models.ts';
 import type { AgentCli, AgentRole, CliView, EffortLevel } from '../shared/types.ts';
 import type { BoxVersions } from './boxScripts.ts';
 import { CLAUDE_CEO_DENIED_TOOLS, claudeAddDirs, codexAgentArgs, codexCeoArgs, OPENCODE_HELPER, OPENCODE_OFFICE, opencodeCeoPermissions, opencodePermissions } from './cliRules.ts';
-import { GUARDED_COMMAND_SOURCE, type OfficeRules } from './officeRules.ts';
-import { parseVersion, versionAtLeast } from './versions.ts';
+import { GUARDED_COMMAND_SOURCE, type OfficeRules } from '#rules/officeRules.ts';
+import { parseVersion, versionAtLeast } from '#core/versions.ts';
 
 // The coding-agent CLIs an agent can run in its terminal, how to find them on this machine, and how to start one on
 // a task. Claude Code and Codex ask the office about every tool call through their hooks (a cloud agent's Codex only
