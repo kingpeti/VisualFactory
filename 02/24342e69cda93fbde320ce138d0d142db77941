@@ -1,0 +1,131 @@
+server/world/weather.test.ts
+  s_2b04177b47c46a::t_8f598bf90425a2 1-126
+server/agentRunner.ts
+  s_2b04177b47c46a::t_8f598bf90425a2 7
+server/demo.test.ts
+  s_2b04177b47c46a::t_8f598bf90425a2 4,8
+server/swarm.ts
+  s_2b04177b47c46a::t_8f598bf90425a2 16,19-20,22-23,25-34,37,39,41-43,47,49,51-52,56-58,62
+server/history/journal.test.ts
+  s_2b04177b47c46a::t_8f598bf90425a2 1-288
+server/backend.ts
+  s_2b04177b47c46a::t_8f598bf90425a2 13-17,19-20
+server/lifecycle/officeUpdate.ts
+  s_2b04177b47c46a::t_8f598bf90425a2 1-2,4-137,140,142-149,151
+  s_2b04177b47c46a::t_89a0df7dd8f1ec 3,138-139,141,150
+server/lifecycle/stateFile.ts
+  s_2b04177b47c46a::t_8f598bf90425a2 1-178
+server/pipeline/issueAges.test.ts
+  s_2b04177b47c46a::t_8f598bf90425a2 1-52
+server/history/journalSample.ts
+  s_2b04177b47c46a::t_8f598bf90425a2 1-353
+server/messages/elevenlabs.ts
+  s_2b04177b47c46a::t_8f598bf90425a2 1-99
+server/messages/notify.ts
+  s_2b04177b47c46a::t_8f598bf90425a2 1-183
+server/pipeline/handOut.ts
+  s_2b04177b47c46a::t_8f598bf90425a2 1-69
+server/pipeline/sendBack.ts
+  s_2b04177b47c46a::t_8f598bf90425a2 1-75
+server/world/presence.test.ts
+  s_2b04177b47c46a::t_8f598bf90425a2 1-230
+server/savedState.test.ts
+  s_2b04177b47c46a::t_8f598bf90425a2 7
+server/messages/voice.test.ts
+  s_2b04177b47c46a::t_8f598bf90425a2 1-437
+server/pipeline/issueAges.ts
+  s_2b04177b47c46a::t_8f598bf90425a2 1-48
+server/stateRecovery.test.ts
+  s_2b04177b47c46a::t_8f598bf90425a2 11
+server/messages/notifier.ts
+  s_2b04177b47c46a::t_8f598bf90425a2 1-311
+server/messages/voice.ts
+  s_2b04177b47c46a::t_8f598bf90425a2 1-168,170-492
+  s_2b04177b47c46a::t_89a0df7dd8f1ec 169
+server/demo.ts
+  s_2b04177b47c46a::t_8f598bf90425a2 16-22
+server/pipeline/pacing.ts
+  s_2b04177b47c46a::t_8f598bf90425a2 1-93
+server/history/ledger.ts
+  s_2b04177b47c46a::t_8f598bf90425a2 1-490
+server/history/journalSample.test.ts
+  s_2b04177b47c46a::t_8f598bf90425a2 1-132
+server/history/ledger.test.ts
+  s_2b04177b47c46a::t_8f598bf90425a2 1-294
+server/messages/pwa.ts
+  s_2b04177b47c46a::t_89a0df7dd8f1ec 1-94
+server/ceoCli.test.ts
+  s_2b04177b47c46a::t_8f598bf90425a2 7
+server/mergeRetest.test.ts
+  s_2b04177b47c46a::t_8f598bf90425a2 4
+server/pipeline/qaOutcome.ts
+  s_2b04177b47c46a::t_8f598bf90425a2 1-64
+server/world/presence.ts
+  s_2b04177b47c46a::t_8f598bf90425a2 1-306
+server/messages/notifier.test.ts
+  s_2b04177b47c46a::t_8f598bf90425a2 1-101,103-206
+  s_2b04177b47c46a::t_89a0df7dd8f1ec 102
+server/world/demoVisitors.ts
+  s_2b04177b47c46a::t_8f598bf90425a2 1-171
+server/pipeline/sendBack.test.ts
+  s_2b04177b47c46a::t_8f598bf90425a2 1-132
+server/officeLoop.test.ts
+  s_2b04177b47c46a::t_8f598bf90425a2 13
+server/lifecycle/watchdog.ts
+  s_2b04177b47c46a::t_8f598bf90425a2 1-202
+server/lifecycle/upstreamDrift.test.ts
+  s_2b04177b47c46a::t_8f598bf90425a2 1-119
+server/pipeline/mergeGate.ts
+  s_2b04177b47c46a::t_8f598bf90425a2 1-105
+server/lifecycle/stateFile.test.ts
+  s_2b04177b47c46a::t_8f598bf90425a2 1-298
+server/pipeline/mergeGate.test.ts
+  s_2b04177b47c46a::t_8f598bf90425a2 1-291
+server/ceo.ts
+  s_2b04177b47c46a::t_8f598bf90425a2 10
+server/pipeline/triage.ts
+  s_2b04177b47c46a::t_8f598bf90425a2 1-77
+server/sessionStart.test.ts
+  s_2b04177b47c46a::t_8f598bf90425a2 7-8
+server/previews/previewGateway.ts
+  s_2b04177b47c46a::t_89a0df7dd8f1ec 96
+server/history/journal.ts
+  s_2b04177b47c46a::t_8f598bf90425a2 1-358
+server/index.ts
+  s_2b04177b47c46a::t_89a0df7dd8f1ec 384
+  s_2b04177b47c46a::t_8f598bf90425a2 16-18,65,67,71-72
+server/pipeline/issueClaims.ts
+  s_2b04177b47c46a::t_8f598bf90425a2 1-42
+server/modules.test.ts
+  s_2b04177b47c46a::t_89a0df7dd8f1ec 15-18,21
+server/pipeline/fixOutcome.ts
+  s_2b04177b47c46a::t_8f598bf90425a2 1-87
+server/world/weather.ts
+  s_2b04177b47c46a::t_8f598bf90425a2 1-210
+server/history/metrics.ts
+  s_2b04177b47c46a::t_8f598bf90425a2 1-241
+package.json
+  s_2b04177b47c46a::t_89a0df7dd8f1ec 30-33,36
+server/pipeline/qaShots.ts
+  s_2b04177b47c46a::t_8f598bf90425a2 1-55
+server/world/demoVisitors.test.ts
+  s_2b04177b47c46a::t_8f598bf90425a2 1-71
+server/lifecycle/upstreamDrift.ts
+  s_2b04177b47c46a::t_8f598bf90425a2 1-53
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0224342e69cda93fbde320ce138d0d142db77941",
+  "prompts": {},
+  "sessions": {
+    "s_2b04177b47c46a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "23326b94-69a1-40d9-887d-ac86b5b528d8",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Peter Szabó <peti@msoft.hu>"
+    }
+  }
+}
