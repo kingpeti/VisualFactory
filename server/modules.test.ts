@@ -14,9 +14,13 @@ const MODULES: Record<string, string[]> = {
 
 const SERVER = import.meta.dirname;
 
+/** What may stand between an import's keyword and its path: spaces and comments. */
+const GAP = String.raw`(?:\s|/\*(?:[^*]|\*(?!/))*\*/|//[^\n]*\n)*`;
+const IMPORT = new RegExp(String.raw`\b(?:from|import)${GAP}(?:\(${GAP})?(['"\`])(.+?)\1`, 'g');
+
 /** The files and folders that a source text imports: static, `export … from`, side-effect, dynamic and `import()` types. */
 function importsOf(source: string): string[] {
-  return [...source.matchAll(/\b(?:from|import)\s*\(?\s*['"]([^'"]+)['"]/g)].map((match) => match[1]);
+  return [...source.matchAll(IMPORT)].map((match) => match[2]);
 }
 
 /** Why `file` (its path in server/, with `/`) may not import `spec`, or null when it may. */
@@ -74,8 +78,12 @@ import {
 export * from './c.ts';
 import './d.ts';
 const e = await import('./e.ts');
-type F = import('./f.ts').F;`;
-    expect(importsOf(source)).toEqual(['node:fs', './a.ts', '#core/b.ts', './c.ts', './d.ts', './e.ts', './f.ts']);
+type F = import('./f.ts').F;
+import /* why */ './g.ts';
+import { h } from // why
+  './h.ts';
+const i = await import(\`./i.ts\`);`;
+    expect(importsOf(source)).toEqual(['node:fs', './a.ts', '#core/b.ts', './c.ts', './d.ts', './e.ts', './f.ts', './g.ts', './h.ts', './i.ts']);
   });
 
   it.each(['./officeRules.ts', '#core/exec.ts', '#shared/types.ts', 'node:fs', 'zod', '@anthropic-ai/claude-agent-sdk'])('lets rules import %s', (spec) => {

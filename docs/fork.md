@@ -84,10 +84,11 @@ To take upstream's new work:
 4. `npm run typecheck`, `npm test` and `npm run build` must pass.
 5. Open a PR to `main` that lists the upstream commits taken and every conflict resolved by hand.
 
-The fork's server files are moving into modules (D-006); upstream's stay directly in `server/`. Merge and cherry-pick with
-`-X find-renames=20`, so that git finds a moved file which the fork has also changed a lot (`clis.ts`, `cliRunner.ts`).
-Without it, git says `modify/delete` and leaves upstream's version in `server/`. Where import lines conflict, keep the
-fork's names (`#core/exec.ts`). A file that is new upstream goes into its module once that has been moved: the plan
+The fork's server files are moving into modules (D-006); upstream's stay directly in `server/`. Merge and cherry-pick
+with `-X find-renames=20`, so that git also finds a moved file which the fork has changed a lot: `clis.ts`,
+`cliRunner.ts`, `boxMachines.ts` and `qaPrompt.ts` need it once they have moved. Without it, git says `modify/delete`
+and leaves upstream's version in `server/`. Where import lines conflict, keep the fork's names (`#core/exec.ts`). A
+file that is new upstream goes into its module once that has been moved: the plan
 (`.ai-factory/plans/feature-visual-server-modules.md`) says which, `server/modules.test.ts` what it may import.
 
 Fork-only behavior goes into new files with narrow hooks into the files above, so upstream merges stay small.
