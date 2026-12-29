@@ -101,8 +101,8 @@ describe('the server modules', () => {
   });
 
   it('hold every server file but the entry and this test', () => {
-    const code = fs.readdirSync(SERVER).filter((name) => /\.[cm]?[jt]s$/.test(name)); // not a .DS_Store
-    expect(code.sort()).toEqual(['index.ts', 'modules.test.ts']);
+    const files = fs.readdirSync(SERVER, { withFileTypes: true }).filter((entry) => !entry.isDirectory() && entry.name !== '.DS_Store'); // macOS's own
+    expect(files.map((file) => file.name).sort()).toEqual(['index.ts', 'modules.test.ts']);
   });
 
   it('have their names in package.json', () => {

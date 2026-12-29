@@ -119,8 +119,9 @@ Still open: ADR-006 (workflow storage) and ADR-008 (approval identity in local m
 
 - **New Features:** New feature areas follow the module layout above (pure core + port + adapters + demo fake +
   tests next to code) where practical.
-- **Existing Code:** Every server file is in a module (D-006); a new one goes into the module it belongs to. `swarm.ts`
-  is documented as-is: prefer extracting pure helpers, but do not restructure unrelated code.
+- **Existing Code:** Every server file but `index.ts` and `modules.test.ts` is in a module (D-006); a new one goes into
+  the module it belongs to. `swarm.ts` is documented as-is: prefer extracting pure helpers, but do not restructure
+  unrelated code.
 - **Interoperability:** New code reaches `Swarm` through `WorkflowBridge` and public methods; it does not refactor
   `Swarm` for structural alignment.
 
