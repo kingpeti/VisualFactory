@@ -48,13 +48,13 @@ docs/           # agents, cloud, fork, how-it-works, pocket, voice
 | File | Purpose |
 |------|---------|
 | `server/index.ts` | Server entry: real or demo backend, REST under `/api`, `/ws` and `/ws/term` websockets, serves `dist/` |
-| `server/core/`, `server/rules/`, `server/repos/`, `server/terminal/`, `server/world/`, `server/pipeline/`, `server/messages/`, `server/history/`, `server/cloud/`, `server/previews/`, `server/lifecycle/` | Modules: configuration, commands, log, REST input; the office rules and git guard; GitHub, clones and machines; terminals and their keeper; visitors and the weather; the build, QA and merge rules; notifications and voice; the journal, ledger and metrics; cloud agents; previews; the office's start, lock and update. `server/modules.test.ts` lists what each may import |
+| `server/core/`, `server/rules/`, `server/repos/`, `server/terminal/`, `server/world/`, `server/pipeline/`, `server/messages/`, `server/history/`, `server/cloud/`, `server/previews/`, `server/lifecycle/`, `server/agents/` | Modules: configuration, commands, log, REST input; the office rules and git guard; GitHub, clones and machines; terminals and their keeper; visitors and the weather; the build, QA and merge rules; notifications and voice; the journal, ledger and metrics; cloud agents; previews; the office's start, lock and update; agents' sessions, their CLIs and prompts, and the CEO's tools. `server/modules.test.ts` lists what each may import |
 | `server/swarm.ts` | Orchestrator: floors, agents, scheduling, build -> QA -> fix -> merge loop, CEO jobs, persistence |
 | `server/backend.ts` | `Backend` interface (GitHub, git, disk, sessions) and the real implementation |
 | `server/demo.ts` | Demo backend: fakes for every `Backend` method |
-| `server/cliRunner.ts` | Terminal runtime: an agent as the real CLI in a node-pty |
-| `server/cliSession.ts`, `server/cliStart.ts`, `server/cliShots.ts` | The office's session in that CLI, the start of a new one, and its screenshots |
-| `server/ceo.ts` | CEO office MCP tools, system and job prompts |
+| `server/agents/cliRunner.ts` | Terminal runtime: an agent as the real CLI in a node-pty |
+| `server/agents/cliSession.ts`, `server/agents/cliStart.ts`, `server/agents/cliShots.ts` | The office's session in that CLI, the start of a new one, and its screenshots |
+| `server/agents/ceo.ts` | CEO office MCP tools, system and job prompts |
 | `shared/types.ts` | REST/websocket contract (`WorldSnapshot`, `ServerEvent`, views, settings) |
 | `client/src/store.ts` | zustand store; `apply(ServerEvent)` folds server events into UI state |
 | `client/src/App.tsx` | Loads the 3D office or pocket mode lazily |

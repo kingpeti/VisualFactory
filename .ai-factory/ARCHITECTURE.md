@@ -36,6 +36,7 @@ server/                         # one folder per module, imports with .ts extens
   cloud/                        # cloud agents: the account, their Boxes, and the CLI in a Box
   previews/                     # floors' previews, the PR theatre, and previews through the office's address
   lifecycle/                    # the office's own start and end: lock, state file, recovery, watchdog, self-update
+  agents/                       # agents' sessions: the coding CLIs, the Agent SDK, their prompts, and the CEO's tools
   index.ts                      # composition root: picks real/demo Backend, REST routes, websockets
   swarm.ts                      # Swarm orchestrator (legacy issue -> build -> QA -> fix -> merge loop)
   backend.ts                    # Backend port + realBackend adapter (gh, git, disk, sessions)

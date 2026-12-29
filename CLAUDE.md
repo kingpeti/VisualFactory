@@ -80,15 +80,15 @@ Its files are moving into modules, one folder each (D-006, `.ai-factory/plans/fe
   `outbox.ts`).
 - `outbox.ts`: what goes out on `/ws`: agents' and floors' changes batched on a 250 ms tick as patches of what
   changed, terminal lines only to the tabs that show them (`shared/watch.ts`), catch-ups when a tab's watch changes.
-- `agentRunner.ts`: one Agent SDK session; options, env stripping, Playwright MCP, and turning the SDK stream into
+- `agents/agentRunner.ts`: one Agent SDK session; options, env stripping, Playwright MCP, and turning the SDK stream into
   terminal lines.
-- `cliRunner.ts`: the terminal runtime (the default): one agent as the real CLI in a node-pty, same session contract
+- `agents/cliRunner.ts`: the terminal runtime (the default): one agent as the real CLI in a node-pty, same session contract
   as `agentRunner.ts`. Claude Code reports through HTTP hooks (`POST /api/hooks/:token`; PreToolUse and
   PreSkillShellCommand are answered by the office rules); Codex reports turn endings (notify) and its steps (`-c hooks.*`, whose PreToolUse is answered too;
   `codexHookTrust` in `clis.ts` trusts just the office's own; a cloud agent's only report, once the manager trusts them); OpenCode the prompts it takes and how a turn ended, and asks about every tool call (the plugin in `clis.ts`, `openCodePluginFiles`; without it OpenCode may do nothing, since the office's agent comes with it). Codex/OpenCode screenshots are collected from the session's Playwright output folder. Esc in a
   terminal ends the session as `interrupted`. The CEO's office tools are served over MCP
   (`/api/mcp/:token`; Claude Code finds it in its `mcp.json`, Codex in `-c mcp_servers.office`, OpenCode in its config's `mcp.servers.cubefarm`).
-- `cliSession.ts` / `cliStart.ts` / `cliShots.ts`: the session in such a CLI, split from upstream's `startCliSession` (docs/fork.md):
+- `agents/`: `cliSession.ts` / `cliStart.ts` / `cliShots.ts`: the session in such a CLI, split from upstream's `startCliSession` (docs/fork.md):
   `CliSession` has its state, a method for each hook event, and how turns and the session end; `CliStart` starts a new
   CLI (command, files, environment, per CLI and in a Box) and `BootWatch` answers and reports what it asks meanwhile;
   `SessionShots` passes on its screenshots.
@@ -97,14 +97,14 @@ Its files are moving into modules, one folder each (D-006, `.ai-factory/plans/fe
   `ptyClient.ts` is the office's side (start/connect, spawn, adopt after a restart, local fallback); `ptyProtocol.ts`
   their JSON-lines messages. The launcher's `office:shutdown` says `restart: false` when quitting: CLIs stop then.
   An agent's CLI stays at its prompt after building or fixing (`keepAlive`): follow-ups and prompts typed there reuse it.
-- `clis.ts`: the CLIs (Claude Code from the SDK's bundled binary, Codex, OpenCode): detection, Windows `.cmd` shim
+- `agents/clis.ts`: the CLIs (Claude Code from the SDK's bundled binary, Codex, OpenCode): detection, Windows `.cmd` shim
   unwrapping, OpenCode's version floor, each one's command line, and the helper scripts they call back with.
 - `terminal/terminal.ts`: `AgentTerminal`, a headless xterm mirror per agent (replay for late viewers, saved to disk), its
   `/ws/term` viewers, and keystrokes/resizes to the running CLI.
-- `ceo.ts`: the CEO's office MCP tools (`createOfficeTools`, zod-validated: `scale_team`, `configure_agent`, issues,
+- `agents/ceo.ts`: the CEO's office MCP tools (`createOfficeTools`, zod-validated: `scale_team`, `configure_agent`, issues,
   triage, `list_directory`, `read_file`, `save_notes`), `scalePlan` (team-size arithmetic), `ceoSystemPrompt` (by coding
   agent), `ceoJobPrompt`.
-- `ceoFiles.ts`: `officeReader(roots)`: what `list_directory` and `read_file` show, only inside the floors' clones and the
+- `agents/ceoFiles.ts`: `officeReader(roots)`: what `list_directory` and `read_file` show, only inside the floors' clones and the
   CEO's folder (`<SWARM_HOME>/ceo`, the demo's `demo-ceo`), links resolved.
 - `backend.ts`: the `Backend` interface (everything touching GitHub, git, disk and sessions) and `realBackend`.
 - `repos/machines.ts`: agents' machines, `MachineProvider`: each agent's own clone, worktree and temp folder (the local
@@ -121,7 +121,7 @@ Its files are moving into modules, one folder each (D-006, `.ai-factory/plans/fe
   session's `events.jsonl`); `boxCli.ts` `BoxPty` (the CLI under tmux, its events read from a byte offset, reattached
   after drops and restarts). Credentials only ever travel as one Box command's environment. Without a key for its CLI,
   a cloud agent's CLI uses its own login in the Box: `Swarm`'s sign-in checks it before each task (`needsSignIn`
-  holds the task) and runs the CLI's own login in their terminal (`cliRunner.ts` `startBoxSignIn`); the office never
+  holds the task) and runs the CLI's own login in their terminal (`agents/cliRunner.ts` `startBoxSignIn`); the office never
   reads that login.
 - `demo.ts`: `createDemoBackend()`: fake GitHub, fake sessions (drawn into the agent's terminal in the terminal runtime), fake previews and machines for `--demo`;
   `--floors N --agents N` (or `SWARM_DEMO_FLOORS` / `SWARM_DEMO_AGENTS`) makes it a big company for scale tests.
@@ -146,11 +146,11 @@ Its files are moving into modules, one folder each (D-006, `.ai-factory/plans/fe
 - `rules/officeRules.ts`: the office rules (#17), pure: `checkToolCalls(rules, calls)` judges `ToolCall`s for a kind
   (builder, tester, read-only, ceo); `sessionRules` makes builder, tester or CEO rules (no session is read-only yet);
   `officeRules.samples.ts` holds lines with their verdicts.
-- `cliRules.ts`: the office rules for Claude Code (both runtimes), Codex and OpenCode: their tool calls as `ToolCall`s, the
+- `rules/cliRules.ts`: the office rules for Claude Code (both runtimes), Codex and OpenCode: their tool calls as `ToolCall`s, the
   hooks' answers (`toolGuard`), Claude Code's static `permissions.deny` backstop, Codex's flags (`codexAgentArgs`), the
   tools OpenCode goes without (`opencodePermissions`), `sessionRulesOf(opts)`; and what keeps the CEO read-only (`CLAUDE_CEO_DENIED_TOOLS`, `codexCeoArgs`,
   `opencodeCeoPermissions`) and what each CLI calls the office's tools (`officeToolName`). Codex's hook program is
-  `codexHookSource` in `clis.ts`.
+  `codexHookSource` in `agents/clis.ts`.
 - `rules/shellCommands.ts`: `splitCommands(text, shell)`: a bash, PowerShell or cmd line as the commands it runs (null when
   it can't be read safely), for officeRules.ts.
 - `rules/officeAddress.ts`: the office's own address in a text, in code and in a shell line's commands (#119): agents don't
@@ -272,7 +272,7 @@ Client (`client/`, Vite root; React 19, R3F, drei, zustand):
 ## Tests
 
 - Vitest, `*.test.ts` next to the code, anywhere under `client/`, `server/`, `shared/` or `scripts/`
-  (e.g. `shared/issues.test.ts`, `client/src/world/layout.test.ts`, `server/ceo.test.ts`). Config: `vitest.config.ts`.
+  (e.g. `shared/issues.test.ts`, `client/src/world/layout.test.ts`, `server/agents/ceo.test.ts`). Config: `vitest.config.ts`.
 - Test pure functions directly; extract logic into pure helpers rather than mocking. No network, no `gh`, no Claude
   sessions, no real `~/.cubefarm`: `npm test` already points `SWARM_HOME` at a temp folder of each test file's own
   (`vitest.setup.ts`) and `SWARM_PORT` at 0.

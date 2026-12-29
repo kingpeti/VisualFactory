@@ -82,10 +82,10 @@ on the import graph.
 - [x] Count the changed files before opening it: this is the biggest one, 85 files before the docs, 99 with them
 
 ### PR 4 (#152): agents
-- [ ] Cut: `cliRules.ts` names the session fields it reads instead of importing `SessionOptions`, and `LogEntry` goes to
+- [x] Cut: `cliRules.ts` names the session fields it reads instead of importing `SessionOptions`, and `LogEntry` goes to
       `shared/types.ts`, next to `LogKind`; then cliRules moves to `rules`
-- [ ] Move them, with `browser-init.js` and its path in `scripts/build-server.mjs`
-- [ ] Both rule scripts pass on the real CLIs (stand-in model)
+- [x] Move them, with `browser-init.js` and its path in `scripts/build-server.mjs`
+- [x] Both rule scripts pass on the real CLIs (stand-in model)
 
 ### PR 5 (#153): backend and office
 - [ ] Move them; `swarm.ts` takes `APP_ROOT`; whole-office tests go to `office`
