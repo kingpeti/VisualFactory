@@ -102,9 +102,9 @@ describe('notification secrets', () => {
     const root = path.resolve(import.meta.dirname, '..', '..', 'client');
     const files = (fs.readdirSync(root, { recursive: true }) as string[]).filter((f) => /\.(tsx?|js|html|json|webmanifest)$/.test(f));
     expect(files.length).toBeGreaterThan(20);
-    for (const f of files) {
-      const text = fs.readFileSync(path.join(root, f), 'utf8');
-      expect(text, f).not.toMatch(/secrets\.json|push\.json|from '(\.\.\/)+server\//);
+    for (const file of files) {
+      const text = fs.readFileSync(path.join(root, file), 'utf8');
+      expect(text, file).not.toMatch(/secrets\.json|push\.json|from '((\.\.\/)+server\/|#(?!shared\/))/);
     }
   });
 });
