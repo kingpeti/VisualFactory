@@ -43,19 +43,18 @@ function refusal(file: string, spec: string): string | null {
   return !used || used === 'shared' || MODULES[module]?.includes(used) ? null : `${file}: ${module} may not use '${spec}'`;
 }
 
-/**
- * The quoted paths in a browser file: relative, from client/ (`/src/main.tsx`) and by name (`#shared/types.ts`). All of
- * them, since not only imports take code into the browser: Vite also follows script tags, workers and globs.
- */
+/** A quoted path: relative, from client/ (`/src/main.tsx`) or by name (`#shared/types.ts`). */
+const QUOTED_PATH = new RegExp(String.raw`(['"\`])(?=((?:\.{0,2}|#(?:shared|${Object.keys(MODULES).join('|')}))/.*?)\1)`, 'g');
+
+/** A browser file's quoted paths, not only its imports: Vite takes in script tags, workers and globs too. */
 function pathsIn(source: string): string[] {
-  return [...source.matchAll(/(['"`])((?:\.{0,2}|#[\w-]+)\/[^'"`\s]*)\1/g)].map((match) => match[2]);
+  return [...source.matchAll(QUOTED_PATH)].map((match) => match[2]);
 }
 
-/** Whether `spec`, a quoted path in `file` (its own path in the repo, with `/`), leads to server code. */
-function reachesServer(file: string, spec: string): boolean {
+/** Whether `spec`, a path in `file` (its own path in the repo, with `/`), stays in client/ and shared/, the browser's code. */
+function staysInBrowser(file: string, spec: string): boolean {
   const base = spec.startsWith('.') ? path.posix.dirname(file) : spec.startsWith('/') ? 'client' : '';
-  const named = spec.replace(/^#([^/]+)/, (name, folder: string) => (folder === 'shared' ? folder : MODULES[folder] ? `server/${folder}` : name));
-  return /^server(\/|$)/.test(path.posix.join(base, named));
+  return /^(client|shared)(\/|$)/.test(path.posix.join(base, spec.replace(/^#(?=shared\/)/, '')));
 }
 
 /** The files the browser gets, client/ and the shared/ code it uses, as paths in the repo with `/`. */
@@ -90,7 +89,7 @@ describe('the server modules', () => {
     const paths = browserFiles().flatMap((file) => pathsIn(fs.readFileSync(path.join(SERVER, '..', file), 'utf8')).map((spec) => ({ file, spec })));
     expect(paths).toContainEqual({ file: 'client/src/store.ts', spec: '../../shared/types' });
     expect(paths).toContainEqual({ file: 'client/index.html', spec: '/src/main.tsx' });
-    expect(paths.filter(({ file, spec }) => reachesServer(file, spec))).toEqual([]);
+    expect(paths.filter(({ file, spec }) => !staysInBrowser(file, spec))).toEqual([]);
   });
 
   it('are the folders in server/', () => {
@@ -151,25 +150,27 @@ import "../b.ts";
 const c = await import(/* why */ \`#core/c.ts\`);
 const d = new Worker(new URL('../../server/d.ts', import.meta.url));
 const e = import.meta.glob('../../server/*.ts');
+import '../../server/f.mjs#my "office"';
 <script type="module" src="/src/main.tsx"></script>
-const color = '#ffcc00', text = 'and/or', url = 'https://example.com/a';`;
-    expect(pathsIn(source)).toEqual(['./a.ts', '../b.ts', '#core/c.ts', '../../server/d.ts', '../../server/*.ts', '/src/main.tsx']);
+const color = '#ffcc00', hash = '#dev/2/', text = 'and/or', url = 'https://example.com/a';`;
+    expect(pathsIn(source)).toEqual(['./a.ts', '../b.ts', '#core/c.ts', '../../server/d.ts', '../../server/*.ts', '../../server/f.mjs#my "office"', '/src/main.tsx']);
+    expect(pathsIn('<a href="b"/><img src="../../server/g.ts"/>')).toContain('../../server/g.ts');
+  });
+
+  it.each(['./serverDown', '../../shared/types', '/src/main.tsx', '/src/server/a.ts', '#shared/types.ts'])('lets the browser code name %s', (spec) => {
+    expect(staysInBrowser('client/src/store.ts', spec)).toBe(true);
   });
 
   it.each([
-    ['../../server', true],
-    ['../../server/swarm.ts', true],
-    ['../../server/messages/notifier', true],
-    ['#messages/notifier.ts', true],
-    ['#shared/../server/swarm.ts', true],
-    ['/../server/swarm.ts', true],
-    ['/src/server/a.ts', false],
-    ['#shared/types.ts', false],
-    ['#dev/2/', false],
-    ['../../shared/types', false],
-    ['../../serverless/a.ts', false],
-    ['./serverDown', false],
-  ])('knows whether the browser gets server code with %s: %s', (spec, server) => {
-    expect(reachesServer('client/src/store.ts', spec)).toBe(server);
+    '../../server',
+    '../../server/messages/notifier',
+    '../../**/notifier.ts',
+    '../../{server,shared}/*.ts',
+    '../../sharedSecrets/a.ts',
+    '/../server/swarm.ts',
+    '#messages/notifier.ts',
+    '#shared/../server/swarm.ts',
+  ])('refuses %s in the browser code', (spec) => {
+    expect(staysInBrowser('client/src/store.ts', spec)).toBe(false);
   });
 });
