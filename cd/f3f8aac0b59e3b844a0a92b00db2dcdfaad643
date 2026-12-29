@@ -1,0 +1,36 @@
+.ai-factory/plans/feature-visual-server-modules.md
+  s_2b04177b47c46a::t_7f6c17998b7dca 1-114
+CLAUDE.md
+  s_2b04177b47c46a::t_5bd388e9e1bb50 72-74,76,115,132,137,142-143,145,153,155,157,170,238-239,250,254
+docs/fork.md
+  s_2b04177b47c46a::t_5bd388e9e1bb50 56-58,87-89
+  s_2b04177b47c46a::t_d5d994ddba007c 90
+.ai-factory/ARCHITECTURE.md
+  s_2b04177b47c46a::t_5e148d54a592e4 6,12-13,26-29,57-60,95,102,104-105,114-115,132,154
+docs/how-it-works.md
+  s_2b04177b47c46a::t_5bd388e9e1bb50 90,93,111
+.ai-factory/rules/base.md
+  s_2b04177b47c46a::t_5e148d54a592e4 16-17,29-30
+AGENTS.md
+  s_2b04177b47c46a::t_5bd388e9e1bb50 51
+.ai-factory/DESCRIPTION.md
+  s_2b04177b47c46a::t_5e148d54a592e4 34
+.ai-factory/plans/feature-visual-linked-repositories.md
+  s_2b04177b47c46a::t_137ad6decab965 31-32
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "cdf3f8aac0b59e3b844a0a92b00db2dcdfaad643",
+  "prompts": {},
+  "sessions": {
+    "s_2b04177b47c46a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "23326b94-69a1-40d9-887d-ac86b5b528d8",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Peter Szabó <peti@msoft.hu>"
+    }
+  }
+}
