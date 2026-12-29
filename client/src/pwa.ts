@@ -1,4 +1,4 @@
-// The installable app (docs/pocket.md): the service worker the office serves at /sw.js (server/pwa.ts), and Web Push
+// The installable app (docs/pocket.md): the service worker the office serves at /sw.js (server/messages/pwa.ts), and Web Push
 // for this device. Push needs a secure context: HTTPS, or localhost on the office's own PC.
 import { api } from './api';
 

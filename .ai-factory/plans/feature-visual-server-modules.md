@@ -78,8 +78,8 @@ on the import graph.
 - [x] Check that a CLI kept by the terminal keeper survives an office restart
 
 ### PR 3 (#151): pipeline, messages, history, world and lifecycle
-- [ ] Move them; `officeUpdate.ts` takes `APP_ROOT`
-- [ ] Count the changed files before opening it: this is the biggest one, 82 files before the docs
+- [x] Move them; `officeUpdate.ts` takes `APP_ROOT`
+- [x] Count the changed files before opening it: this is the biggest one, 85 files before the docs, 99 with them
 
 ### PR 4 (#152): agents
 - [ ] Cut: `cliRules.ts` names the session fields it reads instead of importing `SessionOptions`, and `LogEntry` goes to

@@ -1,4 +1,4 @@
-// Careers (#226): an agent's record as the ledger (server/ledger.ts) keeps it, and what the office reads from it: pass
+// Careers (#226): an agent's record as the ledger (server/history/ledger.ts) keeps it, and what the office reads from it: pass
 // rates, a rank, a "known for" line, the MVP of the week and the things that pile up on their desk. Pure.
 
 /** One agent's career, kept compactly on their record. */

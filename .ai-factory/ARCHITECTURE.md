@@ -29,14 +29,18 @@ server/                         # one folder per module, imports with .ts extens
   rules/                        # what agents may do: tool calls, shell lines, the office's own address, the git guard
   repos/                        # GitHub through gh, clones and worktrees, local machines, installing dependencies
   terminal/                     # agents' terminals, and the keeper that holds their CLIs over an office restart
+  world/                        # who else is in the office (visitors, their poses and pings), the weather
+  pipeline/                     # the rules of build -> QA -> fix -> merge: whose turn, QA prompts and outcomes, retries, merge gates
+  messages/                     # what leaves the office: notifications, Web Push, the phone app's worker, voice
+  history/                      # what happened: the time-lapse journal, the ledger of work done, metrics
   cloud/                        # cloud agents: the account, their Boxes, and the CLI in a Box
   previews/                     # floors' previews, the PR theatre, and previews through the office's address
+  lifecycle/                    # the office's own start and end: lock, state file, recovery, watchdog, self-update
   index.ts                      # composition root: picks real/demo Backend, REST routes, websockets
   swarm.ts                      # Swarm orchestrator (legacy issue -> build -> QA -> fix -> merge loop)
   backend.ts                    # Backend port + realBackend adapter (gh, git, disk, sessions)
   demo.ts                       # demo Backend + fake sessions (must cover every Backend method)
   outbox.ts                     # websocket fan-out (patches, terminal lines per watch)
-  mergeGate.ts, reconcile.ts, qaOrphans.ts, ...   # focused helpers, mostly pure + tested
   workflows/                    # NEW module (RFC): workflow domain layer
     engine.ts                   # pure: definition + persisted state -> next stage commands
     definition.ts               # pure: parse/validate/canonicalize/hash workflow definitions
@@ -104,7 +108,7 @@ Owner decisions of 2026-11-14 (D-006 and D-007: 2026-12-29). They override upstr
 | D-001 | OpenCode: support only the latest OpenCode (2.x) | OpenCode 1.x code paths (plugin format, `--model`, the #311 local-model config, CEO on OpenCode) are migrated, not kept side by side; upstream sync in `clis.ts` / `cliRunner.ts` costs more |
 | D-002 | UI: a 2D dashboard in addition to the 3D office | supermini/AI-2DFarm's dashboard is the base; both views stay, the 3D office is not removed |
 | D-003 | Hosting: local single-user first; team/hosted mode (auth, RBAC, remote workers) only after the current feature list is built | Approvals in local mode are attested by the local manager; hosted concerns stay out of the MVP |
-| D-004 | REST validation: zod schemas at the route | Every JSON-body route parses its body with zod through `server/core/restInput.ts` (the send-back and request-changes notes through `server/sendBack.ts`); agent callbacks (`/api/hooks`, `/api/mcp`) and the raw `/api/voice/transcribe` are exempt |
+| D-004 | REST validation: zod schemas at the route | Every JSON-body route parses its body with zod through `server/core/restInput.ts` (the send-back and request-changes notes through `server/pipeline/sendBack.ts`); agent callbacks (`/api/hooks`, `/api/mcp`) and the raw `/api/voice/transcribe` are exempt |
 | D-005 | Enforcement: hooks, per-CLI permission rules and sandboxes are wanted | Office rules (read-only reviewers, no pushes to the default branch, no merging by agents) get enforced per CLI where supported, not only prompted |
 | D-006 | Server files live in modules, one folder each, without a framework | Fourteen modules, moved in five PRs (`.ai-factory/plans/feature-visual-server-modules.md`); `server/modules.test.ts` refuses other imports. NestJS was considered: it checks only injected providers and would need every route rewritten; it can still go on top later. Upstream changes to moved files are carried over as docs/fork.md says |
 | D-007 | The server can run on Bun, after the modules | Node stays the default and the fallback until an office has run on Bun with real agents; the scripts that agents' CLIs and git call stay on Node, because a repository's `bunfig.toml` can run code before them on Bun; npm and Vitest stay |

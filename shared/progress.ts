@@ -1,6 +1,6 @@
 // Office progression (#210): what both sides need to agree on. The decoration catalogue and its prices, the
 // decoration slots every office floor has (layout.ts places them), the achievements, and the views the server's
-// ledger (server/ledger.ts) sends to the browser.
+// ledger (server/history/ledger.ts) sends to the browser.
 
 /** Where a decoration goes: on a wall, a small spot on the floor, a big spot on the floor, or flat under foot. */
 export type DecorKind = 'wall' | 'floor' | 'big' | 'rug';
