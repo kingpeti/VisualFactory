@@ -45,7 +45,7 @@ function refusal(file: string, spec: string): string | null {
 
 /** Whether `file` (its path in the repo, with `/`) gets server code with `spec`: by a relative path or a module's name. */
 function reachesServer(file: string, spec: string): boolean {
-  if (spec.startsWith('.')) return path.posix.join(path.posix.dirname(file), spec).startsWith('server/');
+  if (spec.startsWith('.')) return /^server(\/|$)/.test(path.posix.join(path.posix.dirname(file), spec));
   return spec.startsWith('#') && !spec.startsWith('#shared/');
 }
 
@@ -136,11 +136,13 @@ const j = await import(/* why */ './j.ts');`;
   });
 
   it.each([
+    ['../../server', true],
     ['../../server/swarm.ts', true],
     ['../../server/messages/notifier', true],
     ['#messages/notifier.ts', true],
     ['#shared/types.ts', false],
     ['../../shared/types', false],
+    ['../../serverless/a.ts', false],
     ['./serverDown', false],
     ['react', false],
   ])('knows whether the browser gets server code with %s: %s', (spec, server) => {
