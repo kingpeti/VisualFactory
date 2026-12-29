@@ -43,10 +43,19 @@ function refusal(file: string, spec: string): string | null {
   return !used || used === 'shared' || MODULES[module]?.includes(used) ? null : `${file}: ${module} may not use '${spec}'`;
 }
 
-/** Whether `file` (its path in the repo, with `/`) gets server code with `spec`: by a relative path or a module's name. */
+/**
+ * The quoted paths in a browser file: relative, from client/ (`/src/main.tsx`) and by name (`#shared/types.ts`). All of
+ * them, since not only imports take code into the browser: Vite also follows script tags, workers and globs.
+ */
+function pathsIn(source: string): string[] {
+  return [...source.matchAll(/(['"`])((?:\.{0,2}|#[\w-]+)\/[^'"`\s]*)\1/g)].map((match) => match[2]);
+}
+
+/** Whether `spec`, a quoted path in `file` (its own path in the repo, with `/`), leads to server code. */
 function reachesServer(file: string, spec: string): boolean {
-  if (spec.startsWith('.')) return /^server(\/|$)/.test(path.posix.join(path.posix.dirname(file), spec));
-  return spec.startsWith('#') && !spec.startsWith('#shared/');
+  const base = spec.startsWith('.') ? path.posix.dirname(file) : spec.startsWith('/') ? 'client' : '';
+  const named = spec.replace(/^#([^/]+)/, (name, folder: string) => (folder === 'shared' ? folder : MODULES[folder] ? `server/${folder}` : name));
+  return /^server(\/|$)/.test(path.posix.join(base, named));
 }
 
 /** The files the browser gets, client/ and the shared/ code it uses, as paths in the repo with `/`. */
@@ -77,10 +86,11 @@ describe('the server modules', () => {
   });
 
   // Reads every file under client/ and shared/ (~600): seconds on Windows under load, where opening each file is slow.
-  it('are not imported by the browser code', { timeout: 60_000 }, () => {
-    const imports = browserFiles().flatMap((file) => importsOf(fs.readFileSync(path.join(SERVER, '..', file), 'utf8')).map((spec) => ({ file, spec })));
-    expect(imports).toContainEqual({ file: 'client/src/store.ts', spec: '../../shared/types' });
-    expect(imports.filter(({ file, spec }) => reachesServer(file, spec))).toEqual([]);
+  it('stay out of the browser code', { timeout: 60_000 }, () => {
+    const paths = browserFiles().flatMap((file) => pathsIn(fs.readFileSync(path.join(SERVER, '..', file), 'utf8')).map((spec) => ({ file, spec })));
+    expect(paths).toContainEqual({ file: 'client/src/store.ts', spec: '../../shared/types' });
+    expect(paths).toContainEqual({ file: 'client/index.html', spec: '/src/main.tsx' });
+    expect(paths.filter(({ file, spec }) => reachesServer(file, spec))).toEqual([]);
   });
 
   it('are the folders in server/', () => {
@@ -135,16 +145,30 @@ const j = await import(/* why */ './j.ts');`;
     expect(refusal(file, spec)).toContain(spec);
   });
 
+  it('finds every quoted path in the browser code', () => {
+    const source = `import { a } from './a.ts';
+import "../b.ts";
+const c = await import(/* why */ \`#core/c.ts\`);
+const d = new Worker(new URL('../../server/d.ts', import.meta.url));
+const e = import.meta.glob('../../server/*.ts');
+<script type="module" src="/src/main.tsx"></script>
+const color = '#ffcc00', text = 'and/or', url = 'https://example.com/a';`;
+    expect(pathsIn(source)).toEqual(['./a.ts', '../b.ts', '#core/c.ts', '../../server/d.ts', '../../server/*.ts', '/src/main.tsx']);
+  });
+
   it.each([
     ['../../server', true],
     ['../../server/swarm.ts', true],
     ['../../server/messages/notifier', true],
     ['#messages/notifier.ts', true],
+    ['#shared/../server/swarm.ts', true],
+    ['/../server/swarm.ts', true],
+    ['/src/server/a.ts', false],
     ['#shared/types.ts', false],
+    ['#dev/2/', false],
     ['../../shared/types', false],
     ['../../serverless/a.ts', false],
     ['./serverDown', false],
-    ['react', false],
   ])('knows whether the browser gets server code with %s: %s', (spec, server) => {
     expect(reachesServer('client/src/store.ts', spec)).toBe(server);
   });
