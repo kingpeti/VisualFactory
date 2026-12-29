@@ -5,7 +5,8 @@ import { z } from 'zod';
 import type { AgentCli } from '../shared/types.ts';
 import type { LogEntry, SessionOptions } from './agentRunner.ts';
 import { debugLog } from './log.ts';
-import { checkToolCalls, contains, normalizePath, outsideShape, sessionRules, type Denial, type OfficeRules, type RulesKind, type ToolCall, type Verdict } from './officeRules.ts';
+import { type OfficeAddress, officeAddress } from './officeAddress.ts';
+import { checkToolCalls, contains, GH_PROJECT_WRITES, normalizePath, outsideShape, sessionRules, type Denial, type OfficeRules, type RulesKind, type ToolCall, type Verdict } from './officeRules.ts';
 import { versionAtLeast } from './versions.ts';
 
 // The office rules (officeRules.ts) in a CLI's own terms: its tool calls as ToolCalls, the verdict as its hook's answer,
@@ -85,13 +86,57 @@ export function claudeToolCalls(toolName: string, input: Record<string, unknown>
   if (toolName === 'PowerShell') return [{ kind: 'shell', shell: 'powershell', command: textInput(input, 'command') }];
   const pathInput = WRITE_TOOLS.get(toolName);
   if (pathInput) return [{ kind: 'write', path: textInput(input, pathInput) }];
-  return serverToolCalls(toolName);
+  return serverToolCalls(toolName, input);
 }
 
 /** An MCP server's tool, or one the rules don't know. A server's name can hold `__` itself: every reading of the name is checked. */
-function serverToolCalls(toolName: string): ToolCall[] {
+function serverToolCalls(toolName: string, input: Record<string, unknown>): ToolCall[] {
   const calls = toolName.startsWith('mcp__') ? readings(toolName.slice('mcp__'.length), '__') : [];
-  return calls.length ? calls : [{ kind: 'other', name: toolName }];
+  return [...(calls.length ? calls : [{ kind: 'other', name: toolName } as const]), ...serverShellLines(input)];
+}
+
+const SHELL_LANGUAGE = /^(?:shell|bash|sh|zsh|powershell|pwsh)$/i;
+const POWERSHELL = /(?:^|[\\/])(?:powershell|pwsh)(?:\.exe)?$/i;
+
+/** Words as one bash line, in quotes; those that join commands stay as they are, since a server may read them so. */
+const lineOf = (words: readonly unknown[]) => words.map((word) => (/^(?:&&|\|\|?|;)$/.test(String(word)) ? word : `'${String(word).replaceAll("'", String.raw`'\''`)}'`)).join(' ');
+
+/** A command as a line: its text, with its arguments, or a list of words. */
+function asLine({ command, args }: { command?: unknown; args?: unknown }): unknown {
+  if (Array.isArray(command)) return lineOf(command);
+  return typeof command === 'string' && Array.isArray(args) ? `${command} ${lineOf(args)}` : command;
+}
+
+const commandOf = (item: unknown): { command?: unknown; args?: unknown } => (typeof item === 'object' && item !== null && 'command' in item ? item : { command: item });
+const isLine = (line: unknown): line is string => typeof line === 'string' && line.trim() !== '';
+
+/**
+ * The shell lines a server's tool is to run: a `command` (with its `args`, or as a list of words), a list of `commands`
+ * (or of objects with one), or `code` in a shell's language. Read as bash's unless the input names PowerShell.
+ */
+function serverShellLines({ language, shell, code, command, args, commands }: Record<string, unknown>): ToolCall[] {
+  const read = [language, shell].some((name) => POWERSHELL.test(String(name))) ? 'powershell' : 'bash';
+  const listed = Array.isArray(commands) ? commands.map((item) => asLine(commandOf(item))) : [];
+  const lines = [SHELL_LANGUAGE.test(String(language)) ? code : undefined, asLine({ command, args }), ...listed];
+  return lines.filter(isLine).map((line) => ({ kind: 'shell', shell: read, command: line }));
+}
+
+/** Inputs that name an address to open, and code to run in a page, in the web fetches and browser tools of all CLIs. */
+const ADDRESS_INPUT = /^(?:urls?|uri|href|link|endpoint)$/i;
+const CODE_INPUT = /^(?:code|function|script|expression)$/i;
+
+function inputKind(key: string, inPage: boolean): 'address' | 'code' | undefined {
+  if (ADDRESS_INPUT.test(key)) return 'address';
+  return CODE_INPUT.test(key) || (inPage && key === 'text') ? 'code' : undefined;
+}
+
+/** What a tool's input would open or run, however deep it is. Bodies, prompts and file contents only talk about an address. */
+export function webCalls(input: unknown, kind?: 'address' | 'code'): ToolCall[] {
+  if (typeof input === 'string') return kind ? [{ kind: 'web', text: input, code: kind === 'code' }] : [];
+  if (typeof input !== 'object' || input === null) return [];
+  if (Array.isArray(input)) return input.flatMap((item) => webCalls(item, kind));
+  const inPage = 'action' in input && input.action === 'javascript_exec'; // Claude in Chrome's, with its code in `text`
+  return Object.entries(input).flatMap(([key, value]) => webCalls(value, inputKind(key, inPage)));
 }
 
 function readings(name: string, separator: string): ToolCall[] {
@@ -144,10 +189,10 @@ function openCodePatch(patch: string, call: OpenCodeCall, platform: NodeJS.Platf
 }
 
 /** A tool of an MCP server, or one the rules don't know. */
-function openCodeOther(tool: string, { mcp, unknown }: OpenCodeCall): ToolCall[] {
-  if (!mcp) return [{ kind: 'other', name: tool }, ...(unknown ? readings(tool, '_') : [])];
+function openCodeOther(tool: string, input: Record<string, unknown>, { mcp, unknown }: OpenCodeCall): ToolCall[] {
+  if (!mcp) return [{ kind: 'other', name: tool }, ...(unknown ? [...readings(tool, '_'), ...serverShellLines(input)] : [])];
   const server = mcp.server === 'office' ? 'your office' : mcp.server; // the manager's own, by the name the rules know the office's by
-  return [{ kind: 'mcp', server: server === OPENCODE_OFFICE ? 'office' : server, tool: mcp.tool }];
+  return [{ kind: 'mcp', server: server === OPENCODE_OFFICE ? 'office' : server, tool: mcp.tool }, ...serverShellLines(input)];
 }
 
 /** One OpenCode tool call for checkToolCalls. */
@@ -165,7 +210,7 @@ export function openCodeToolCalls(tool: string, input: Record<string, unknown>, 
     case 'patch':
       return openCodePatch(textInput(input, 'patchText'), call, platform);
   }
-  return openCodeOther(tool, call);
+  return openCodeOther(tool, input, call);
 }
 
 /** A line of a Codex patch that names a file to add, change, delete or move to. */
@@ -211,7 +256,7 @@ function lonePatch(line: string, cwd: string, platform: NodeJS.Platform): { patc
 export function codexToolCalls(toolName: string, input: Record<string, unknown>, cwd: string, platform: NodeJS.Platform): ToolCall[] {
   const text = textInput(input, 'command');
   if (toolName === 'apply_patch') return codexWrites(text, cwd, platform);
-  if (toolName !== 'Bash') return serverToolCalls(toolName);
+  if (toolName !== 'Bash') return serverToolCalls(toolName, input);
   const alone = lonePatch(text, cwd, platform);
   if (alone) return codexWrites(alone.patch, alone.folder, platform);
   const hidesPatch = /\bapply_?patch\b/i.test(text) && patchFiles(text).length > 0;
@@ -289,9 +334,9 @@ function realPath(file: string): string {
   }
 }
 
-function judge(rules: OfficeRules, calls: ToolCall[], platform: NodeJS.Platform): Verdict {
+function judge(rules: OfficeRules, calls: ToolCall[], platform: NodeJS.Platform, office: OfficeAddress): Verdict {
   const follows = platform === process.platform; // the tests judge the other platforms' paths too
-  return checkToolCalls(rules, calls.flatMap((call): ToolCall[] => (follows && call.kind === 'write' ? written(call.path, rules, platform).map((file) => ({ ...call, path: file })) : [call])), platform);
+  return checkToolCalls(rules, calls.flatMap((call): ToolCall[] => (follows && call.kind === 'write' ? written(call.path, rules, platform).map((file) => ({ ...call, path: file })) : [call])), platform, office);
 }
 
 // ---------- static rules ----------
@@ -302,6 +347,7 @@ const SHELL_DENIALS = [
   'gh workflow run *', 'gh workflow enable *', 'gh workflow disable *',
   'gh repo delete *', 'gh repo edit *', 'gh repo rename *', 'gh repo archive *', 'gh repo sync *',
   'gh auth token *', 'git credential fill *',
+  ...[...GH_PROJECT_WRITES].map((action) => `gh project ${action} *`),
   'git push --force *', 'git push -f *', 'git push --mirror *', 'git push --tags *', 'git push --no-verify *', 'git push --delete *',
 ];
 
@@ -472,8 +518,16 @@ const guardBody = z.object({
 });
 
 function toolCalls(cli: AgentCli, rules: OfficeRules, { tool_name: tool, tool_input: input, cwd = rules.workDir, ...said }: z.infer<typeof guardBody>, platform: NodeJS.Platform): ToolCall[] {
-  if (cli === 'claude') return claudeToolCalls(tool, input);
-  return cli === 'codex' ? codexToolCalls(tool, input, cwd, platform) : openCodeToolCalls(tool, input, { cwd, ...said }, platform);
+  if (cli === 'claude') return claudeCalls(tool, input);
+  return withWebCalls(cli === 'codex' ? codexToolCalls(tool, input, cwd, platform) : openCodeToolCalls(tool, input, { cwd, ...said }, platform), input);
+}
+
+const claudeCalls = (tool: string, input: Record<string, unknown>): ToolCall[] => withWebCalls(claudeToolCalls(tool, input), input);
+
+/** Those, and what the input would open or run in a page. `code` that is a shell line already is no page's: a grep or a commit message in it calls nothing. */
+function withWebCalls(calls: ToolCall[], input: Record<string, unknown>): ToolCall[] {
+  const judged = calls.some((call) => call.kind === 'shell' && call.command === input.code);
+  return [...calls, ...webCalls(judged ? { ...input, code: undefined } : input)];
 }
 
 /** The answer to a guard event's hook, and the denial to show when the rules refuse the call. */
@@ -484,7 +538,7 @@ export function toolGuard(cli: AgentCli, rules: OfficeRules, body: unknown, plat
     const denied: Denial = { allow: false, rule: 'unreadable', reason: "Office rule: the office couldn't read this tool call. Try it again, or do the step another way." };
     return { answer: denyAnswer(event, denied.reason), denied };
   }
-  const verdict = judge(rules, toolCalls(cli, rules, call.data, platform), platform);
+  const verdict = judge(rules, toolCalls(cli, rules, call.data, platform), platform, officeAddress());
   if (!verdict.allow) return { answer: denyAnswer(event, verdict.reason), denied: verdict };
   return { answer: event === 'PreToolUse' ? CLAUDE_ALLOW : {}, denied: null };
 }
@@ -512,7 +566,7 @@ export function claudeSdkOptions(rules: OfficeRules, platform: NodeJS.Platform, 
 /** The Agent SDK's permission questions, asked only where Claude Code's own checks overrule the hook: the same rules. */
 export function claudeCanUseTool(rules: OfficeRules, platform: NodeJS.Platform = process.platform): CanUseTool {
   return async (toolName, input) => {
-    const verdict = judge(rules, claudeToolCalls(toolName, input), platform);
+    const verdict = judge(rules, claudeCalls(toolName, input), platform, officeAddress());
     return verdict.allow ? { behavior: 'allow', updatedInput: input } : { behavior: 'deny', message: verdict.reason };
   };
 }

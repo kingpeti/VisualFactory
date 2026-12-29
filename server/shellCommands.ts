@@ -26,6 +26,8 @@ export interface ShellCommand {
   splits: (WordSplit | null)[];
   /** parts[index]: the values in argv[index] that may split and quotes would keep whole, as written. */
   parts: string[][];
+  /** What stands in its words for the input that xargs puts there: its replace string, or '' for a word added at the end. */
+  inputs: string[];
   /** Names of the environment variables it sets (NAME=value for OFFICE_SETTINGS). */
   assigns: string[];
   /** Names of the environment variables it removes; '*' when it clears the environment or names it by wildcard. */
@@ -47,6 +49,8 @@ interface Word {
   parts: string[];
   /** Some part of it was quoted or escaped (so it is never a keyword). */
   quoted: boolean;
+  /** xargs' replace string in it, or '' for a word that is all its input. */
+  input?: string;
   /** PowerShell: raw without the insides of its (...), @(...) and $(...) groups. */
   bare?: string;
   /** PowerShell: part of a list with a blank at only some commas (`a,b, c`), which a command gets as separate words. */
@@ -251,7 +255,7 @@ function commandName(word: string): string {
 
 function onlyEnvironment(assigns: string[], unsets: string[], redirects: string[]): ShellCommand[] {
   if (assigns.length === 0 && unsets.length === 0 && redirects.length === 0) return [];
-  return [{ argv: [], dynamic: [], splits: [], parts: [], assigns, unsets, redirects }];
+  return [{ argv: [], dynamic: [], splits: [], parts: [], inputs: [], assigns, unsets, redirects }];
 }
 
 /**
@@ -374,6 +378,7 @@ function simpleCommands(
     dynamic: words.map((word) => word.dynamic),
     splits: words.map((word) => word.splits),
     parts: words.map((word) => word.parts),
+    inputs: words.flatMap((word) => word.input ?? []),
     assigns,
     unsets,
     redirects,
@@ -705,9 +710,12 @@ function unwrap(name: string, args: Word[], dialect: Dialect, assigns: string[],
       if (rest.length === 0) return rest;
       // The words xargs reads from stdin go where the replace string is, or after the command: values known only when it runs.
       if (markers.length > 0) {
-        return rest.map((word) => (markers.some((marker) => word.text.includes(marker)) ? { ...word, dynamic: true } : word));
+        return rest.map((word) => {
+          const input = markers.find((marker) => word.text.includes(marker));
+          return input === undefined ? word : { ...word, dynamic: true, input };
+        });
       }
-      return [...rest, { text: '', raw: '', dynamic: true, splits: 'several', parts: [], quoted: true }];
+      return [...rest, { text: '', raw: '', dynamic: true, splits: 'several', parts: [], quoted: true, input: '' }];
     }
     case 'winpty': {
       let index = 0;

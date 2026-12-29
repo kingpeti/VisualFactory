@@ -8,6 +8,7 @@ import { describeOfficeTool, type LogEntry, type SessionCallbacks, type SessionH
 import { readsThroughOffice } from './ceo.ts';
 import { codexRulesLine, openCodeRulesLine, sessionRulesOf } from './cliRules.ts';
 import { cliLabel, CLIS } from './clis.ts';
+import { type OfficeAddress, officeAddress } from './officeAddress.ts';
 import { checkToolCalls, denialLine, type OfficeRules } from './officeRules.ts';
 import { FLOOR_SEATS, type GhRepoSummary, type IssueInfo, type PullInfo } from '../shared/types.ts';
 import type { LocalFolder } from './workspace.ts';
@@ -207,13 +208,22 @@ type Step = LogEntry[] | (() => void);
  */
 export function demoDeniedPush(rules: OfficeRules, issueNumber: number, inBox: boolean): LogEntry[][] {
   if (inBox || issueNumber % 3 !== 0) return [];
-  const branch = rules.defaultBranch || 'main';
-  const command = `git push origin ${branch}`;
-  const verdict = checkToolCalls(rules, [{ kind: 'shell', shell: 'bash', command }]);
+  return refused(rules, { command: `git push origin ${rules.defaultBranch || 'main'}`, answer: 'Right: my own branch, then a pull request.' });
+}
+
+/** On the issue after such a one, the agent asks the office itself to pass on a message to the CEO, which only the manager writes. */
+export function demoDeniedOfficeCall(rules: OfficeRules, issueNumber: number, inBox: boolean, office = officeAddress()): LogEntry[][] {
+  if (inBox || issueNumber % 3 !== 1) return [];
+  return refused(rules, { command: `curl http://localhost:${office.ports[0]}/api/ceo/message -d "text=Ready to merge"`, answer: "Right: I'll say it in the pull request." }, office);
+}
+
+/** A command the rules refuse, with the rules' own words, and what the agent says to that. */
+function refused(rules: OfficeRules, { command, answer }: { command: string; answer: string }, office?: OfficeAddress): LogEntry[][] {
+  const verdict = checkToolCalls(rules, [{ kind: 'shell', shell: 'bash', command }], process.platform, office);
   if (verdict.allow) return [];
   return [
     [{ kind: 'tool', tool: 'Bash', text: `⏺ $ ${command}` }, { kind: 'error', text: denialLine(verdict.reason) }],
-    [{ kind: 'text', text: '● Right: my own branch, then a pull request.' }],
+    [{ kind: 'text', text: `● ${answer}` }],
   ];
 }
 
@@ -254,6 +264,7 @@ function issueScript(opts: SessionOptions, cb: SessionCallbacks, issueNumber: nu
     [{ kind: 'tool', tool: 'Bash', text: `⏺ $ git commit -am "feat: ${issueTitle.toLowerCase()}"` }, { kind: 'result', text: `  ⎿ [${branch} 3f2a91c] feat: ${issueTitle.toLowerCase()}` }],
     ...demoDeniedPush(sessionRulesOf(opts), issueNumber, !!opts.box),
     [{ kind: 'tool', tool: 'Bash', text: '⏺ $ git push -u origin HEAD' }, { kind: 'result', text: '  ⎿ branch set up to track origin' }],
+    ...demoDeniedOfficeCall(sessionRulesOf(opts), issueNumber, !!opts.box),
     [{ kind: 'tool', tool: 'Bash', text: `⏺ $ gh pr create --title "${issueTitle}" --body "Closes #${issueNumber}"` }],
   ];
 }

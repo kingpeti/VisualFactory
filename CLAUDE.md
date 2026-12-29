@@ -83,7 +83,7 @@ Server (`server/`, Node + Express 5 + ws, run by tsx in development; esbuild bun
 - `cliRunner.ts`: the terminal runtime (the default): one agent as the real CLI in a node-pty, same session contract
   as `agentRunner.ts`. Claude Code reports through HTTP hooks (`POST /api/hooks/:token`; PreToolUse and
   PreSkillShellCommand are answered by the office rules); Codex reports turn endings (notify) and its steps (`-c hooks.*`, whose PreToolUse is answered too;
-  `codexHookTrust` in `clis.ts` trusts just the office's own; a cloud agent's only report, once the manager trusts them); OpenCode the prompts it takes and how a turn ended, and asks about every tool call (the plugin in `clis.ts`, `OPENCODE_PLUGIN_FILES`; without it OpenCode may do nothing, since the office's agent comes with it). Codex/OpenCode screenshots are collected from the session's Playwright output folder. Esc in a
+  `codexHookTrust` in `clis.ts` trusts just the office's own; a cloud agent's only report, once the manager trusts them); OpenCode the prompts it takes and how a turn ended, and asks about every tool call (the plugin in `clis.ts`, `openCodePluginFiles`; without it OpenCode may do nothing, since the office's agent comes with it). Codex/OpenCode screenshots are collected from the session's Playwright output folder. Esc in a
   terminal ends the session as `interrupted`. The CEO's office tools are served over MCP
   (`/api/mcp/:token`; Claude Code finds it in its `mcp.json`, Codex in `-c mcp_servers.office`, OpenCode in its config's `mcp.servers.cubefarm`).
 - `cliSession.ts` / `cliStart.ts` / `cliShots.ts`: the session in such a CLI, split from upstream's `startCliSession` (docs/fork.md):
@@ -147,9 +147,11 @@ Server (`server/`, Node + Express 5 + ws, run by tsx in development; esbuild bun
   hooks' answers (`toolGuard`), Claude Code's static `permissions.deny` backstop, Codex's flags (`codexAgentArgs`), the
   tools OpenCode goes without (`opencodePermissions`), `sessionRulesOf(opts)`; and what keeps the CEO read-only (`CLAUDE_CEO_DENIED_TOOLS`, `codexCeoArgs`,
   `opencodeCeoPermissions`) and what each CLI calls the office's tools (`officeToolName`). Codex's hook program is
-  `CODEX_HOOK_SOURCE` in `clis.ts`.
+  `codexHookSource` in `clis.ts`.
 - `shellCommands.ts`: `splitCommands(text, shell)`: a bash, PowerShell or cmd line as the commands it runs (null when
   it can't be read safely), for officeRules.ts.
+- `officeAddress.ts`: the office's own address in a text, in code and in a shell line's commands (#119): agents don't
+  call the office. `index.ts` sets it (`setOfficeAddress`) before kept CLIs are taken back; the rules read it at each call.
 - `log.ts`: `debugLog(scope, message, data?)`, verbose logs printed only when `SWARM_DEBUG` turns the scope on (`1` or
   `*` for all, or a list like `merge,holds`).
 - `officeUpdate.ts`: the office's self-update: the drain decision, the launcher contract (IPC, `last-update.json`).

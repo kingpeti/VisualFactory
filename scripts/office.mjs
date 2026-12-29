@@ -13,7 +13,7 @@ import { execFile, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
-import { clientPort, isUpdateCommand, parseOfficeArgs, parseSymref, refusal, rollbackPlan, stepsFor, swarmHome } from './officeSteps.mjs';
+import { clientPort, isUpdateCommand, parseOfficeArgs, parseSymref, refusal, rollbackPlan, serverEnv, stepsFor, swarmHome } from './officeSteps.mjs';
 
 const HELP = `
   node scripts/office.mjs [--dev] [--demo] [--no-open]
@@ -102,7 +102,7 @@ function startServer() {
   const args = opts.dev
     ? ['--import', 'tsx', path.join('server', 'index.ts'), ...demo]
     : [path.join('bin', 'cubefarm.js'), ...demo, ...(opts.open && firstStart ? [] : ['--no-open'])];
-  const child = spawnChild('server', args, { ipc: true, env: { ...process.env, SWARM_LAUNCHER: '1' } });
+  const child = spawnChild('server', args, { ipc: true, env: serverEnv(opts.dev) });
   child.proc.on('message', (msg) => {
     if (msg?.type === 'office:update') void update(`the office asked, from ${short(String(msg.from ?? ''))}`);
   });

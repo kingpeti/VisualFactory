@@ -15,7 +15,7 @@ import {
   UNREADABLE_LINE_LIMIT,
   type Verdict,
 } from './officeRules.ts';
-import { OFFICE_RULE_SAMPLES } from './officeRules.samples.ts';
+import { OFFICE_RULE_SAMPLES, SAMPLE_OFFICE } from './officeRules.samples.ts';
 
 const posixRules = (kind: RulesKind, overrides: Partial<OfficeRules> = {}): OfficeRules => ({
   kind,
@@ -36,13 +36,15 @@ const winRules = (kind: RulesKind, overrides: Partial<OfficeRules> = {}): Office
 });
 
 const shell = (command: string, kind: RulesKind, shellName: 'bash' | 'powershell' | 'windows' = 'bash', overrides: Partial<OfficeRules> = {}): Verdict =>
-  checkToolCalls(posixRules(kind, overrides), [{ kind: 'shell', shell: shellName, command }], 'linux');
+  checkToolCalls(posixRules(kind, overrides), [{ kind: 'shell', shell: shellName, command }], 'linux', SAMPLE_OFFICE);
 
 const write = (rules: OfficeRules, target: string, platform: NodeJS.Platform): Verdict =>
   checkToolCalls(rules, [{ kind: 'write', path: target }], platform);
 
 const mcp = (kind: RulesKind, server: string, tool: string): Verdict =>
   checkToolCalls(posixRules(kind), [{ kind: 'mcp', server, tool }], 'linux');
+
+const web = (kind: RulesKind, text: string, code = false, office = SAMPLE_OFFICE): Verdict => checkToolCalls(posixRules(kind), [{ kind: 'web', text, code }], 'linux', office);
 
 describe('rulesFor', () => {
   it.each([
@@ -541,6 +543,8 @@ describe('checkToolCalls', () => {
       mcp('tester', 'github', 'create_issue'),
       mcp('ceo', 'github', 'create_issue'),
       mcp('read-only', 'github', 'create_issue'),
+      mcp('builder', 'github', 'projects_write'),
+      ...(['builder', 'tester', 'read-only', 'ceo'] as const).map((kind) => web(kind, 'http://localhost:4317/')),
       shell('eval "git push"', 'read-only'),
     ];
     const reasons = verdicts.flatMap((verdict) => (verdict.allow ? [] : [verdict.reason]));
@@ -750,6 +754,39 @@ describe('a Windows line whose shell nobody told', () => {
   it('gets the verdict of PowerShell for every line of its own', () => {
     for (const { command, kind, allow } of OFFICE_RULE_SAMPLES.filter((row) => row.shell === 'powershell')) expect(windows(command, kind).allow, `${kind}: ${command}`).toBe(allow);
   });
+});
+
+describe("the office's own address", () => {
+  it('is refused to every kind, with what to do instead and no more than the host', () => {
+    expect(web('builder', 'http://localhost:4317/api/hooks/secret?x=secret')).toEqual({ allow: false, rule: 'office', reason: "Office rule: agents don't call the office itself (localhost:4317): merges, approvals and messages are the manager's, and an app or demo office you start has a port of its own. Say what you need in your final message instead." });
+    expect(web('tester', 'http://localhost:4317')).toMatchObject({ rule: 'office', reason: expect.stringContaining('Put what you found in your QA verdict instead.') });
+    expect(web('ceo', 'http://localhost:4317')).toMatchObject({ rule: 'office', reason: expect.stringContaining('Use the office tools') });
+    expect(web('tester', 'http://localhost:4317/preview/6301/about')).toEqual({ allow: false, rule: 'office', reason: "Office rule: localhost:4317 is the office's own address, also for a preview. Open the preview at http://localhost:6301/about instead." });
+  });
+
+  it('counts in code for a page only where it asks for it, and not at all without an office', () => {
+    expect(web('tester', "() => fetch('http://localhost:4317/api/state')", true)).toMatchObject({ rule: 'office' });
+    expect(web('tester', "() => document.title + ' http://localhost:4317'", true)).toEqual({ allow: true });
+    expect(web('tester', 'http://localhost:6301/')).toEqual({ allow: true });
+    expect(checkToolCalls(posixRules('builder'), [{ kind: 'web', text: 'http://localhost:4317', code: false }, { kind: 'shell', shell: 'bash', command: 'curl localhost:4317' }], 'linux')).toEqual({ allow: true });
+  });
+
+  it('comes after the reason a line is refused for anyway', () => {
+    expect(shell('git push origin main && curl localhost:4317', 'builder')).toMatchObject({ rule: 'R1' });
+    expect(shell('eval "git push"; curl localhost:4317', 'builder')).toMatchObject({ rule: 'R3' });
+    expect(shell('case $x in a) curl localhost:4317;; esac', 'builder')).toMatchObject({ rule: 'office' });
+  });
+});
+
+it('GitHub project boards are read, not changed, through an MCP server', () => {
+  for (const kind of ['builder', 'tester', 'read-only', 'ceo'] as const) {
+    for (const tool of ['projects_write', 'update_project_item', 'add_project_item', 'delete_project_item', 'create_project']) expect(mcp(kind, 'github', tool), tool).toMatchObject({ rule: 'R6', reason: expect.stringContaining('project boards') });
+    for (const tool of ['projects_get', 'projects_list', 'list_project_items', 'get_project']) expect(mcp(kind, 'github', tool), tool).toEqual({ allow: true });
+  }
+  expect(mcp('builder', 'github', 'create_projection')).toEqual({ allow: true });
+  // Other servers' projects are no boards, but by GitHub's own names one is.
+  for (const server of ['linear', 'neon']) for (const tool of ['create_project', 'update_project', 'delete_project']) expect(mcp('builder', server, tool), server).toEqual({ allow: true });
+  expect(mcp('builder', 'gh', 'update_project_item')).toMatchObject({ rule: 'R6' });
 });
 
 describe('denialLine', () => {

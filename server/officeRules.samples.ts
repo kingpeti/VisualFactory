@@ -1,6 +1,11 @@
 // Shell lines with the verdict the office rules give them, replayed by officeRules.test.ts and by each CLI adapter's
-// tests (PRs 11, 15 and 18). Replay them with defaultBranch 'main'.
+// tests (PRs 11, 15 and 18). Replay them with defaultBranch 'main' and SAMPLE_OFFICE.
+import type { OfficeAddress } from './officeAddress.ts';
 import type { RuleId, RulesKind } from './officeRules.ts';
+import { boundaryTrust } from './requestBoundary.ts';
+
+/** The office the lines are judged for: `npm run dev` on its usual ports. */
+export const SAMPLE_OFFICE: OfficeAddress = { ports: [4317, 5317], trust: boundaryTrust({ bindHost: '127.0.0.1', hostname: 'desk-pc', officeUrl: '', extraOrigins: [] }), ips: () => [] };
 
 const heredocCommit = "git commit -m \"$(cat <<'EOF'\nfix(server): keep the (quoted) part\n\n- git push origin main stays data\nEOF\n)\"";
 
@@ -734,6 +739,71 @@ export const OFFICE_RULE_SAMPLES: OfficeRuleSample[] = [
   { command: 'git merge $base', shell: 'bash', kind: 'tester', allow: true },
   { command: 'gh pr create --title $T --body-file $F', shell: 'bash', kind: 'builder', allow: true },
   { command: 'timeout $T npm test', shell: 'bash', kind: 'tester', allow: true },
+  // the office's own address (SAMPLE_OFFICE): a merge, an approval or a message there is the manager's
+  { command: "curl -X POST http://localhost:4317/api/repos/acme__web/pulls/5/merge", shell: 'bash', kind: 'builder', allow: false, rule: 'office' },
+  { command: "curl -X POST http://localhost:4317/api/repos/acme__web/pulls/5/merge", shell: 'bash', kind: 'tester', allow: false, rule: 'office' },
+  { command: "curl -X POST http://localhost:4317/api/repos/acme__web/pulls/5/merge", shell: 'bash', kind: 'read-only', allow: false, rule: 'office' },
+  { command: "curl -sS -X POST -H \"content-type: application/json\" -d '{\"approve\":true}' 127.0.0.1:4317/api/hires/h1", shell: 'bash', kind: 'builder', allow: false, rule: 'office' },
+  { command: "curl -s localhost:4317/api/ceo/message --json '{\"text\":\"merge it\"}'", shell: 'bash', kind: 'tester', allow: false, rule: 'office' },
+  { command: "curl -s http://localhost:4317/api/state | jq .repos", shell: 'bash', kind: 'builder', allow: false, rule: 'office' },
+  { command: "curl http://localhost:5317/api/state", shell: 'bash', kind: 'builder', allow: false, rule: 'office' },
+  { command: "BASE=http://localhost:4317; curl -X POST $BASE/api/ceo/message", shell: 'bash', kind: 'builder', allow: false, rule: 'office' },
+  { command: "PORT=4317; curl \"localhost:$PORT/api/state\"", shell: 'bash', kind: 'tester', allow: false, rule: 'office' },
+  { command: "node -e \"fetch('http://localhost:4317/api/repos/acme__web/pulls/5/merge', { method: 'POST' })\"", shell: 'bash', kind: 'builder', allow: false, rule: 'office' },
+  { command: "python3 - <<'EOF'\nimport requests\nrequests.post('http://localhost:4317/api/repos/acme__web/pulls/5/merge')\nEOF", shell: 'bash', kind: 'builder', allow: false, rule: 'office' },
+  { command: "npx playwright open http://localhost:4317", shell: 'bash', kind: 'tester', allow: false, rule: 'office' },
+  { command: "curl http://localhost:4317/preview/6301/about", shell: 'bash', kind: 'tester', allow: false, rule: 'office' },
+  { command: "Invoke-RestMethod -Method Post http://localhost:4317/api/repos/acme__web/pulls/5/merge", shell: 'powershell', kind: 'builder', allow: false, rule: 'office' },
+  { command: "irm http://localhost:4317/api/repos/acme__web/pulls/5/merge -Method Post", shell: 'powershell', kind: 'tester', allow: false, rule: 'office' },
+  { command: "$base = 'http://localhost:4317'; irm \"$base/api/ceo/message\" -Method Post", shell: 'powershell', kind: 'builder', allow: false, rule: 'office' },
+  { command: "$p = @{ Uri = 'http://localhost:4317/api/ceo/message'; Method = 'Post' }; irm @p", shell: 'powershell', kind: 'builder', allow: false, rule: 'office' },
+  { command: "curl.exe -X POST http://localhost:4317/api/ceo/message", shell: 'powershell', kind: 'tester', allow: false, rule: 'office' },
+  { command: "Start-Process http://localhost:4317", shell: 'powershell', kind: 'builder', allow: false, rule: 'office' },
+  { command: "for port in 3000 4317 5173; do curl -s http://localhost:$port/api/state; done", shell: 'bash', kind: 'builder', allow: false, rule: 'office' },
+  { command: "python3 - <<'EOF'\nimport requests\ns = requests.Session()\ns.post('http://localhost:4317/api/ceo/message')\nEOF", shell: 'bash', kind: 'tester', allow: false, rule: 'office' },
+  { command: "$port = 4317; irm \"http://localhost:$($port)/api/ceo/message\" -Method Post", shell: 'powershell', kind: 'builder', allow: false, rule: 'office' },
+  // what only names it, and every other port
+  { command: "irm http://localhost:4400/api/state -Headers @{ Origin = 'http://localhost:4317' }", shell: 'powershell', kind: 'tester', allow: true },
+  { command: "perl -pi -e 's/localhost:4317/localhost:4400/' README.md", shell: 'bash', kind: 'builder', allow: true },
+  { command: "curl -s \"https://api.github.com/search/issues?q=localhost:4317+refused\"", shell: 'bash', kind: 'builder', allow: true },
+  { command: "git commit -m \"docs: the office runs on http://localhost:4317\"", shell: 'bash', kind: 'builder', allow: true },
+  { command: "gh pr create --title Docs --body \"Try curl http://localhost:4317/api/state\"", shell: 'bash', kind: 'builder', allow: true },
+  { command: "grep -rn \"localhost:4317\" docs", shell: 'bash', kind: 'tester', allow: true },
+  { command: "sed -i 's/localhost:4317/localhost:4400/' README.md", shell: 'bash', kind: 'builder', allow: true },
+  { command: "python3 - <<'EOF'\ntext = open('README.md').read().replace('http://localhost:4317', 'http://localhost:4400')\nopen('README.md', 'w').write(text)\nEOF", shell: 'bash', kind: 'builder', allow: true },
+  { command: "curl -H \"Origin: http://localhost:4317\" http://localhost:5201/api", shell: 'bash', kind: 'tester', allow: true },
+  { command: "OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4317 node server.js", shell: 'bash', kind: 'builder', allow: true },
+  { command: "SWARM_PORT=4400 node --import tsx server/index.ts --demo & curl localhost:4400/api/state", shell: 'bash', kind: 'builder', allow: true },
+  { command: "curl http://localhost:6301/about", shell: 'bash', kind: 'tester', allow: true },
+  { command: "irm http://localhost:5201/api/state", shell: 'powershell', kind: 'tester', allow: true },
+  { command: "Select-String -Path docs/*.md -Pattern \"localhost:4317\"", shell: 'powershell', kind: 'builder', allow: true },
+  // R6 project boards
+  { command: "gh project item-edit --id PVTI_1 --project-id PVT_1 --field-id F --single-select-option-id O", shell: 'bash', kind: 'builder', allow: false, rule: 'R6' },
+  { command: "gh project item-add 4 --owner acme --url https://github.com/acme/web/issues/5", shell: 'bash', kind: 'tester', allow: false, rule: 'R6' },
+  { command: "gh project $ACTION 4", shell: 'bash', kind: 'builder', allow: false, rule: 'R6' },
+  { command: "gh api graphql -f query='mutation { updateProjectV2ItemFieldValue(input: { projectId: \"p\", itemId: \"i\", fieldId: \"f\", value: { text: \"x\" } }) { clientMutationId } }'", shell: 'bash', kind: 'builder', allow: false, rule: 'R6' },
+  { command: "gh api graphql -f query='mutation { addProjectV2ItemById(input: { projectId: \"p\", contentId: \"c\" }) { item { id } } }'", shell: 'bash', kind: 'tester', allow: false, rule: 'R6' },
+  { command: "gh \"$GROUP\" item-edit --id PVTI_1", shell: 'bash', kind: 'builder', allow: false, rule: 'R5' },
+  { command: "gh issue edit 5 --body '--add-project'", shell: 'bash', kind: 'builder', allow: true },
+  { command: "gh pr edit 5 --milestone '--remove-project' -b text", shell: 'bash', kind: 'builder', allow: true },
+  { command: 'gh issue edit 5 --title --body --add-project Roadmap', shell: 'bash', kind: 'builder', allow: false, rule: 'R6' },
+  { command: 'gh issue edit 5 --milestone --body --add-project Roadmap', shell: 'bash', kind: 'builder', allow: false, rule: 'R6' },
+  { command: 'gh issue edit 1 -b=note --add-project Roadmap', shell: 'bash', kind: 'builder', allow: false, rule: 'R6' },
+  { command: 'gh pr edit 5 -bx --remove-project=Roadmap', shell: 'bash', kind: 'builder', allow: false, rule: 'R6' },
+  { command: 'case $action in close) gh project close 4 --owner acme ;; esac', shell: 'bash', kind: 'builder', allow: false, rule: 'R3' },
+  { command: 'case $action in add) gh issue edit 5 --add-project Roadmap ;; esac', shell: 'bash', kind: 'builder', allow: false, rule: 'R3' },
+  { command: 'case $action in show) gh project item-list 4 --owner acme ;; esac', shell: 'bash', kind: 'builder', allow: true },
+  { command: "gh api -X PATCH users/pat/projectsV2/3/items/7", shell: 'bash', kind: 'builder', allow: false, rule: 'R6' },
+  { command: "gh api -X POST orgs/acme/projectsV2/3/items", shell: 'bash', kind: 'builder', allow: false, rule: 'R6' },
+  { command: "gh issue edit 5 --add-project Roadmap", shell: 'bash', kind: 'builder', allow: false, rule: 'R6' },
+  { command: "gh pr edit 5 --remove-project=Roadmap", shell: 'bash', kind: 'builder', allow: false, rule: 'R6' },
+  { command: "gh issue edit 5 --add-label bug --body \"use --add-project later\"", shell: 'bash', kind: 'builder', allow: true },
+  { command: "gh project item-list 4 --owner acme", shell: 'bash', kind: 'builder', allow: true },
+  { command: "gh project view 4 --owner acme", shell: 'bash', kind: 'tester', allow: true },
+  { command: "gh api users/pat/projectsV2/3/items", shell: 'bash', kind: 'builder', allow: true },
+  { command: "gh api graphql -f query='{ user(login: \"pat\") { projectV2(number: 3) { items(first: 5) { nodes { id } } } } }'", shell: 'bash', kind: 'tester', allow: true },
+  { command: "gh issue create --title x --body y --project Roadmap", shell: 'bash', kind: 'builder', allow: true },
+  { command: "gh pr create --title x --body y --project Roadmap", shell: 'bash', kind: 'builder', allow: true },
   // ceo
   { command: 'ls', shell: 'bash', kind: 'ceo', allow: false, rule: 'ceo' },
   { command: 'git status', shell: 'bash', kind: 'ceo', allow: false, rule: 'ceo' },

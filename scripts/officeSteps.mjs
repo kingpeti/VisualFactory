@@ -28,6 +28,11 @@ export function clientPort(env = process.env) {
   return Number(env.SWARM_CLIENT_PORT || 5317);
 }
 
+/** The server's environment. Only with --dev is there a Vite port, which passes calls on to the office (server/officeAddress.ts). */
+export function serverEnv(dev, env = process.env) {
+  return { ...env, SWARM_LAUNCHER: '1', SWARM_CLIENT_PORT: dev ? String(clientPort(env)) : undefined };
+}
+
 /** The default branch from `git ls-remote --symref origin HEAD` ("ref: refs/heads/main\tHEAD"), or null. */
 export function parseSymref(output) {
   return /^ref: refs\/heads\/(\S+)\s+HEAD$/m.exec(output)?.[1] ?? null;

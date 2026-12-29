@@ -45,7 +45,7 @@ M2b Linked repositories, limits and human merge of VisualFactory (GitHub milesto
 |---|---|---|---|
 | 1 | #25 | Nothing visible: today's behaviour is pinned | 560, tests only |
 | 2 | #118 | A damaged state file never empties the office | 420 (built: 1750, 1190 of it tests) |
-| 3 | #119 | Agents can't merge or approve through the office's own address | 450 |
+| 3 | #119 | Agents can't merge or approve through the office's own address | 450 (built: about 1120, 450 of it tests and samples) |
 | 4 | #120 | "I approve every merge", per floor or for all | 550 |
 | 5 | #121 | An issue waits for one in another repository | 480 |
 | 6a | #122 | Floors form a project | 460 |
@@ -408,7 +408,7 @@ addresses, read live at each check and not saved in `OfficeRules`, since a kept 
 Rejected: refusing every line that names the address (commit messages, grep), and Playwright's `--blocked-origins`
 (gives the agent no reason).
 
-- [ ] Task 3.1: Know the office's address in a text and in a shell line. (depends on nothing) (#119)
+- [x] Task 3.1: Know the office's address in a text and in a shell line. (depends on nothing) (#119)
   Files: `server/officeAddress.ts`, `server/officeAddress.test.ts` (new).
   `interface OfficeAddress { ports: readonly number[]; trust: BoundaryTrust; ips: () => readonly string[] }`: trust is
   `boundaryTrust`'s (this PC's name, "Office address for links", SWARM_ALLOWED_ORIGINS), ips this computer's own.
@@ -431,7 +431,7 @@ Rejected: refusing every line that names the address (commit messages, grep), an
   Tests: each spelling is found on 4317, not on 43170 or 4400; `otel-collector:4317` isn't the office; no path comes
   back; a 200,000 character line takes under a second. A prototype judged 67 sample lines right. Logging: none.
 
-- [ ] Task 3.2: The rule for shells, web fetches and browser tools on the three CLIs. (depends on 3.1) (#119)
+- [x] Task 3.2: The rule for shells, web fetches and browser tools on the three CLIs. (depends on 3.1) (#119)
   Files: `server/officeRules.ts`, `officeRules.samples.ts`, `cliRules.ts`, `index.ts`, `config.ts`,
   `scripts/office.mjs`, `scripts/officeSteps.mjs` with `.d.mts`, and their tests (edit).
   officeRules.ts: ToolCall gains `{ kind: 'web'; name: string; text: string; code: boolean }`, RuleId 'office', and
@@ -460,7 +460,7 @@ Rejected: refusing every line that names the address (commit messages, grep), an
   a nested url to the office are refused, 5201, 6301, 4400 and an issue body pass; a new port counts at the next call.
   Logging: today's `rules` `denied` lines, with rule 'office'; never the command, path, query or body.
 
-- [ ] Task 3.3: When the office gives no answer. (depends on 3.1 and 3.2) (#119)
+- [x] Task 3.3: When the office gives no answer. (depends on 3.1 and 3.2) (#119)
   Files: `server/clis.ts`, `server/cliRunner.ts`, tests of codexHook, opencodePlugin, cliSession (edit).
   `MAYBE_REFUSED` becomes `maybeRefused(ports: readonly number[]): string`, today's pattern plus
   `(?<!\d)(?:4317|5317)(?!\d)`; without ports today's alone (an empty group matches every line). CODEX_HOOK_SOURCE
@@ -474,7 +474,7 @@ Rejected: refusing every line that names the address (commit messages, grep), an
   written before listen (`setOfficeAddress` with the configured port, then `reconnectClis`) contain that port; the next
   `startCliSession` writes them again only if the port changed. Logging: none.
 
-- [ ] Task 3.4: Refuse writes to GitHub project boards. (depends on nothing) (#119)
+- [x] Task 3.4: Refuse writes to GitHub project boards. (depends on nothing) (#119)
   Files: `server/officeRules.ts`, `server/cliRules.ts`, `server/officeRules.samples.ts`, tests (edit).
   `GH_PROJECT_WRITES` (gh 2.103): close, copy, create, delete, edit, field-create, field-delete, item-add, item-archive,
   item-create, item-delete, item-edit, link, mark-template, unlink. As GH_SETTINGS' `project` they are R6 for every
@@ -485,7 +485,7 @@ Rejected: refusing every line that names the address (commit messages, grep), an
   Tests (samples): item-edit, `gh project $ACTION`, an updateProjectV2ItemFieldValue mutation and `gh api -X PATCH
   users/x/projectsV2/3/items/7` are R6 (allowed today); item-list and a projectsV2 query pass. Logging: as 3.2.
 
-- [ ] Task 3.5: Demo, docs, real CLIs and the PR. (depends on 3.1 to 3.4) (#119)
+- [x] Task 3.5: Demo, docs, real CLIs and the PR. (depends on 3.1 to 3.4) (#119)
   Files: `server/demo.ts`, `server/demo.test.ts`, `scripts/codex-rules.ts`, `scripts/opencode-rules.ts`, docs (edit).
   `demoDeniedOfficeCall(rules: OfficeRules, issueNumber: number, inBox: boolean, office = officeAddress()):
   LogEntry[][]` beside `demoDeniedPush`, when issueNumber % 3 is 1: a curl to this office and the refusal

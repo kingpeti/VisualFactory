@@ -6,7 +6,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { HOME_DIR } from './config.ts';
 import { BoxPty, boxHooksReady, finishedTurn, lookAtBoxCli, readFrom, type BoxCliRecord } from './boxCli.ts';
 import { BOX_HOME, boxSessionDir, signInCommand, tmuxKill } from './boxScripts.ts';
-import { cliLabel, CODEX_HOOK_SOURCE, codexThread, isCli, NOTIFY_SOURCE, OPENCODE_PLUGIN_FILES, STATUSLINE_SOURCE } from './clis.ts';
+import { cliLabel, codexHookSource, codexThread, isCli, NOTIFY_SOURCE, openCodePluginFiles, STATUSLINE_SOURCE } from './clis.ts';
 import { adoptPty, discardPty, hooksReady as keeperHooksReady, keeperPid, leaveKeeper, startKeeper, terminalsAvailable, type Pty } from './ptyClient.ts';
 import type { BoxApi } from './box.ts';
 import type { HeldPty } from './ptyProtocol.ts';
@@ -17,6 +17,7 @@ import type { OfficeTools } from './ceo.ts';
 import { CLAUDE_ALLOW, noDecisionAnswer, toolGuard } from './cliRules.ts';
 import { gitGuardMark, hasGitGuard } from './gitGuard.ts';
 import { debugLog } from './log.ts';
+import { officeAddress } from './officeAddress.ts';
 import { officeRulesSchema, type OfficeRules } from './officeRules.ts';
 import { type AgentTerminal } from './terminal.ts';
 import type { AgentCli, AgentRole } from '../shared/types.ts';
@@ -58,6 +59,7 @@ export let officeUrl = '';
 /** The office's own address, for the hook and MCP endpoints the CLIs call back on. Set once the server listens. */
 export function setOfficeUrl(url: string) {
   officeUrl = url;
+  if (helpersWritten !== null) renewHelpers(); // for CLIs taken back before an office on any free port knew which
 }
 
 interface Route {
@@ -101,22 +103,35 @@ export async function handleMcp(token: string, req: Request, res: Response) {
 
 // ---------- helper scripts ----------
 
-let helpersWritten = false;
+let helpersWritten: string | null = null; // for which ports
 
-/** The status line, notify and plugin scripts the CLIs run. Rewritten once per office start, so updates reach them. */
+/**
+ * The status line, notify and plugin scripts the CLIs run. Rewritten once per office start, so updates reach them, and
+ * again once an office on any free port (SWARM_PORT=0) knows which one it got.
+ */
 export function writeHelpers() {
-  if (helpersWritten) return;
+  const { ports } = officeAddress();
+  if (helpersWritten === ports.join()) return;
   fs.mkdirSync(BIN_DIR, { recursive: true });
   fs.writeFileSync(path.join(BIN_DIR, 'statusline.cjs'), STATUSLINE_SOURCE);
   fs.writeFileSync(path.join(BIN_DIR, 'notify.cjs'), NOTIFY_SOURCE);
-  fs.writeFileSync(path.join(BIN_DIR, 'codex-hook.cjs'), CODEX_HOOK_SOURCE);
+  fs.writeFileSync(path.join(BIN_DIR, 'codex-hook.cjs'), codexHookSource(ports));
   fs.mkdirSync(OPENCODE_PLUGIN, { recursive: true });
-  for (const [name, text] of Object.entries(OPENCODE_PLUGIN_FILES)) {
+  for (const [name, text] of Object.entries(openCodePluginFiles(ports))) {
     const file = path.join(OPENCODE_PLUGIN, name);
     if (!fs.existsSync(file) || fs.readFileSync(file, 'utf8') !== text) fs.writeFileSync(file, text);
   }
   fs.rmSync(path.join(BIN_DIR, 'opencode-plugin.mjs'), { force: true, maxRetries: 3 }); // OpenCode 1's
-  helpersWritten = true;
+  helpersWritten = ports.join();
+}
+
+/** For the CLIs that run already. A failure is tried again for the next new CLI: these go on with what is there, most often the same programs. */
+function renewHelpers() {
+  try {
+    writeHelpers();
+  } catch (error) {
+    console.warn(`could not write the programs CLIs report through to ${BIN_DIR}: those kept running may use older ones`, error);
+  }
 }
 
 // ---------- plumbing ----------
@@ -345,12 +360,7 @@ function dropHeld(heldCli: HeldPty) {
 export async function reconnectClis(terminalFor: (agentId: string) => AgentTerminal | null): Promise<ReconnectedCli[]> {
   const held = await startKeeper(HOME_DIR, handleHook);
   // The CLIs it kept run these too, and an office of another version may have written its own.
-  try {
-    writeHelpers();
-  } catch (error) {
-    // Tried again for the next new CLI. The kept ones go on with what is there, most often the same programs.
-    console.warn(`could not write the programs CLIs report through to ${BIN_DIR}: those kept running may use older ones`, error);
-  }
+  renewHelpers();
   const back: ReconnectedCli[] = [];
   const closing: Promise<void>[] = [];
   for (const heldCli of held) {

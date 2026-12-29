@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vitest';
 import { CLAUDE_ALLOW, noDecisionAnswer } from './cliRules.ts';
-import { CODEX_HOOK_SOURCE, codexHookArgs } from './clis.ts';
+import { codexHookArgs, codexHookSource } from './clis.ts';
 import { HOME_DIR } from './config.ts';
 
 // Codex's hook program, run as Codex runs it: JSON in, JSON out, always exit code 0.
@@ -24,7 +24,7 @@ const office = http.createServer((request, response) => {
 
 beforeAll(async () => {
   fs.mkdirSync(path.dirname(script), { recursive: true });
-  fs.writeFileSync(script, CODEX_HOOK_SOURCE);
+  fs.writeFileSync(script, codexHookSource([4317, 5317]));
   await new Promise<void>((resolve) => office.listen(0, '127.0.0.1', resolve));
 });
 afterAll(() => new Promise((resolve) => office.close(resolve)));
@@ -61,9 +61,9 @@ describe("Codex's hook program", () => {
     ["isn't there", null],
   ])('refuses what the rules could refuse when the office %s, and lets the rest go on', async (_name, url) => {
     answer = {};
-    const risky = [shell('git push origin topic'), shell('git send-pack ../remote.git HEAD:main'), shell('env -i npm run ship'), shell('gh repo edit --visibility public'), shell("cd ..; apply_patch <<'EOF'\n*** Begin Patch\n*** Add File: x\n+x\n*** End Patch\nEOF"), shell('ls\nexport HOME=/tmp/x'), call('Bash', {}), call('mcp__github__create_issue', {}), 'not json',
+    const risky = [shell('curl localhost:$SWARM_PORT/api/state'), shell('git push origin topic'), shell('git send-pack ../remote.git HEAD:main'), shell('env -i npm run ship'), shell('gh repo edit --visibility public'), shell("cd ..; apply_patch <<'EOF'\n*** Begin Patch\n*** Add File: x\n+x\n*** End Patch\nEOF"), shell('ls\nexport HOME=/tmp/x'), shell('curl localhost:4317/api/state'), shell('PORT=5317; curl localhost:$PORT'), call('Bash', {}), call('mcp__github__create_issue', {}), 'not json',
       ...['../x', '/etc/x', 'C:\\x', 'a/../../x', '~/x'].map((file) => call('apply_patch', { command: `*** Begin Patch\n*** Update File: a.ts\n\u00a0*** Move to: ${file}\n*** End Patch` })), call('apply_patch', { command: '*** Begin Patch\n*** End Patch' })];
-    const harmless = [shell('npm test'), call('apply_patch', { command: '*** Begin Patch\n*** Add File: src/x.ts\n+review the release in ../x\n*** End Patch' }), call('update_plan', {})];
+    const harmless = [shell('npm test'), shell('curl localhost:5201'), shell('curl localhost:43170'), shell('SWARM_PORT=4400 node --import tsx server/index.ts --demo & curl localhost:4400/api/state'), call('apply_patch', { command: '*** Begin Patch\n*** Add File: src/x.ts\n+review the release in ../x\n*** End Patch' }), call('update_plan', {})];
     const said = await Promise.all([...risky, ...harmless].map(async (body) => (await hook(body, { url })).said));
     expect(said).toEqual([...risky.map(() => refusal), ...harmless.map(() => ({}))]);
   });
@@ -80,7 +80,7 @@ describe("Codex's hook program", () => {
 
   it('waits longer for the office than the terminal keeper holds a call, and less long than Codex lets it', () => {
     const keeperHolds = Number(/HOOK_WAIT_MS = ([\d_]+)/.exec(fs.readFileSync(path.join(import.meta.dirname, 'ptyHost.ts'), 'utf8'))?.[1].replaceAll('_', ''));
-    const waits = Number(/asks \? (\d+)/.exec(CODEX_HOOK_SOURCE)?.[1]);
+    const waits = Number(/asks \? (\d+)/.exec(codexHookSource([]))?.[1]);
     const allowed = Number(/PreToolUse=.*?timeout=(\d+)/.exec(codexHookArgs('x', true).join(' '))?.[1]) * 1000;
     expect(waits).toBeGreaterThan(keeperHolds);
     expect(waits).toBeLessThan(allowed);
