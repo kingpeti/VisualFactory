@@ -1,0 +1,90 @@
+server/office/cloudAgents.test.ts
+  s_2b04177b47c46a::t_caf98e2971ba09 1-68
+server/office/swarm.ts
+  s_2b04177b47c46a::t_caf98e2971ba09 1-13,15-356,358-6464
+  s_2b04177b47c46a::t_3a138e838a2cff 14,357
+server/office/ticker.ts
+  s_2b04177b47c46a::t_caf98e2971ba09 1-195
+server/office/officeWords.test.ts
+  s_2b04177b47c46a::t_caf98e2971ba09 1-435
+server/office/savedState.test.ts
+  s_2b04177b47c46a::t_caf98e2971ba09 1-138
+server/office/outbox.ts
+  s_2b04177b47c46a::t_caf98e2971ba09 1-241
+server/office/ceoAsks.test.ts
+  s_2b04177b47c46a::t_caf98e2971ba09 1-61
+server/messages/notifier.test.ts
+  s_2b04177b47c46a::t_caf98e2971ba09 9,11
+server/agents/cliProblem.test.ts
+  s_2b04177b47c46a::t_caf98e2971ba09 12-13
+server/office/ceoCli.test.ts
+  s_2b04177b47c46a::t_caf98e2971ba09 1-554
+server/office/mergeRetest.test.ts
+  s_2b04177b47c46a::t_caf98e2971ba09 1-647
+server/cloud/box.ts
+  s_2b04177b47c46a::t_3a138e838a2cff 2
+server/modules.test.ts
+  s_2b04177b47c46a::t_3a138e838a2cff 4,23-24,103-107,178,180
+server/office/sessionStart.test.ts
+  s_2b04177b47c46a::t_caf98e2971ba09 1-638
+server/office/stateRecovery.test.ts
+  s_2b04177b47c46a::t_caf98e2971ba09 1-1057
+server/backend/demo.ts
+  s_2b04177b47c46a::t_caf98e2971ba09 1-1728
+server/office/ticker.test.ts
+  s_2b04177b47c46a::t_caf98e2971ba09 1-145
+server/office/proposals.test.ts
+  s_2b04177b47c46a::t_caf98e2971ba09 1-125
+server/lifecycle/upstreamDrift.test.ts
+  s_2b04177b47c46a::t_caf98e2971ba09 6,8
+server/office/officeLoop.test.ts
+  s_2b04177b47c46a::t_caf98e2971ba09 1-196
+server/backend/backend.ts
+  s_2b04177b47c46a::t_caf98e2971ba09 1-211
+server/office/schedule.test.ts
+  s_2b04177b47c46a::t_caf98e2971ba09 1-348
+server/office/sessionRules.test.ts
+  s_2b04177b47c46a::t_caf98e2971ba09 1-119
+server/backend/demo.test.ts
+  s_2b04177b47c46a::t_caf98e2971ba09 1-202
+server/office/scale.test.ts
+  s_2b04177b47c46a::t_caf98e2971ba09 1-59
+server/office/managerMessages.test.ts
+  s_2b04177b47c46a::t_caf98e2971ba09 1-72
+server/office/cloudSignIn.test.ts
+  s_2b04177b47c46a::t_caf98e2971ba09 1-276
+server/office/mergeRaces.test.ts
+  s_2b04177b47c46a::t_caf98e2971ba09 1-433
+server/office/outbox.test.ts
+  s_2b04177b47c46a::t_caf98e2971ba09 1-167
+package.json
+  s_2b04177b47c46a::t_3a138e838a2cff 38-39
+server/lifecycle/stateFile.test.ts
+  s_2b04177b47c46a::t_caf98e2971ba09 6,8
+server/office/restartOffice.test.ts
+  s_2b04177b47c46a::t_caf98e2971ba09 1-210
+server/office/voiceKey.test.ts
+  s_2b04177b47c46a::t_caf98e2971ba09 1-36
+server/office/mergeHolds.test.ts
+  s_2b04177b47c46a::t_caf98e2971ba09 1-376
+server/index.ts
+  s_2b04177b47c46a::t_caf98e2971ba09 13,15,73
+server/office/savedOffice.samples.ts
+  s_2b04177b47c46a::t_caf98e2971ba09 1-219
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8faf8dbf16e866fb0b152e9edc93e2845424954b",
+  "prompts": {},
+  "sessions": {
+    "s_2b04177b47c46a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "23326b94-69a1-40d9-887d-ac86b5b528d8",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Peter Szabó <peti@msoft.hu>"
+    }
+  }
+}
