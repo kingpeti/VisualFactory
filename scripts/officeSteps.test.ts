@@ -75,7 +75,7 @@ describe('stepsFor', () => {
 
   it('installs when the root package.json or lockfile changed', () => {
     expect(stepsFor(['package-lock.json'], { startMode: false })).toEqual({ install: true, build: false });
-    expect(stepsFor(['server/swarm.ts', 'package.json'], { startMode: false }).install).toBe(true);
+    expect(stepsFor(['server/office/swarm.ts', 'package.json'], { startMode: false }).install).toBe(true);
   });
 
   it("ignores other folders' package files", () => {

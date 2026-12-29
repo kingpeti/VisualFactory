@@ -56,7 +56,7 @@ client/  Vite + React + react-three-fiber (toon materials, canvas textures)
 bin/cubefarm.js  the `npx cubefarm` command: checks the machine, starts the server, opens the browser
 scripts/office.mjs  the launcher for a checkout (npm run dev / demo / start): runs the office and updates it
 server/  Node + Express + ws
-  swarm.ts                    orchestrator: floors, agents, scheduling, persistence, websocket fan-out
+  office/swarm.ts             orchestrator: floors, agents, scheduling, persistence, websocket fan-out
   agents/agentRunner.ts       the older Agent SDK runtime (Settings → How agents run): Claude Code through the SDK, as a log
   agents/cliRunner.ts         the default: one agent as the real CLI (Claude Code, Codex, OpenCode) in a pseudo-terminal: hooks, turn endings, the CEO's tools over MCP
   agents/cliSession.ts        the session in such a CLI: its state, hooks and endings (cliStart.ts: starting a new one; cliShots.ts: its screenshots)
@@ -68,7 +68,7 @@ server/  Node + Express + ws
   repos/workspace.ts          clones + per-agent git worktrees
   previews/previews.ts        one preview per floor, and the PR theatre's PR previews: ports, statuses, start / stop
   previews/previewRunner.ts   checkout, install and run a floor's app in its preview worktree
-  demo.ts                     fake GitHub and fake agents for `npm run demo`
+  backend/demo.ts             fake GitHub and fake agents for `npm run demo`
 shared/types.ts   the websocket / REST contract
 ```
 

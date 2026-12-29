@@ -4,13 +4,13 @@
 
 VisualFactory is a brownfield TypeScript monolith (cubefarm fork): one Node process (Express 5 + ws) orchestrates
 coding-agent CLI sessions and serves a React Three Fiber client. The server is a set of modules, one folder each, around
-one large orchestrator (`server/swarm.ts`, class `Swarm`), with a single explicit port, the `Backend` interface
-(`server/backend.ts`), implemented by `realBackend` and faked by `createDemoBackend()` (`server/demo.ts`).
+one large orchestrator (`server/office/swarm.ts`, class `Swarm`), with a single explicit port, the `Backend` interface
+(`server/backend/backend.ts`), implemented by `realBackend` and faked by `createDemoBackend()` (`server/backend/demo.ts`).
 
 Structured Modules fits because the project needs boundaries for the coming workflow layer (owner's CubeFarm Next RFC)
 without the ceremony of full hexagonal folders, and because the existing style already is "pure helpers + one port +
 demo fake". New feature areas become modules with a pure core, small port interfaces and demo fakes. The existing files
-are being moved from one flat folder into modules (D-006, `.ai-factory/plans/feature-visual-server-modules.md`).
+were moved from one flat folder into modules (D-006, `.ai-factory/plans/feature-visual-server-modules.md`).
 
 ## Decision Rationale
 
@@ -23,7 +23,7 @@ are being moved from one flat folder into modules (D-006, `.ai-factory/plans/fea
 ## Folder Structure
 
 ```
-server/                         # one folder per module, imports with .ts extensions; files not moved yet are directly in it
+server/                         # one folder per module, imports with .ts extensions
   modules.test.ts               # the modules, and which others each may use
   core/                         # configuration, running commands, log, secrets, the request boundary, REST input
   rules/                        # what agents may do: tool calls, shell lines, the office's own address, the git guard
@@ -37,11 +37,9 @@ server/                         # one folder per module, imports with .ts extens
   previews/                     # floors' previews, the PR theatre, and previews through the office's address
   lifecycle/                    # the office's own start and end: lock, state file, recovery, watchdog, self-update
   agents/                       # agents' sessions: the coding CLIs, the Agent SDK, their prompts, and the CEO's tools
+  backend/                      # the Backend port: realBackend (gh, git, disk, sessions), and the demo that fakes every method
+  office/                       # the Swarm orchestrator (issue -> build -> QA -> fix -> merge loop), websocket fan-out, activity tickers
   index.ts                      # composition root: picks real/demo Backend, REST routes, websockets
-  swarm.ts                      # Swarm orchestrator (legacy issue -> build -> QA -> fix -> merge loop)
-  backend.ts                    # Backend port + realBackend adapter (gh, git, disk, sessions)
-  demo.ts                       # demo Backend + fake sessions (must cover every Backend method)
-  outbox.ts                     # websocket fan-out (patches, terminal lines per watch)
   workflows/                    # NEW module (RFC): workflow domain layer
     engine.ts                   # pure: definition + persisted state -> next stage commands
     definition.ts               # pure: parse/validate/canonicalize/hash workflow definitions
@@ -65,21 +63,21 @@ client/src/                     # existing: world/ (3D), ui/ (overlays), pocket/
 - ✅ `server/index.ts` (composition root) wires `Swarm`, `Backend` and, when present, the workflow module
 - ✅ A server module -> its own files (`./x.ts`), `shared/` (`#shared/x.ts`) and the modules listed for it in
   `server/modules.test.ts`, by name (`#core/exec.ts`); type imports count too, tests are exempt
-- ❌ A server module -> a file still directly in `server/`, or a module listed below it
+- ❌ A server module -> `server/index.ts`, or a module listed below it
 - ✅ `server/workflows/*` (M3, when all modules are in place) -> `#shared/workflows/*` and `core`; its executors also
   `backend` and `agents`, and only `bridge.ts` also `office`
 - ✅ `server/workflows/bridge.ts` -> `Swarm` public methods only
 - ✅ `client/src/*` -> `shared/*` (types and pure rules), never `server/*`
 - ✅ pure modules (`engine.ts`, `definition.ts`, `shared/*`) import nothing with side effects
-- ❌ `server/swarm.ts` -> `server/workflows/*` internals (only through a narrow hook the bridge registers)
+- ❌ `server/office/swarm.ts` -> `server/workflows/*` internals (only through a narrow hook the bridge registers)
 - ❌ workflow engine -> GitHub/git/CLI directly (side effects go through executors and the `Backend` port)
 - ❌ `shared/*` -> `server/*` or `client/*`
 - ❌ executors reading or mutating `Swarm`'s private maps
-- ❌ circular imports between `server/workflows/` and `server/swarm.ts`
+- ❌ circular imports between `server/workflows/` and `server/office/swarm.ts`
 
 ## Layer/Module Communication
 
-- Server -> client: snapshot on connect, then typed `ServerEvent`s through `Swarm.broadcast` / `server/outbox.ts`;
+- Server -> client: snapshot on connect, then typed `ServerEvent`s through `Swarm.broadcast` / `server/office/outbox.ts`;
   workflow events are additive event kinds in `shared/types.ts`, handled in `client/src/store.ts` `apply`.
 - Client -> server: REST commands under `/api` (no polling for state); errors as `HttpError` -> `{ error }`.
 - Workflow layer -> legacy loop: `WorkflowBridge` (`startDevelopment`, `observePullRequest`, `requestQa`,
@@ -121,8 +119,8 @@ Still open: ADR-006 (workflow storage) and ADR-008 (approval identity in local m
 
 - **New Features:** New feature areas follow the module layout above (pure core + port + adapters + demo fake +
   tests next to code) where practical.
-- **Existing Code:** Files move into their module only in the PRs of D-006's plan, with no other changes than the cuts it
-  names. `swarm.ts` is documented as-is: prefer extracting pure helpers, but do not restructure unrelated code.
+- **Existing Code:** Every server file is in a module (D-006); a new one goes into the module it belongs to. `swarm.ts`
+  is documented as-is: prefer extracting pure helpers, but do not restructure unrelated code.
 - **Interoperability:** New code reaches `Swarm` through `WorkflowBridge` and public methods; it does not refactor
   `Swarm` for structural alignment.
 

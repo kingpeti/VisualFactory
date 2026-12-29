@@ -88,8 +88,8 @@ on the import graph.
 - [x] Both rule scripts pass on the real CLIs (stand-in model)
 
 ### PR 5 (#153): backend and office
-- [ ] Move them; `swarm.ts` takes `APP_ROOT`; whole-office tests go to `office`
-- [ ] `server/modules.test.ts` refuses new files directly in `server/`
+- [x] Move them; `swarm.ts` takes `APP_ROOT`; whole-office tests go to `office`
+- [x] `server/modules.test.ts` refuses new files directly in `server/`
 
 ### PR 6 (#154): helper scripts stay on Node
 - [ ] Every script the office starts or has started (hooks, MCP helper, notify, status line, git guard, the terminal

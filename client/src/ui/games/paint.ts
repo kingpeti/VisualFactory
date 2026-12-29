@@ -7,7 +7,7 @@ export { SANS, roundRect };
 export const INK = '#1f1d2b';
 export const PAPER = '#fffdf6';
 export const MUTED = '#6c7086';
-/** The office floor colours (server/swarm.ts FLOOR_COLORS). */
+/** The office floor colours (server/office/swarm.ts FLOOR_COLORS). */
 export const FLOOR = ['#ff8a5b', '#4fb3e8', '#8fd14f', '#c77dff', '#ffc93c', '#ff6fb5', '#2ec4b6', '#f25f5c'];
 
 /** A rounded toon block: fill, a lighter top, a darker bottom and an ink outline. */

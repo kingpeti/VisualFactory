@@ -10,7 +10,7 @@ import { Box } from './Toon';
 
 // The floor's activity ticker: a thin LED strip hung from the ceiling across the top of the whiteboard, scrolling what
 // just happened here ("Ken opened PR #212 ◆ Marple passed PR #205 ◆ CI red on #198 ◆ #204 merged 🎉"). The server
-// writes the lines (server/ticker.ts). The tape is painted onto a canvas only when a new line arrives; scrolling
+// writes the lines (server/office/ticker.ts). The tape is painted onto a canvas only when a new line arrives; scrolling
 // slides the texture along, so a frame paints nothing.
 
 const STRIP = { w: BOARD.w + 0.24, h: 0.18, y: WALL_H - 0.135, z: BOARD.z + 0.2 };

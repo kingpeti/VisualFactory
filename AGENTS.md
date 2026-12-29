@@ -48,10 +48,10 @@ docs/           # agents, cloud, fork, how-it-works, pocket, voice
 | File | Purpose |
 |------|---------|
 | `server/index.ts` | Server entry: real or demo backend, REST under `/api`, `/ws` and `/ws/term` websockets, serves `dist/` |
-| `server/core/`, `server/rules/`, `server/repos/`, `server/terminal/`, `server/world/`, `server/pipeline/`, `server/messages/`, `server/history/`, `server/cloud/`, `server/previews/`, `server/lifecycle/`, `server/agents/` | Modules: configuration, commands, log, REST input; the office rules and git guard; GitHub, clones and machines; terminals and their keeper; visitors and the weather; the build, QA and merge rules; notifications and voice; the journal, ledger and metrics; cloud agents; previews; the office's start, lock and update; agents' sessions, their CLIs and prompts, and the CEO's tools. `server/modules.test.ts` lists what each may import |
-| `server/swarm.ts` | Orchestrator: floors, agents, scheduling, build -> QA -> fix -> merge loop, CEO jobs, persistence |
-| `server/backend.ts` | `Backend` interface (GitHub, git, disk, sessions) and the real implementation |
-| `server/demo.ts` | Demo backend: fakes for every `Backend` method |
+| `server/core/`, `server/rules/`, `server/repos/`, `server/terminal/`, `server/world/`, `server/pipeline/`, `server/messages/`, `server/history/`, `server/cloud/`, `server/previews/`, `server/lifecycle/`, `server/agents/`, `server/backend/`, `server/office/` | Modules: configuration, commands, log, REST input; the office rules and git guard; GitHub, clones and machines; terminals and their keeper; visitors and the weather; the build, QA and merge rules; notifications and voice; the journal, ledger and metrics; cloud agents; previews; the office's start, lock and update; agents' sessions, their CLIs and prompts, and the CEO's tools; the backend and its demo; the orchestrator. `server/modules.test.ts` lists what each may import |
+| `server/office/swarm.ts` | Orchestrator: floors, agents, scheduling, build -> QA -> fix -> merge loop, CEO jobs, persistence |
+| `server/backend/backend.ts` | `Backend` interface (GitHub, git, disk, sessions) and the real implementation |
+| `server/backend/demo.ts` | Demo backend: fakes for every `Backend` method |
 | `server/agents/cliRunner.ts` | Terminal runtime: an agent as the real CLI in a node-pty |
 | `server/agents/cliSession.ts`, `server/agents/cliStart.ts`, `server/agents/cliShots.ts` | The office's session in that CLI, the start of a new one, and its screenshots |
 | `server/agents/ceo.ts` | CEO office MCP tools, system and job prompts |
