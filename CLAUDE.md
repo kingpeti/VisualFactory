@@ -69,9 +69,11 @@ browser with the Playwright tools, and put screenshots in the PR. `.github/workf
 
 ## Code map
 
-Server (`server/`, Node + Express 5 + ws, run by tsx in development; esbuild bundles it into `dist-server/` for npm):
+Server (`server/`, Node + Express 5 + ws, run by tsx in development; esbuild bundles it into `dist-server/` for npm).
+Its files are moving into modules, one folder each (D-006, `.ai-factory/plans/feature-visual-server-modules.md`);
+`modules.test.ts` lists them and what each may import:
 - `index.ts`: entry; picks the real or demo backend, REST routes under `/api`, the `/ws` and `/ws/term` websockets, serves `dist/`, shutdown.
-- `config.ts`: `SWARM_PORT` (default 4317), `SWARM_HOST` (default 127.0.0.1; `npx cubefarm --host`), `SWARM_HOME` (default `~/.cubefarm`), `--demo`, state file, intervals,
+- `core/config.ts`: `SWARM_PORT` (default 4317), `SWARM_HOST` (default 127.0.0.1; `npx cubefarm --host`), `SWARM_HOME` (default `~/.cubefarm`), `--demo`, state file, intervals,
   the default projects folder.
 - `swarm.ts`: the orchestrator. Floors, agents, scheduling/auto-assign, build → QA → fix → merge loop, team changes
   (the CEO's `scale_team`, lobby approvals), CEO job queue, phone messages, persistence (`state.json` / `demo-state.json`), websocket fan-out (through
@@ -110,7 +112,7 @@ Server (`server/`, Node + Express 5 + ws, run by tsx in development; esbuild bun
 - `gitGuard.ts`: the git guard (#18), for every CLI, in a session's environment only: a pre-push hook from
   `GIT_CONFIG_COUNT` / `_KEY_n` / `_VALUE_n` (its script is `GIT_GUARD_SOURCE`, written to `<SWARM_HOME>/bin` and into a
   Box), and no GitHub login for sessions that aren't a builder's.
-- `versions.ts`: `versionAtLeast(text, floor)` for whatever a tool's `--version` prints.
+- `core/versions.ts`: `versionAtLeast(text, floor)` for whatever a tool's `--version` prints.
 - Cloud agents (docs/cloud.md, opt-in; `PersistedAgent.host === 'box'`): `cloud.ts` is the account (the Upstash key and
   pasted keys in `secrets.json`, `CUBEFARM_CLAUDE_TOKEN` read from the environment and never saved, credential
   resolution, `CloudView`); `box.ts` the only importer of `@upstash/box` (`BoxApi`, which the demo fakes);
@@ -127,20 +129,20 @@ Server (`server/`, Node + Express 5 + ws, run by tsx in development; esbuild bun
 - `workspace.ts`: floor checkouts, the preview worktrees (`<SWARM_HOME>/workspaces/<owner>__<repo>/desks/<name>`),
   local machines (clone, worktree, branch sweep, removal with leftovers), fast-forwarding main, a git lock per clone,
   stopping processes an agent left running.
-- `exec.ts`: `run` / `git` / `gh`: `execFile` without a shell, prompts disabled, `CommandError` with stderr.
+- `core/exec.ts`: `run` / `git` / `gh`: `execFile` without a shell, prompts disabled, `CommandError` with stderr.
 - `previews.ts`: one preview per floor: ports (6300 + floor), statuses, config validation; and the PR theatre's PR
   previews (`prTheatre.ts`: their slots, ports, eviction and idle stop, pure; `syncProxy.ts`: compare mode's synced scrolling).
   `previewGateway.ts`: previews through the office's own address at `/preview/<port>/` for other devices, with a
   service worker keeping the apps' root paths under it.
-- `requestBoundary.ts`: the request boundary (#14), in front of every request and websocket upgrade: refuses Hosts it
+- `core/requestBoundary.ts`: the request boundary (#14), in front of every request and websocket upgrade: refuses Hosts it
   doesn't answer to (DNS rebinding) and other sites' Origins and Fetch Metadata (CSRF); trusts loopback, IP addresses,
   this PC's name, `.ts.net`, "Office address for links" and `SWARM_ALLOWED_ORIGINS`; pure `checkRequest`, adapters.
 - `qaShots.ts`: QA's screenshots of each PR's latest round, kept for the app viewer's QA panel.
 - `previewRunner.ts`: checks out, installs and runs a floor's app in its preview worktree; kills the process tree.
-- `httpError.ts`: `HttpError(status, message)`.
-- `restInput.ts`: REST input (D-004): `parse(schema, value)` (HttpError 400 `field: problem`) and the routes' zod
+- `core/httpError.ts`: `HttpError(status, message)`.
+- `core/restInput.ts`: REST input (D-004): `parse(schema, value)` (HttpError 400 `field: problem`) and the routes' zod
   schemas; server-only.
-- `officeRules.ts`: the office rules (#17), pure: `checkToolCalls(rules, calls)` judges `ToolCall`s for a kind
+- `rules/officeRules.ts`: the office rules (#17), pure: `checkToolCalls(rules, calls)` judges `ToolCall`s for a kind
   (builder, tester, read-only, ceo); `sessionRules` makes builder, tester or CEO rules (no session is read-only yet);
   `officeRules.samples.ts` holds lines with their verdicts.
 - `cliRules.ts`: the office rules for Claude Code (both runtimes), Codex and OpenCode: their tool calls as `ToolCall`s, the
@@ -148,11 +150,11 @@ Server (`server/`, Node + Express 5 + ws, run by tsx in development; esbuild bun
   tools OpenCode goes without (`opencodePermissions`), `sessionRulesOf(opts)`; and what keeps the CEO read-only (`CLAUDE_CEO_DENIED_TOOLS`, `codexCeoArgs`,
   `opencodeCeoPermissions`) and what each CLI calls the office's tools (`officeToolName`). Codex's hook program is
   `codexHookSource` in `clis.ts`.
-- `shellCommands.ts`: `splitCommands(text, shell)`: a bash, PowerShell or cmd line as the commands it runs (null when
+- `rules/shellCommands.ts`: `splitCommands(text, shell)`: a bash, PowerShell or cmd line as the commands it runs (null when
   it can't be read safely), for officeRules.ts.
-- `officeAddress.ts`: the office's own address in a text, in code and in a shell line's commands (#119): agents don't
+- `rules/officeAddress.ts`: the office's own address in a text, in code and in a shell line's commands (#119): agents don't
   call the office. `index.ts` sets it (`setOfficeAddress`) before kept CLIs are taken back; the rules read it at each call.
-- `log.ts`: `debugLog(scope, message, data?)`, verbose logs printed only when `SWARM_DEBUG` turns the scope on (`1` or
+- `core/log.ts`: `debugLog(scope, message, data?)`, verbose logs printed only when `SWARM_DEBUG` turns the scope on (`1` or
   `*` for all, or a list like `merge,holds`).
 - `officeUpdate.ts`: the office's self-update: the drain decision, the launcher contract (IPC, `last-update.json`).
 - `officeLock.ts`: one office per `SWARM_HOME`: `claimOffice` makes `<SWARM_HOME>/office.lock/<epoch>` (pid, port), takes over a dead
@@ -165,7 +167,7 @@ Server (`server/`, Node + Express 5 + ws, run by tsx in development; esbuild bun
 - `presence.ts`: shared presence: relays tabs' poses, emotes and pings on `/ws` to their floor (pure interest and rate
   rules), never saved; `demoVisitors.ts` walks the demo's fake visitors. Names and limits in `shared/presence.ts`.
 - `voice.ts`: phone messages read aloud (docs/voice.md): the ElevenLabs key in `secrets.json`, voices, cached clips;
-  `elevenlabs.ts` is its REST client. The words spoken come from `shared/speech.ts`. `secrets.ts`: that file's reads and merged writes.
+  `elevenlabs.ts` is its REST client. The words spoken come from `shared/speech.ts`. `core/secrets.ts`: that file's reads and merged writes.
 - `notifier.ts`: notifications (docs/pocket.md): the rate-limited fan-out to open tabs (desktop), Web Push and the chat
   apps' webhooks (secrets in `secrets.json`, push keys and devices in `push.json`), behind `Backend.notify`; `notify.ts`
   is its pure part (formatting, the per-event rate limit, webhook checks), `webPush.ts` VAPID and RFC 8291 encryption,
@@ -233,7 +235,8 @@ Client (`client/`, Vite root; React 19, R3F, drei, zustand):
 ## Conventions
 
 - ESM TypeScript everywhere (`"type": "module"`), strict, `noUnusedLocals`/`Parameters`. The server runs through
-  tsx and imports with `.ts` extensions (`import { run } from './exec.ts'`); client files import without extensions.
+  tsx and imports with `.ts` extensions, `./` inside a module and by name across modules (`#core/exec.ts`,
+  `#shared/types.ts`: `imports` in `package.json`); client files import without extensions.
 - Comments are sparse and say why: a short header comment per file describing its role, `/** */` on exported
   functions and interface fields when the name isn't enough, inline notes for Windows or safety reasons, and
   `// ---------- section ----------` dividers in long files. No commented-out code.
@@ -244,11 +247,11 @@ Client (`client/`, Vite root; React 19, R3F, drei, zustand):
   batched as `agents` / `repos` patches and terminal lines as `logs` / `latest`, only for what the tab shows
   (`server/outbox.ts`). Add new state to `shared/types.ts`, the snapshot and an event, and handle it in `store.ts`'s
   `apply`. REST is for commands, not for polling state. A big company must fit `server/scale.test.ts`'s budgets.
-- Browser-facing routes sit behind the request boundary (`server/requestBoundary.ts`); callers that aren't browsers
+- Browser-facing routes sit behind the request boundary (`server/core/requestBoundary.ts`); callers that aren't browsers
   (CLI hooks, MCP, notify scripts, curl) send no Origin and pass.
 - REST errors: throw `HttpError(4xx, message)`; the handler in `index.ts` returns `{ error }` JSON, anything else
   is a logged 500.
-- REST input (D-004): a route with a JSON body parses it with `parse(schema, req.body)` from `server/restInput.ts`,
+- REST input (D-004): a route with a JSON body parses it with `parse(schema, req.body)` from `server/core/restInput.ts`,
   which answers 400 `field: problem; ...` (`request: ...` for the body itself). Schemas live in `restInput.ts`
   (server-only: zod in `shared/` would ship to phones) and check shape, types, enums and generous caps; user-facing
   limits, state rules (404/409) and the tested sanitizers stay in Swarm, typed `z.unknown()` at the route. Complete

@@ -3,14 +3,14 @@
 ## Overview
 
 VisualFactory is a brownfield TypeScript monolith (cubefarm fork): one Node process (Express 5 + ws) orchestrates
-coding-agent CLI sessions and serves a React Three Fiber client. The server is a set of flat, focused modules around
+coding-agent CLI sessions and serves a React Three Fiber client. The server is a set of modules, one folder each, around
 one large orchestrator (`server/swarm.ts`, class `Swarm`), with a single explicit port, the `Backend` interface
 (`server/backend.ts`), implemented by `realBackend` and faked by `createDemoBackend()` (`server/demo.ts`).
 
 Structured Modules fits because the project needs boundaries for the coming workflow layer (owner's CubeFarm Next RFC)
 without the ceremony of full hexagonal folders, and because the existing style already is "pure helpers + one port +
-demo fake". New feature areas become modules with a pure core, small port interfaces and demo fakes; existing modules
-are documented as they are and are not reshuffled.
+demo fake". New feature areas become modules with a pure core, small port interfaces and demo fakes. The existing files
+are being moved from one flat folder into modules (D-006, `.ai-factory/plans/feature-visual-server-modules.md`).
 
 ## Decision Rationale
 
@@ -23,7 +23,10 @@ are documented as they are and are not reshuffled.
 ## Folder Structure
 
 ```
-server/                         # existing: flat modules, imports with .ts extensions
+server/                         # one folder per module, imports with .ts extensions; files not moved yet are directly in it
+  modules.test.ts               # the modules, and which others each may use
+  core/                         # configuration, running commands, log, secrets, the request boundary, REST input
+  rules/                        # what agents may do: tool calls, shell lines, the office's own address
   index.ts                      # composition root: picks real/demo Backend, REST routes, websockets
   swarm.ts                      # Swarm orchestrator (legacy issue -> build -> QA -> fix -> merge loop)
   backend.ts                    # Backend port + realBackend adapter (gh, git, disk, sessions)
@@ -51,7 +54,11 @@ client/src/                     # existing: world/ (3D), ui/ (overlays), pocket/
 ## Dependency Rules
 
 - ✅ `server/index.ts` (composition root) wires `Swarm`, `Backend` and, when present, the workflow module
-- ✅ `server/workflows/*` -> `shared/workflows/*`, `server/exec.ts`, `server/httpError.ts`
+- ✅ A server module -> its own files (`./x.ts`), `shared/` (`#shared/x.ts`) and the modules listed for it in
+  `server/modules.test.ts`, by name (`#core/exec.ts`); type imports count too, tests are exempt
+- ❌ A server module -> a file still directly in `server/`, or a module listed below it
+- ✅ `server/workflows/*` (M3, when all modules are in place) -> `#shared/workflows/*` and `core`; its executors also
+  `backend` and `agents`, and only `bridge.ts` also `office`
 - ✅ `server/workflows/bridge.ts` -> `Swarm` public methods only
 - ✅ `client/src/*` -> `shared/*` (types and pure rules), never `server/*`
 - ✅ pure modules (`engine.ts`, `definition.ts`, `shared/*`) import nothing with side effects
@@ -86,15 +93,17 @@ client/src/                     # existing: world/ (3D), ui/ (overlays), pocket/
 
 ## Decisions
 
-Owner decisions of 2026-11-14. They override upstream cubefarm conventions where they differ.
+Owner decisions of 2026-11-14 (D-006 and D-007: 2026-12-29). They override upstream cubefarm conventions where they differ.
 
 | ID | Decision | Consequence |
 |----|----------|-------------|
 | D-001 | OpenCode: support only the latest OpenCode (2.x) | OpenCode 1.x code paths (plugin format, `--model`, the #311 local-model config, CEO on OpenCode) are migrated, not kept side by side; upstream sync in `clis.ts` / `cliRunner.ts` costs more |
 | D-002 | UI: a 2D dashboard in addition to the 3D office | supermini/AI-2DFarm's dashboard is the base; both views stay, the 3D office is not removed |
 | D-003 | Hosting: local single-user first; team/hosted mode (auth, RBAC, remote workers) only after the current feature list is built | Approvals in local mode are attested by the local manager; hosted concerns stay out of the MVP |
-| D-004 | REST validation: zod schemas at the route | Every JSON-body route parses its body with zod through `server/restInput.ts` (the send-back and request-changes notes through `server/sendBack.ts`); agent callbacks (`/api/hooks`, `/api/mcp`) and the raw `/api/voice/transcribe` are exempt |
+| D-004 | REST validation: zod schemas at the route | Every JSON-body route parses its body with zod through `server/core/restInput.ts` (the send-back and request-changes notes through `server/sendBack.ts`); agent callbacks (`/api/hooks`, `/api/mcp`) and the raw `/api/voice/transcribe` are exempt |
 | D-005 | Enforcement: hooks, per-CLI permission rules and sandboxes are wanted | Office rules (read-only reviewers, no pushes to the default branch, no merging by agents) get enforced per CLI where supported, not only prompted |
+| D-006 | Server files live in modules, one folder each, without a framework | Fourteen modules, moved in five PRs (`.ai-factory/plans/feature-visual-server-modules.md`); `server/modules.test.ts` refuses other imports. NestJS was considered: it checks only injected providers and would need every route rewritten; it can still go on top later. Upstream changes to moved files are carried over as docs/fork.md says |
+| D-007 | The server can run on Bun, after the modules | Node stays the default and the fallback until an office has run on Bun with real agents; the scripts that agents' CLIs and git call stay on Node, because a repository's `bunfig.toml` can run code before them on Bun; npm and Vitest stay |
 | ADR-007 | The legacy issue -> build -> QA -> fix -> merge loop is one atomic `cubefarm.development` stage in the workflow MVP | Specialist reviews and approvals gate the merge through the legacy merge gate as typed refusal reasons (like merge holds), not as separate stages after it |
 
 Still open: ADR-006 (workflow storage) and ADR-008 (approval identity in local mode).
@@ -103,8 +112,8 @@ Still open: ADR-006 (workflow storage) and ADR-008 (approval identity in local m
 
 - **New Features:** New feature areas follow the module layout above (pure core + port + adapters + demo fake +
   tests next to code) where practical.
-- **Existing Code:** The flat `server/` modules and `swarm.ts` are documented as-is. When modifying them, prefer
-  extracting pure helpers, but do not restructure unrelated code (upstream sync and parallel PRs depend on it).
+- **Existing Code:** Files move into their module only in the PRs of D-006's plan, with no other changes than the cuts it
+  names. `swarm.ts` is documented as-is: prefer extracting pure helpers, but do not restructure unrelated code.
 - **Interoperability:** New code reaches `Swarm` through `WorkflowBridge` and public methods; it does not refactor
   `Swarm` for structural alignment.
 
@@ -121,7 +130,7 @@ export type StageOutcome =
   | { kind: 'blocked'; reason: string; retriable: boolean };
 
 // server/workflows/engine.ts (pure: no I/O, no clock, no randomness passed in implicitly)
-import type { WorkflowDefinition, StageRunState, StageCommand } from '../../shared/workflows/types.ts';
+import type { WorkflowDefinition, StageRunState, StageCommand } from '#shared/workflows/types.ts';
 
 /** The stages that may start now, given the pinned definition and what has already happened. */
 export function nextCommands(definition: WorkflowDefinition, runs: readonly StageRunState[]): StageCommand[] {
@@ -143,7 +152,7 @@ export interface WorkflowStore {
 
 ```typescript
 // server/workflows/bridge.ts
-import type { Swarm } from '../swarm.ts';
+import type { Swarm } from '#office/swarm.ts';
 
 export interface WorkflowBridge {
   startDevelopment(repo: string, issueNumber: number): Promise<void>;

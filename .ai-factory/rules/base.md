@@ -13,7 +13,8 @@
 
 ## Module Structure
 
-- `server/`: Node orchestrator; imports use `.ts` extensions (`import { run } from './exec.ts'`)
+- `server/`: Node orchestrator, moving into modules, one folder each (`server/modules.test.ts` lists them and what each
+  may use); imports use `.ts` extensions, `./` inside a module and names across modules (`#core/exec.ts`)
 - `client/src/`: Vite root; imports without extensions; `world/` (3D), `ui/` (HTML overlays), `pocket/` (2D phone),
   `photo/` (lazy photo mode)
 - `shared/`: contract and pure rules imported by both sides (`types.ts` is the REST/websocket contract)
@@ -25,8 +26,8 @@
 ## Error Handling
 
 - REST: throw `HttpError(status, message)`; the handler in `server/index.ts` returns `{ error }` JSON, anything else is a
-  logged 500; request bodies are parsed with zod through `parse()` in `server/restInput.ts` (400 `field: problem`)
-- CLI calls go through `server/exec.ts` (`run`/`git`/`gh`): `execFile` without a shell, prompts disabled,
+  logged 500; request bodies are parsed with zod through `parse()` in `server/core/restInput.ts` (400 `field: problem`)
+- CLI calls go through `server/core/exec.ts` (`run`/`git`/`gh`): `execFile` without a shell, prompts disabled,
   `CommandError` carrying stderr and exit code
 - CEO tools: zod input schemas, errors worded so the CEO can act on them
 - Never swallow errors silently; surface skipped work and failures
