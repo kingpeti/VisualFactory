@@ -10,9 +10,9 @@ import { CLIP_MAX_BYTES, CLIP_TOO_BIG } from '../shared/clipLimits.ts';
 import { DAY_PARTS } from '../shared/speech.ts';
 import { ALLOWED_ORIGINS, CLIENT_PORT, DEMO, DEMO_SCALE, HOME_DIR, HOST, PORT, STATE_FILE, VERSION, WORKSPACE_ROOT, isLoopback, localAddress, networkUrls, ownAddresses } from '#core/config.ts';
 import { MACHINES_DIR } from '#repos/workspace.ts';
-import { realBackend } from './backend.ts';
+import { realBackend } from '#backend/backend.ts';
 import { handleHook, handleMcp, setOfficeUrl } from '#agents/cliRunner.ts';
-import { createDemoBackend } from './demo.ts';
+import { createDemoBackend } from '#backend/demo.ts';
 import { parseRange } from '#history/journal.ts';
 import { underLauncher } from '#lifecycle/officeUpdate.ts';
 import { serviceWorkerSource, swVersion } from '#messages/pwa.ts';
@@ -70,7 +70,7 @@ import { debugLog } from '#core/log.ts';
 import { setOfficeAddress } from '#rules/officeAddress.ts';
 import { claimOffice } from '#lifecycle/officeLock.ts';
 import { StateFileError } from '#lifecycle/stateFile.ts';
-import { HttpError, Swarm } from './swarm.ts';
+import { HttpError, Swarm } from '#office/swarm.ts';
 
 // One office per SWARM_HOME, claimed before anything touches the home (a test importing this file would claim its own per-file home).
 // 'exit' also covers shutdown's process.exit, the force exit and a crash; a killed office leaves a dead pid for the next takeover.

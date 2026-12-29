@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { SessionHandle } from '#agents/agentRunner.ts';
-import { createDemoBackend } from './demo.ts';
+import { createDemoBackend } from '#backend/demo.ts';
 import { HttpError } from '#core/httpError.ts';
 import { Swarm } from './swarm.ts';
-import { MESSAGE_MAX } from '../shared/message.ts';
-import { CEO_ID } from '../shared/types.ts';
+import { MESSAGE_MAX } from '#shared/message.ts';
+import { CEO_ID } from '#shared/types.ts';
 
 // The manager's messages to the CEO and to agents (shared/message.ts): up to MESSAGE_MAX characters, sent whole; an
 // empty or longer one is a 400 in the same words the client shows, never cut short.

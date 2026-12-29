@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createDemoBackend } from './demo.ts';
+import { createDemoBackend } from '#backend/demo.ts';
 import { HttpError } from '#core/httpError.ts';
 import { Swarm } from './swarm.ts';
 

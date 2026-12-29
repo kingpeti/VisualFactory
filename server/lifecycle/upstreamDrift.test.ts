@@ -3,9 +3,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { WebSocket } from 'ws';
-import { createDemoBackend } from '../demo.ts';
+import { createDemoBackend } from '#backend/demo.ts';
 import { HttpError } from '#core/httpError.ts';
-import { Swarm } from '../swarm.ts';
+import { Swarm } from '#office/swarm.ts';
 import { compareArgs, driftText, upstreamDrift } from './upstreamDrift.ts';
 import type { UpstreamDrift } from '#shared/types.ts';
 

@@ -35,6 +35,8 @@
     "#previews/*": "./server/previews/*",
     "#lifecycle/*": "./server/lifecycle/*",
     "#agents/*": "./server/agents/*",
+    "#backend/*": "./server/backend/*",
+    "#office/*": "./server/office/*",
     "#shared/*": "./shared/*"
   },
   "bin": {

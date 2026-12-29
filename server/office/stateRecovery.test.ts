@@ -1,12 +1,12 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
-import type { Backend } from './backend.ts';
+import type { Backend } from '#backend/backend.ts';
 import type { CeoJob } from '#agents/ceo.ts';
 import { CloudError, type BoxApi } from '#cloud/box.ts';
 import { tmuxList, tmuxSocket } from '#cloud/boxScripts.ts';
 import { HOME_DIR, STATE_FILE } from '#core/config.ts';
-import { createDemoBackend } from './demo.ts';
+import { createDemoBackend } from '#backend/demo.ts';
 import { ADA_ID, ADA_SESSION, heldPull, PIXEL_TODO, RESTARTED_AT, savedOffice, WEATHER_API, type SavedOffice, type SavedRow } from './savedOffice.samples.ts';
 import { stateCopyFile, StateFileError } from '#lifecycle/stateFile.ts';
 import { Swarm } from './swarm.ts';

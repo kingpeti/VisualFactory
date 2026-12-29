@@ -1,5 +1,5 @@
-import type { AgentPatch, AgentView, LogLine, RepoPatch, RepoView, ServerEvent } from '../shared/types.ts';
-import { catchUp, latestListed, NO_WATCH, parseWatch, sameWatch, seesAll, type Watch } from '../shared/watch.ts';
+import type { AgentPatch, AgentView, LogLine, RepoPatch, RepoView, ServerEvent } from '#shared/types.ts';
+import { catchUp, latestListed, NO_WATCH, parseWatch, sameWatch, seesAll, type Watch } from '#shared/watch.ts';
 
 // What the office sends its tabs over /ws, made to scale (#228). Most events go out as they happen, but those that come
 // many times a second with a big company are batched on one short tick: agents' changes (their tool, their activity)

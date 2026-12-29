@@ -1,10 +1,10 @@
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SessionOptions } from '#agents/agentRunner.ts';
-import { createDemoBackend } from './demo.ts';
+import { createDemoBackend } from '#backend/demo.ts';
 import type { PrDetails } from '#repos/github.ts';
 import { denialLine } from '#rules/officeRules.ts';
-import type { LogEntry } from '../shared/types.ts';
+import type { LogEntry } from '#shared/types.ts';
 import { Swarm } from './swarm.ts';
 import type { AgentTerminal } from '#terminal/terminal.ts';
 

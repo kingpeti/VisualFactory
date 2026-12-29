@@ -8,7 +8,7 @@ import type { WebSocket } from 'ws';
 // renaming it at once fail on Windows.
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cubefarm-voicekey-'));
 process.env.SWARM_HOME = home;
-const { createDemoBackend } = await import('./demo.ts');
+const { createDemoBackend } = await import('#backend/demo.ts');
 const { Swarm } = await import('./swarm.ts');
 afterAll(() => fs.rmSync(home, { recursive: true, force: true, maxRetries: 5 }));
 

@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import type { WebSocket } from 'ws';
-import type { Backend } from './backend.ts';
+import type { Backend } from '#backend/backend.ts';
 import type { SessionHandle, SessionResult } from '#agents/agentRunner.ts';
 import { BoxMachines, UnsavedBox, type OwnClis } from '#cloud/boxMachines.ts';
 import type { BoxCliRecord, BoxTarget } from '#cloud/boxCli.ts';
@@ -11,7 +11,7 @@ import { boxLinkedDir } from '#cloud/boxScripts.ts';
 import { CloudError } from '#cloud/box.ts';
 import { boxName, Cloud, officeId, redact } from '#cloud/cloud.ts';
 import type { PrDetails } from '#repos/github.ts';
-import { CEO_DIR, defaultProjectsDir, DESK_SWEEP_INTERVAL_MS, HOME_DIR, LOG_BUFFER, SCHEDULER_INTERVAL_MS, STATE_FILE, SYNC_INTERVAL_MS, VERSION } from '#core/config.ts';
+import { APP_ROOT, CEO_DIR, defaultProjectsDir, DESK_SWEEP_INTERVAL_MS, HOME_DIR, LOG_BUFFER, SCHEDULER_INTERVAL_MS, STATE_FILE, SYNC_INTERVAL_MS, VERSION } from '#core/config.ts';
 import { askedFor, ceoJobPrompt, ceoSystemPrompt, checkCloseIssue, createOfficeTools, floorCapacity, IssueCap, jobLabel, NOT_ASKED, planDependencies, plannedSize, scalePlan, type CeoJob, type OfficeTools, type TeamNow } from '#agents/ceo.ts';
 import { afterClose, ASK_AGAIN_MS, closedWhy, closuresHeld, forgettable, issueOpen, nameList, pullNow, stillOpen, stoppedMessage, toAsk, toHold, type Closure, type FloorState, type KnownPull, type LearnedPull } from '#pipeline/closeCleanup.ts';
 import { depsPromptLine, type DepsOutcome } from '#repos/deps.ts';
@@ -56,21 +56,21 @@ import { Outbox } from './outbox.ts';
 import { DEFAULT_LISTEN, DEFAULT_VOICE, listenSettings, speaks, Voice, voiceSettings } from '#messages/voice.ts';
 import { Notifier } from '#messages/notifier.ts';
 import { clip, plainText, stuckAgents } from '#messages/notify.ts';
-import { DEFAULT_NOTIFY, notifySettings, officeUrl } from '../shared/notify.ts';
-import { cloudSettings, DEFAULT_CLOUD } from '../shared/cloud.ts';
-import { agentActivity, lineActivity, sameActivity, type SeenActivity } from '../shared/activity.ts';
+import { DEFAULT_NOTIFY, notifySettings, officeUrl } from '#shared/notify.ts';
+import { cloudSettings, DEFAULT_CLOUD } from '#shared/cloud.ts';
+import { agentActivity, lineActivity, sameActivity, type SeenActivity } from '#shared/activity.ts';
 import { WeatherService } from '#world/weather.ts';
-import { blockers, holdUps, waitsMessage } from '../shared/issues.ts';
-import { holdReason, nextHoldPathsAt, parseHoldPaths } from '../shared/holds.ts';
-import { dayKey, journalFrame, legacyAgent, legacyRequest } from '../shared/journal.ts';
-import { cleanStyle, HAIR_COLORS, SKIN_TONES, type AgentStyle } from '../shared/looks.ts';
-import { MESSAGE_MAX, messageProblem } from '../shared/message.ts';
-import { achievementDef, type ProgressView } from '../shared/progress.ts';
-import { parsePongResult, PONG_PLAYER, recordGame } from '../shared/pong.ts';
-import { ceoCliOf, ceoModel, effectiveModel } from '../shared/models.ts';
-import { DEFAULT_WEATHER, DEFAULT_WORLD_EVENTS, weatherSettings, worldEventSettings } from '../shared/outside.ts';
-import { DEFAULT_THEME_SETTINGS, dueGreeting, themeSettings } from '../shared/themes.ts';
-import { CEO_ID, DEFAULT_DOG_NAME, DEFAULT_MAX_AGENTS, FLOOR_SEATS, INSTALL_STEP } from '../shared/types.ts';
+import { blockers, holdUps, waitsMessage } from '#shared/issues.ts';
+import { holdReason, nextHoldPathsAt, parseHoldPaths } from '#shared/holds.ts';
+import { dayKey, journalFrame, legacyAgent, legacyRequest } from '#shared/journal.ts';
+import { cleanStyle, HAIR_COLORS, SKIN_TONES, type AgentStyle } from '#shared/looks.ts';
+import { MESSAGE_MAX, messageProblem } from '#shared/message.ts';
+import { achievementDef, type ProgressView } from '#shared/progress.ts';
+import { parsePongResult, PONG_PLAYER, recordGame } from '#shared/pong.ts';
+import { ceoCliOf, ceoModel, effectiveModel } from '#shared/models.ts';
+import { DEFAULT_WEATHER, DEFAULT_WORLD_EVENTS, weatherSettings, worldEventSettings } from '#shared/outside.ts';
+import { DEFAULT_THEME_SETTINGS, dueGreeting, themeSettings } from '#shared/themes.ts';
+import { CEO_ID, DEFAULT_DOG_NAME, DEFAULT_MAX_AGENTS, FLOOR_SEATS, INSTALL_STEP } from '#shared/types.ts';
 import type {
   AgentActivity,
   AgentCli,
@@ -110,7 +110,7 @@ import type {
   UsageView,
   UsageWarningView,
   WorldSnapshot,
-} from '../shared/types.ts';
+} from '#shared/types.ts';
 
 // ---------- persisted shape ----------
 
@@ -354,7 +354,7 @@ const CEO_EFFORT: EffortLevel = 'xhigh';
 const CEO_NAME = 'Morgan';
 // The CEO's own folder: its notes about the company live here. Repos are read through their clones.
 const CEO_NOTES = path.join(CEO_DIR, 'NOTES.md');
-const DEFAULT_PROJECTS_DIR = defaultProjectsDir(path.resolve(import.meta.dirname, '..'));
+const DEFAULT_PROJECTS_DIR = defaultProjectsDir(APP_ROOT);
 const MAX_ISSUES_PER_JOB = 12;
 const KEEP_MESSAGES = 200;
 const KEEP_DECIDED_REQUESTS = 40;

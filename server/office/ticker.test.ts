@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { TICKER_KEEP, Ticker, agentTicks, qaTicks, repoFacts, repoTicks, type AgentFacts } from './ticker.ts';
-import type { AgentView, IssueInfo, PullInfo, QaView, RepoView } from '../shared/types.ts';
+import type { AgentView, IssueInfo, PullInfo, QaView, RepoView } from '#shared/types.ts';
 
 const R = 'acme/app';
 const dev = (patch: Partial<AgentFacts> = {}): AgentFacts => ({ name: 'Ken', repoId: R, role: 'agent', status: 'idle', task: null, issueNumber: null, prNumber: null, ...patch });

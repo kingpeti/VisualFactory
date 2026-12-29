@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { STATE_FILE } from '#core/config.ts';
-import { createDemoBackend } from './demo.ts';
+import { createDemoBackend } from '#backend/demo.ts';
 import { ADA_ID, heldPull, LINUS_ID, PIXEL_TODO, RESTARTED_AT, savedOffice, type SavedOffice, type SavedRow } from './savedOffice.samples.ts';
 import { stateCopyFile } from '#lifecycle/stateFile.ts';
 import { Swarm } from './swarm.ts';

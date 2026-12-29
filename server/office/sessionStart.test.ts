@@ -3,7 +3,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SessionCallbacks, SessionOptions } from '#agents/agentRunner.ts';
 import { HOME_DIR } from '#core/config.ts';
-import { createDemoBackend } from './demo.ts';
+import { createDemoBackend } from '#backend/demo.ts';
 import { qaShotsDir, readQaShot, saveQaShots } from '#pipeline/qaShots.ts';
 import { resumesAfterRestart, type RestartAgent } from '#lifecycle/restartRecovery.ts';
 import { Swarm } from './swarm.ts';

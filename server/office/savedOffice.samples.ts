@@ -1,7 +1,7 @@
 // An office as main saves it today (state.json), taken from a real save with ids and times fixed by hand, and GitHub's
 // answer about its one open pull request. savedState.test.ts and restartOffice.test.ts start offices on it: a later
 // version has to load a file like this one, and to save the same one for an office that turned nothing new on.
-import type { PullInfo } from '../shared/types.ts';
+import type { PullInfo } from '#shared/types.ts';
 
 export type SavedRow = Record<string, unknown>;
 

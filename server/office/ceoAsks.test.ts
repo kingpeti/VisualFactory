@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { askedFor, ceoJobPrompt, ceoSystemPrompt, NOT_ASKED } from '#agents/ceo.ts';
-import { createDemoBackend } from './demo.ts';
+import { createDemoBackend } from '#backend/demo.ts';
 import { Swarm } from './swarm.ts';
 
 // Only the manager decides on new work: the CEO files issues only in a job the manager started by asking for work

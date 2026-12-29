@@ -1,9 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { CEO_ID, type AgentCli, type CliView, type LogEntry } from '../shared/types.ts';
+import { CEO_ID, type AgentCli, type CliView, type LogEntry } from '#shared/types.ts';
 import type { SessionCallbacks, SessionOptions, SessionResult } from '#agents/agentRunner.ts';
-import { createDemoBackend } from './demo.ts';
+import { createDemoBackend } from '#backend/demo.ts';
 import { QA_RESUME_PROMPT } from '#pipeline/qaRetry.ts';
 import { Swarm } from './swarm.ts';
 

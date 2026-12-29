@@ -10,7 +10,7 @@ import { codexRulesLine, openCodeRulesLine, sessionRulesOf } from '#rules/cliRul
 import { cliLabel, CLIS } from '#agents/clis.ts';
 import { type OfficeAddress, officeAddress } from '#rules/officeAddress.ts';
 import { checkToolCalls, denialLine, type OfficeRules } from '#rules/officeRules.ts';
-import { FLOOR_SEATS, type GhRepoSummary, type IssueInfo, type LogEntry, type PullInfo } from '../shared/types.ts';
+import { FLOOR_SEATS, type GhRepoSummary, type IssueInfo, type LogEntry, type PullInfo } from '#shared/types.ts';
 import type { LocalFolder } from '#repos/workspace.ts';
 import { HOME_DIR, type DemoScale } from '#core/config.ts';
 import { DAY_MS, emptyHistory, HOUR_MS, prune, startOfDay, type OpsHistory } from '#history/metrics.ts';

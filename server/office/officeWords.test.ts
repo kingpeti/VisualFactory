@@ -1,10 +1,10 @@
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { IssueInfo, PullInfo } from '../shared/types.ts';
+import type { IssueInfo, PullInfo } from '#shared/types.ts';
 import type { SessionOptions } from '#agents/agentRunner.ts';
 import { ceoJobPrompt, ceoSystemPrompt, type CeoJob } from '#agents/ceo.ts';
 import { CEO_DIR } from '#core/config.ts';
-import { createDemoBackend } from './demo.ts';
+import { createDemoBackend } from '#backend/demo.ts';
 import type { PrDetails } from '#repos/github.ts';
 import { Swarm } from './swarm.ts';
 
