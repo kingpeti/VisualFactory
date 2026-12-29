@@ -54,7 +54,7 @@ function browserFiles(): string[] {
   return ['client', 'shared'].flatMap((folder) =>
     fs
       .readdirSync(path.join(SERVER, '..', folder), { recursive: true, encoding: 'utf8' })
-      .filter((file) => /\.(tsx?|js)$/.test(file))
+      .filter((file) => /\.(tsx?|js|html)$/.test(file))
       .map((file) => `${folder}/${file.replaceAll(path.sep, '/')}`),
   );
 }
