@@ -321,8 +321,10 @@ function gate(...stops: string[]) {
   };
 }
 
+/** Waits by the clock, not by a number of ticks: 100 000 of those are over in 0.1 s, sooner than a busy disk may answer. */
 async function until(condition: () => boolean, what: string): Promise<void> {
-  for (let i = 0; i < 100_000; i++) {
+  const deadline = performance.now() + 4_000;
+  while (performance.now() < deadline) {
     if (condition()) return;
     await tick();
   }
